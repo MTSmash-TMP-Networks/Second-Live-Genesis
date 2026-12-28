@@ -7,7 +7,7 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {createCharacter,DEFAULT_CHARACTER,animateCharacter,disposeCharacter} from '../web/engine/character.js';
 import {PLAYER_AVATAR_CATALOG} from '../web/engine/rocketbox_look.js';
-import {roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyCabinPose,updateRoomAvatarProp,avatarShotPose} from '../web/engine/avatar_room_pose.js';
+import {applySwimPose,roomRig,resetRoomAvatarPose,applyRoomAvatarPose,applyCabinPose,updateRoomAvatarProp,avatarShotPose} from '../web/engine/avatar_room_pose.js';
 import {buildNpcPoseRig,captureNpcPoseRig,createNpcPoseProxy,solveNpcPoseProxy,applyNpcPoseResult} from '../web/engine/npc_pose_rig.js';
 import {FreeWorldView,cabinPose,showCabinDoor} from '../web/engine/free_world.js';
 import {releaseCabinDoor} from '../web/engine/cabin_doors.js';
@@ -81,6 +81,17 @@ function checkLeisure(root,rig){
   sample().forEach((p,i)=>assert.ok(p.distanceTo(before[i])<1e-5,'pose persisted at '+joints[i]));
  }
  assert.equal(variants.size,3,'repeated lounger poses');
+ for(const phase of [0,1.4,3.8,5.6]){
+  base(root);
+  const swim={phase,stroke:1,depth:1.37,turn:.24},job=captureNpcPoseRig(root,npc,{swim});
+  applySwimPose(root,swim);
+  const expected=sample(),[head,hip]=expected;
+  assert.ok(head.y>1.42&&head.y<1.53&&hip.z-head.z>.40,'Swimmer lost the waterline or forward lean');
+  resetRoomAvatarPose(root);
+  applyNpcPoseResult(root,npc,solveNpcPoseProxy(proxy,job,[],[],{walkTime:0},1));
+  sample().forEach((p,i)=>assert.ok(p.distanceTo(expected[i])<1e-5,'worker swim differs at '+joints[i]));
+  resetRoomAvatarPose(root);
+ }
  applyRoomAvatarPose(root,{kind:'sit',type:'sofa',hip:.66});
  assert.ok(Math.abs(sample()[1].y-.66)<.001,'park bench height');
  resetRoomAvatarPose(root);

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import options from './character_options.json';
 import {ROCKETBOX_CATALOG,hotelNpcProfile} from './rocketbox_look.js';
 import {prepareRealistic,animateRealistic,disposeRealistic,updateRealistic} from './realistic_character.js';
+import {suits} from './beach_outfit.js';
 import {RGBELoader} from 'three/addons/loaders/RGBELoader.js';
 export const CHARACTER_OPTIONS=options;
 export const DEFAULT_CHARACTER=Object.freeze(Object.fromEntries(Object.entries(options).map(([k,v])=>[k,v.default])));
@@ -101,14 +102,15 @@ function faceModel(parent,a,skin,hair){
 // materials, the same joint/pose API as the original character. Only the
 // nearest selected characters request the full Rocketbox GLB.
 const liteSphere=new THREE.SphereGeometry(1,10,7);
-function lightCharacter(a,villageNpc){
+function lightCharacter(a,villageNpc,beachOutfit=0){
  const root=new THREE.Group(),body=part(root,[0,0,0]);
  const h=[.925,1,1.075][a.height],bw=[.88,1,1.16,.99][a.body];
- const skin=new THREE.MeshLambertMaterial({color:color(a,'skin')});
+ const suit=suits[beachOutfit-1];
+ const skin=new THREE.MeshLambertMaterial({color:suit?.[3]??color(a,'skin')});
  const hair=new THREE.MeshLambertMaterial({color:color(a,'hairColor')});
- const top=new THREE.MeshLambertMaterial({color:color(a,'topColor')});
- const pants=new THREE.MeshLambertMaterial({color:color(a,'trousersColor')});
- const shoes=new THREE.MeshLambertMaterial({color:a.shoes===0?0xe2e1dc:a.shoes===1?0x323b45:0x4c382d});
+ const top=new THREE.MeshLambertMaterial({color:suit?.[1]??color(a,'topColor')});
+ const pants=new THREE.MeshLambertMaterial({color:suit?.[2]??color(a,'trousersColor')});
+ const shoes=suit?skin:new THREE.MeshLambertMaterial({color:a.shoes===0?0xe2e1dc:a.shoes===1?0x323b45:0x4c382d});
  const shape=(parent,p,s,m)=>{const mesh=new THREE.Mesh(liteSphere,m);mesh.position.set(...p);mesh.scale.set(...s);mesh.raycast=()=>{};parent.add(mesh);return mesh;};
  shape(body,[0,1.26,0],[.205*bw,.30,.125*bw],top);
  shape(body,[0,.99,0],[.175*bw,.14,.115],pants);
@@ -119,24 +121,28 @@ function lightCharacter(a,villageNpc){
  const arms=[],elbows=[],legs=[],knees=[];
  for(const side of [-1,1]){
   const arm=part(body,[side*.205*bw,1.43,0]);arms.push(arm);arm.rotation.z=side*.09;
-  shape(arm,[0,-.135,0],[.062,.17,.061],a.top===0?skin:top);
+  shape(arm,[0,-.135,0],[.062,.17,.061],suit?top:a.top===0?skin:top);
   const elbow=part(arm,[0,-.29,0]);elbows.push(elbow);
-  shape(elbow,[0,-.15,0],[.047,.18,.045],a.top===0?skin:top);
+  shape(elbow,[0,-.15,0],[.047,.18,.045],suit||a.top===0?skin:top);
   shape(elbow,[0,-.32,0],[.043,.065,.028],skin);
   const leg=part(body,[side*.091*bw,.925,0]);legs.push(leg);
-  shape(leg,[0,-.205,0],[.085*bw,.25,.085*bw],pants);
+  if(suit){
+   shape(leg,[0,-.29,0],[.072*bw,.18,.073*bw],skin);
+   shape(leg,[0,-.104,0],[.089*bw,.17,.089*bw],top);
+  }else shape(leg,[0,-.205,0],[.085*bw,.25,.085*bw],pants);
   const knee=part(leg,[0,-.425,0]);knees.push(knee);
-  shape(knee,[0,-.20,0],[.058*bw,.23,.06],pants);
-  shape(knee,[0,-.435,-.055],[.077,.057,.137],shoes);
+  shape(knee,[0,-.20,0],[.058*bw,.23,.06],suit?skin:pants);
+  shape(knee,[0,-.435,-.055],suit?[.052,.049,.119]:[.077,.057,.137],shoes);
  }
- body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true};
+ body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true,beachOutfit};
  return root;
 }
 export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false}={}){
  // Players and NPCs keep a bounded articulated body while loading,
  // at distance, and if an imported avatar temporarily fails.
  if((visibleDistanceBody||villageNpc)&&!originalOnly){
-  const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc);
+  const outfit=villageNpc&&Number.isInteger(value?.beachOutfit)&&suits[value.beachOutfit-1]?value.beachOutfit:0;
+  const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc,outfit);
   root.userData.specialEvent=!!specialEvent;
   root.userData.npcAddon=villageNpc&&value?.npcAddon===26?26:null;
   if(!legacyOnly)prepareRealistic(root,a,options,studio);

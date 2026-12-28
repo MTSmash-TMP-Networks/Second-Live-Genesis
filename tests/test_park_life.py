@@ -178,7 +178,7 @@ class ParkLifeTests(unittest.TestCase):
         w,clock,_=self.make_world(12.)
         customer=w.players['observer']
         staff=[n for n in w.village.npcs if n.get('staffStation')]
-        self.assertEqual(len(staff),2)
+        self.assertEqual({n['staffRole'] for n in staff},{'cafe','market','beach'})
         for n in staff:
             x,y,z=n['home']
             yaw=n['counterYaw']

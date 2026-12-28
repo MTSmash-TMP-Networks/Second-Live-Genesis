@@ -1397,6 +1397,7 @@ function freeChairTarget(s,item=freeFurnitureTarget(s)){
  return ['chair','bed','sofa','toilet'].includes(item.type)?item:null;
 }
 const homeUses={
+ 'beach-bar':['Strandbar','Kokoswasser trinken'],
  chair:['Stuhl','Hinsetzen'],sofa:['Sofa','Hinsetzen'],toilet:['Toilette','Hinsetzen'],bed:['Bett','Hinlegen'],
  media:['Fernseher','Einschalten','Ausschalten'],desk:['Computer','Einschalten','Ausschalten'],
  dresser:['Kommode','Schublade öffnen','Schublade schließen'],lamp:['Stehlampe','Einschalten','Ausschalten'],
@@ -1420,7 +1421,7 @@ function freeFurnitureTarget(s){
 }
 function furnitureHint(s,item){
  if(!item)return null;
- const [defaultName,off,on]=homeUses[item.type],name=item.theme==='park'?'Parkbank':item.theme==='beach'?'Strandliege':defaultName;
+ const [defaultName,off,on]=homeUses[item.type],name=item.theme==='park'?'Parkbank':item.theme==='beach'&&item.type==='bed'?'Strandliege':defaultName;
  const state=s.houseActions?.find(a=>a.id===item.id);
  if(freeChairTarget(s,item)){
   const used=[...(s.peers||[]),...(s.npcs||[])].filter(p=>p.seat?.id===item.id),capacity=used[0]?.seat.capacity||(item.theme==='park'?2:1);

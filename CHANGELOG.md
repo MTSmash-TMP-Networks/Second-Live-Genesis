@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Beachgoers wear swim shirts and shorts, wade out for a swim in warm, calm daytime weather and return to available loungers. The new beach bar serves coconut water and uses a locally bundled, simplified Tiki Bar model by vinish.dev.
+
 - Beach guests use free loungers with three reclining poses, walk between breaks and seek shelter in rain. Park visitors, neighbours and counter staff react to their surroundings and take turns greeting each other. Residents share household furniture and continue their day after errands.
 
 - Limit hospital rendering during drive-bys. The entrance and facade participate in full-world warm-up, passing vehicles no longer activate six storeys or the indoor light pool, and nearby rooms follow the player's floor on foot.

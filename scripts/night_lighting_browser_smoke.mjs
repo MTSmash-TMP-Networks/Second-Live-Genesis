@@ -6,6 +6,7 @@ const bundle=process.argv[2];if(!bundle)throw Error('Missing test bundle');
 const assets=new Map([
  ['/assets/polyhaven/vehicles/school-bus.glb','optional-vehicles/school-bus/school-bus.glb'],
  ['/assets/polyhaven/beach/lounger.glb','optional-beach/lounger.glb'],
+ ['/assets/polyhaven/beach/tiki-bar.glb','optional-beach/tiki-bar.glb'],
  ['/assets/polyhaven/beach/umbrella.glb','optional-beach/umbrella.glb']
 ]);
 const server=createServer(async(req,res)=>{

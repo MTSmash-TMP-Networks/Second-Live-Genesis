@@ -40,7 +40,7 @@ VEHICLE_POSE_FIELDS = frozenset((
 POSE_RESET_FIELDS = frozenset((
     'hp', 'life', 'dead', 'hitSeq', 'hitZone', 'wounds', 'shot_seq', 'shot',
     'motionReset', 'spawnSeq', 'driverSlot', 'passengerSlot', 'vehicle', 'vehicleRole',
-    'seat', 'stance', 'weapon', 'activity', 'medicalState', 'maintenanceRole',
+    'seat', 'stance', 'weapon', 'activity', 'swimming', 'medicalState', 'maintenanceRole',
     'eventRole', 'staffRole', 'hospitalRole', 'driverCar', 'npc', 'owner', 'ownership',
     'impactSeq', 'tireBurstSeq', 'explosionSeq', 'driverHitSeq', 'driverHp',
     'driverDefeated', 'damage', 'wheelBurst', 'disabled', 'condition', 'towed',

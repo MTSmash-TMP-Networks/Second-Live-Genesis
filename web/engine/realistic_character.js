@@ -1,5 +1,6 @@
-// Prepared, locally hosted Microsoft Rocketbox avatars. No browser mesh generation.
+// Prepared, locally hosted Microsoft Rocketbox avatars.
 import * as THREE from 'three';
+import {fitBeachOutfit} from './beach_outfit.js';
 import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {prepareImportedWorldModel} from './model_texture_loader.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
@@ -212,13 +213,13 @@ function prepareMaterials(model,shared=false){
  return {parts,morphMeshes};
 }
 function applyAppearance(r,look){
- const available=new Set(r.parts.map(p=>p.label)),{top,visible}=outfitParts(look.top,available);
+ const available=new Set(r.parts.map(p=>p.label)),{top,visible}=outfitParts(r.beachOutfit?'tee':look.top,available);
  for(const p of r.parts){
   if(!look.model.customNpc&&!look.model.customPlayer&&allParts.has(p.label))p.mesh.visible=visible.has(p.label);
   for(let i=0;i<p.materials.length;i++){
    const m=p.materials[i];if(!m.color||!p.base[i])continue;
    m.color.copy(p.base[i]);
-   if(look.model.customNpc||look.model.customPlayer)continue;
+   if(r.beachOutfit||look.model.customNpc||look.model.customPlayer)continue;
    if(p.label==='Trousers')m.color.multiply(new THREE.Color(look.trousers));
    else if(look.tint&&/^(Outfit_|Top_)/.test(p.label)){
     m.color.multiply(new THREE.Color(look.tint));
@@ -227,7 +228,7 @@ function applyAppearance(r,look){
   }
  }
  r.pivot.scale.setScalar(look.height/r.nativeHeight);r.height=look.height;r.look=look;
- r.outfit=top;
+ r.outfit=r.beachOutfit?'swim':top;
 }
 const clipKey=name=>name.toLowerCase().replace(/[^a-z0-9]+/g,'');
 function findClip(animations,id){return animations.find(c=>clipKey(c.name)===id);}
@@ -345,7 +346,7 @@ export function prepareRealistic(root,a,options,studio=false){
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
-  if(u.villageNpc&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
+  if(u.villageNpc&&!u.beachOutfit&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
   if(u.disposed)return;
   let model=null,template=null;
   try{
@@ -403,6 +404,8 @@ export function prepareRealistic(root,a,options,studio=false){
     if(run)actions.run=mixer.clipAction(run);
    }
    const r={pivot,model,mixer,actions,current:actions.idle,parts,morphMeshes,nativeHeight:size.y,height:size.y,look,time:0,greetingActive:false,template,gaitPlan};
+   // Fit the clone only after caching the original identity's neutral bounds.
+   if(u.villageNpc&&u.beachOutfit&&fitBeachOutfit(parts,look.model,u.beachOutfit))r.beachOutfit=u.beachOutfit;
    applyAppearance(r,look);
    if(u.villageNpc){
     await prepareImportedWorldModel(pivot,root,()=>!u.disposed);
