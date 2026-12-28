@@ -13,7 +13,7 @@ import {wetStreet} from './street_finish.js';
 import {FreeWeather} from './free_weather.js';
 import {terrainHeight,terrainMaxHeight,terrainRay,terrainWater,terrainGeometry,trailGeometry,lakeGeometry,validTerrain} from './free_terrain.js';
 import {NatureSurface,updateGroundGrade} from './free_nature.js';
-import {TrafficView,taxiPassengerSeat} from './free_traffic.js';
+import {TrafficView,taxiPassengerSeat,cabinFootwell} from './free_traffic.js';
 import {showCabinDoor,closeCabinDoor,releaseCabinDoor,cabinVehicle,doorProfile} from './cabin_doors.js';
 export {showCabinDoor};
 import {servicePartGroup} from './service_model_damage.js';
@@ -86,7 +86,7 @@ export function cabinPose(car,transfer,player,avatar=null){
  const wheel=!passenger&&seat.wheel&&playerCabinModels.has(avatar?.model)?{center:seat.wheel.map((v,i)=>(v-[sx,y,z][i])/finalScale),radius:(seat.wheelRadius||.18)/finalScale,angle:0}:null;
  const doorContact=tracked?transferEase((phase-.09)/.13)*(1-release):0;
  return {point,yaw:yaw+turn+side*.52*reach,side,seated,reach,passenger,doorGrip,doorContact,wheel,
-  scale:THREE.MathUtils.lerp(1,finalScale,seated)};
+  footwell:cabinFootwell(target,y,finalScale),scale:THREE.MathUtils.lerp(1,finalScale,seated)};
 }
 function cabinFigure(g,cabin,dt,models,wounds){
  g.visible=true;g.position.copy(cabin.point);g.rotation.y=cabin.yaw;g.scale.setScalar(cabin.scale);

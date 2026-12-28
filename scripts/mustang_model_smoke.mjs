@@ -3,7 +3,8 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
-import {measureVehicleProfile,normalizeVehicleTemplate,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,createImportedVehicle,prepareVehicleBatches,poseCockpitSteering,setWheelBurstVisual,disposeWheelBurstVisual,applyVehicleDamage} from '../web/engine/free_traffic.js';
+import {createCharacter,DEFAULT_CHARACTER,disposeCharacter} from '../web/engine/character.js';
+import {applyVehicleDriverPose,taxiPassengerSeat,measureVehicleProfile,normalizeVehicleTemplate,measureVehicleCollision,measureVehicleWheelPoints,measureVehicleWheelBounds,createImportedVehicle,prepareVehicleBatches,poseCockpitSteering,setWheelBurstVisual,disposeWheelBurstVisual,applyVehicleDamage} from '../web/engine/free_traffic.js';
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 const {convertGLB,readGLB}=await import(pathToFileURL(resolve('scripts/convert_door.mjs')).href);
@@ -29,6 +30,17 @@ for(const [lod,raw] of [[0,high],[1,await load(1)]]){
  assert.ok(wheelPoints&&wheelBounds);
  assert.equal(driver.source,'seat:driver_seat');
  assert.ok(driver.eye[1]<driver.roof&&driver.position[0]<0);
+ // The lightweight NPC is visible while the skinned driver streams in.
+ for(const height of [0,1,2]){
+  const npc=createCharacter({...DEFAULT_CHARACTER,height},{legacyOnly:true,lowDetail:true,villageNpc:true});
+  for(const seat of [driver,taxiPassengerSeat(driver)]){
+   assert.ok(applyVehicleDriverPose(npc,seat));
+   const box=new THREE.Box3().setFromObject(npc,true);
+   assert.ok(box.min.y>.30&&box.min.y<.36,'NPC soles outside Mustang footwell: '+box.min.y);
+   assert.ok(box.max.y<driver.cabinRoof,'NPC head clips roof');
+  }
+  disposeCharacter(npc);
+ }
  if(!lod)primary={...collision,wheelPoints,wheelBounds,driver};
  else{
   assert.ok(collision.size.every((v,i)=>Math.abs(v-primary.size[i])<.045));
@@ -68,6 +80,6 @@ for(const [lod,raw] of [[0,high],[1,await load(1)]]){
  assert.ok(model.damageParts.some(p=>p.o.geometry.attributes.position.array.some((v,i)=>Math.abs(v-p.base[i])>.005)),'body actually deforms');
  applyVehicleDamage(model,{hp:100,damage:[0,0,0,0]});
  for(const p of model.damageParts)assert.deepEqual(p.o.geometry.attributes.position.array,p.base);
- console.log('Mustang LOD',lod,'driver, collision outline, actual door geometry, steering, wheel damage, body repair and lights verified',collision.size);
+ console.log('Mustang LOD',lod,'driver, NPC footwell, collision outline, actual door geometry, steering, wheel damage, body repair and lights verified',collision.size);
 }
 if(process.argv[3])writeFileSync(process.argv[3],JSON.stringify(primary));

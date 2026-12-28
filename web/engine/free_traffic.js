@@ -42,7 +42,8 @@ const PREMIUM=Object.freeze({
  'luxury-suv':{size:[2.354037,1.848110,4.964593],centerZ:.046174,minY:0,hip:[.41,.84,-.35],scale:.86,paint:'Paint_Pearl'},
  'mid-engine-supercar':{size:[2.145167,1.160000,4.455526],centerZ:.006737,minY:0,hip:[.35,.37,-.22],scale:.74,paint:'Paint_Yellow'},
  'muscle-coupe':{size:[2.109875,1.368325,4.869930],centerZ:.024535,minY:0,hip:[.37,.52,-.45],scale:.80,paint:'Paint_Orange'},
- 'mustang-fastback':{size:[1.78805,1.38090,4.73137],centerZ:-.01220,minY:-.00497,hip:[.365,.57,-.132],scale:.86,paint:'paint_body'}
+ // The Fastback carpet is 30–31 cm above the wheel contact plane.
+ 'mustang-fastback':{footwell:{floor:.31,reach:.66},size:[1.78805,1.38090,4.73137],centerZ:-.01220,minY:-.00497,hip:[.365,.57,-.132],scale:.86,paint:'paint_body'}
 });
 const isPremium=model=>Object.hasOwn(PREMIUM,model);
 let premiumManifestPromise,premiumManifestAt=-Infinity;
@@ -685,6 +686,7 @@ export function measureFittedDriver(root,key,fallback=null){
  const wheelCenter=wheel?wheel.toArray():[hip[0],hip[1]+.27,hip[2]-.42];
  const radius=wb&&!wb.isEmpty()?bounded(Math.max(...wb.getSize(new THREE.Vector3()).toArray())/2,.13,.24):.18;
  return {position,hip,scale,roof,cabinRoof,roofSamples:cab.samples,minHip,
+   ...(PREMIUM[key]?.footwell?{footwell:PREMIUM[key].footwell}:{}),
    eye:[hip[0],Math.min(cabinRoof-.085,Math.max(hip[1]+.65*scale,wheel?wheel.y+radius+.116:0)),hip[2]-(wheel ? .19 : .035)],
    wheel:wheelCenter,wheelRadius:radius,source:real?'seat:'+real.node:wheel?'steering-anchor':'cab-estimate'};
 }
@@ -731,6 +733,12 @@ export function taxiPassengerSeat(driver,custodySide=0){
  return {...driver,position:mirror(p),hip:mirror(driver?.hip),eye:mirror(driver?.eye),
          wheel:null,passenger:true};
 }
+// The roof fitter can move and resize the avatar. Drive the foot pose from
+// the same car-space carpet and pedals during transfers and while seated.
+export function cabinFootwell(seat,y,scale){
+ const f=seat?.footwell;
+ return f?{floor:(f.floor-y)/scale,reach:f.reach/scale}:null;
+}
 export function applyVehicleDriverPose(root,seat,steer=0,defeated=false,defer=false){
  const nominal=seat?.scale||.82,origin=seat?.position||[-.43,.24,.10];
  const roof=seat?.cabinRoof??seat?.roof;
@@ -744,6 +752,7 @@ export function applyVehicleDriverPose(root,seat,steer=0,defeated=false,defer=fa
   animateCharacter(root,0,false,'walk');
   const wheel=seat?.wheel&&!defeated?seat.wheel.map((v,i)=>(v-position[i])/scale):null;
   applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!defeated&&!seat?.passenger,
+    footwell:cabinFootwell(seat,position[1],scale),
     wheel:wheel?{center:wheel,radius:(seat.wheelRadius||.18)/scale,angle:-steer*2.2}:null},null);
  };
  if(!same&&Number.isFinite(roof)&&defer&&typeof window!=='undefined'){

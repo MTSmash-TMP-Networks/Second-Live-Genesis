@@ -54,25 +54,44 @@ try{
  await page.evaluate(row=>sample(row,1),speed);
  await checkStars(1);
  assert.match(await panel.innerText(),/76 statt 50 km\/h/);
- for(const [width,height] of [[1440,900],[1024,768],[844,390],[667,375],[390,844],[320,568]]){
-  await page.setViewportSize({width,height});
-  const result=await page.evaluate(()=>{
-   document.body.classList.toggle('mobile',innerWidth<950);
-   const p=$('police-case').getBoundingClientRect();
-   const overlap=id=>{
-    const b=$(id).getBoundingClientRect();
-    return p.left<b.right&&p.right>b.left&&p.top<b.bottom&&p.bottom>b.top;
-   };
-   return [p.width>95,p.left>=0,p.right<=innerWidth,p.bottom<innerHeight*.5,!overlap('free-hud'),!overlap('mode')];
-  });
-  assert.ok(result.every(Boolean),width+' x '+height+' '+result);
+ async function checkLayout(){
+  for(const [width,height] of [[1440,900],[1024,768],[844,390],[667,375],[390,844],[320,568]]){
+   await page.setViewportSize({width,height});
+   const result=await page.evaluate(()=>{
+    document.body.classList.toggle('mobile',innerWidth<950);
+    const panel=$('police-case'),p=panel.getBoundingClientRect();
+    const overlap=id=>{
+     const b=$(id).getBoundingClientRect();
+     return p.left<b.right&&p.right>b.left&&p.top<b.bottom&&p.bottom>b.top;
+    };
+    return [p.width>95,p.left>=0,p.right<=innerWidth,p.bottom<innerHeight*.5,!overlap('free-hud'),!overlap('mode'),
+            panel.scrollWidth<=panel.clientWidth];
+   });
+   assert.ok(result.every(Boolean),width+' x '+height+' '+result);
+  }
  }
+ await checkLayout();
  await page.evaluate(row=>sample({...row,phase:'checking',remaining:3.1},2),speed);
  assert.equal(await page.locator('#police-time').textContent(),'4 s');
  const wanted={phase:'wanted',stars:3,serious:true,reason:'Körperverletzung',vehicle:true};
  await page.evaluate(row=>sample(row,3),wanted);
  assert.match(await panel.innerText(),/aussteigen/);
  await checkStars(3);
+ const title=page.locator('#police-title');
+ await page.evaluate(row=>sample({...row,patrolCount:2},3.01),wanted);
+ assert.equal(await title.textContent(),'2 Streifen verfolgen dich');
+ await checkStars(3);
+ await checkLayout();
+ await page.evaluate(row=>sample({...row,patrolCount:1},3.02),wanted);
+ assert.equal(await title.textContent(),'Verfolgung aktiv');
+ await page.evaluate(row=>sample({...row,patrolCount:2,searching:true,remaining:44.2},3.03),wanted);
+ assert.equal(await title.textContent(),'2 Streifen suchen dich');
+ assert.equal(await page.locator('#police-time').textContent(),'45 s');
+ await checkStars(3);
+ await checkLayout();
+ await page.evaluate(row=>sample({...row,searching:true,remaining:44.2},3.04),wanted);
+ assert.equal(await title.textContent(),'Polizei sucht dich');
+ assert.equal(await page.locator('#police-time').textContent(),'45 s');
  for(const level of [4,5,4,3,2,1]){
   await page.evaluate(({row,level})=>sample({...row,stars:level,searching:true,remaining:level*15},3.1),{row:wanted,level});
   await checkStars(level);
@@ -109,5 +128,5 @@ try{
  assert.ok(await panel.isHidden());
  await page.evaluate(()=>{$('phone').hidden=true;sample(null,6);});
  assert.ok(await panel.isHidden());assert.deepEqual(errors,[]);
- console.log('Police HUD, six viewport sizes, five levels, search, pursuit, arrest controls, observation and release passed');
+ console.log('Police HUD, six viewport sizes, five levels, patrol counts, search, pursuit, arrest controls, observation and release passed');
 }finally{await browser.close();}

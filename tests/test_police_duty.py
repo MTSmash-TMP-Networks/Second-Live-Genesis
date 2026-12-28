@@ -69,6 +69,68 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertEqual(n['driverCar'],self.c['id'])
         return n
 
+    def test_simultaneous_reports_take_priority_over_assisting(self):
+        first,second=self.law.patrols
+        second.update(position=self.position(30.),yaw=first['yaw'])
+        other=self.w.players['witness']
+        for player,offset in ((self.actor,9.),(other,21.)):
+            player['position']=self.position(offset)
+            for car in self.law.patrols:self.assertTrue(self.law.visible(car,player))
+            self.law.report(player,'Tötungsdelikt',self.now)
+        self.advance(13)
+        for player,car in ((self.actor,first),(other,second)):
+            self.assertEqual(self.law.public(player,self.now)['patrolCount'],1)
+            self.assertIs(self.law.cases[id(player)].patrol,car)
+            self.assertEqual(car['patrolTarget'],player['position'])
+
+    def test_speed_check_is_single_until_an_offence_and_loss_of_lead_is_local(self):
+        first,second=self.law.patrols
+        second.update(position=self.position(-10.),yaw=first['yaw'])
+        car=self.drive(20.)
+        self.advance(32)
+        self.assertEqual(self.phase(),'stop')
+        self.assertTrue(first['blueLight'])
+        self.assertFalse(second['blueLight'])
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(15)
+        self.assertEqual(self.law.public(self.actor,self.now)['patrolCount'],2)
+        first['hp']=0
+        self.advance(15)
+        self.assertEqual(self.law.public(self.actor,self.now)['patrolCount'],1)
+        self.assertIs(self.law.cases[id(self.actor)].patrol,second)
+        self.assertTrue(second['siren'])
+        self.assertEqual(second['patrolTarget'],car['position'])
+        self.assertNotIn('patrolTarget',first)
+
+    def test_two_dismounted_crews_do_not_pool_contact_time_or_double_book(self):
+        first,second=self.law.patrols
+        second.update(position=self.position(21.),yaw=first['yaw'])
+        self.actor['position']=self.position(10.)
+        self.law.report(self.actor,'Körperverletzung',self.now)
+        self.advance(1)
+        case=self.law.cases[id(self.actor)]
+        self.assertEqual(len(case.units),2)
+        crew={n['slot'] for u in case.units for n in (u.officer,u.cover)}
+        self.assertEqual(len(crew),4)
+        # Both reach the same suspect from opposite directions on one tick.
+        for unit,offset in zip(case.units,(9.,11.)):
+            unit.officer['position']=self.position(offset)
+        self.advance(8)
+        self.assertEqual(self.phase(),'wanted')
+        self.advance(2)
+        self.assertEqual(self.phase(),'arrest')
+        self.assertEqual(len(case.units),1)
+        self.assertIs(case.patrol,first)
+        self.assertFalse(second['blueLight'] or second['siren'])
+        self.assertIn(second['id'],self.law.returning)
+        self.assertNotIn('patrolCount',self.law.public(self.actor,self.now))
+        self.w.disconnect('driver')
+        self.advance(180)
+        self.assertEqual(self.w.cell_locks,0)
+        self.assertFalse(self.law.returning)
+        self.assertFalse(crew.intersection(n['slot'] for n in self.w.village.npcs))
+        for car in (first,second):self.assertIn(car,self.law.available())
+
     def test_two_patrols_cannot_replenish_officers_while_patients_wait(self):
         v=self.w.village
         initial={n['slot'] for n in v.npcs}
@@ -563,3 +625,136 @@ class PoliceDutyTests(unittest.TestCase):
         self.assertEqual(self.phase(),'released')
         self.law.report(self.actor,'Körperverletzung',self.now)
         self.assertEqual(self.law.public(self.actor,self.now)['stars'],3)
+
+    def sample(self, ticks):
+        self.advance(ticks)
+        return self.law.public(self.actor, self.now)
+
+    def assert_wanted_units(self, status, count):
+        self.assertEqual(status['phase'], 'wanted')
+        self.assertEqual(status['stars'], 3)
+        self.assertEqual(status['patrolCount'], count)
+
+    def start_search(self):
+        self.w.village.event.next_at = math.inf
+        first = self.law.patrols[1]
+        x, z, _ = self.w.traffic.routes[first['route']].sample(first['d']+24.)
+        self.actor['position'] = [x, 0., z]
+        self.law.report(self.actor, 'Körperverletzung', self.now)
+        self.advance(2)
+        self.assertTrue(first['blueLight'])
+        self.assertFalse(self.c['blueLight'])
+        # Clear road, just beyond the second patrol's sight range.
+        self.actor['position'] = self.position(68.)
+        self.assertGreater(math.dist(self.c['position'], self.actor['position']), 65.)
+        self.assertTrue(self.law.visible(self.c, self.actor))
+        self.assertTrue(self.sample(50)['searching'])
+        self.assertFalse(self.c['blueLight'])
+        return first
+
+    def test_idle_crew_must_actually_see_the_fugitive(self):
+        first = self.start_search()
+        p = self.actor['position'] = self.position(9.)
+        self.assertGreater(math.dist(first['position'], p), 65.)
+        # A player-built wall crosses the ray halfway to the nearer patrol.
+        x, _, z = [math.floor(a+b) for a, b in zip(self.c['position'], p)]
+        self.w.blocks[999] = dict(id=999, cell=[x, 0, z-2], dims=[1, 5, 4], hp=100)
+        self.w.revision += 1
+        self.assertFalse(self.law.visible(self.c, self.actor))
+        hidden = self.sample(24)
+        self.assertTrue(hidden['searching'])
+        self.assertFalse(self.c['blueLight'])
+        del self.w.blocks[999]
+        self.w.revision += 1
+        self.assertTrue(self.law.visible(self.c, self.actor))
+        found = self.sample(20)
+        self.assertFalse(found.get('searching'))
+        self.assert_wanted_units(hidden, 1)
+        self.assert_wanted_units(found, 2)
+        self.assertTrue(self.c['blueLight'])
+        self.assertTrue(any(n.get('patrolUnit') == self.c['id'] and n.get('patrolOfficer')
+                            for n in self.w.village.npcs))
+
+    def test_an_active_pursuit_can_gain_a_second_unit_and_disconnect_frees_both(self):
+        car = self.drive(9.)
+        car['speed'] = 12.
+        self.law.report(self.actor, 'Körperverletzung', self.now)
+        first = self.law.patrols[1]
+        initial = self.sample(16)
+        self.assertTrue(self.c['blueLight'])
+        self.assertFalse(first['blueLight'])
+        # A second unit enters the same road. The original pursuit never
+        # loses sight, so checking only while searching would miss it.
+        first.update(position=self.position(-24.), yaw=self.c['yaw'])
+        self.assertTrue(self.law.visible(first, car))
+        pursuit = self.sample(20)
+        self.assertFalse(pursuit.get('searching'))
+        for c in self.law.patrols:
+            self.assertTrue(c['blueLight'] and c['siren'])
+            self.assertEqual(c['patrolTarget'], car['position'])
+        self.assert_wanted_units(initial, 1)
+        self.assert_wanted_units(pursuit, 2)
+        self.w.disconnect('driver')
+        for c in self.law.patrols:
+            self.assertFalse(c['blueLight'] or c['siren'])
+            self.assertNotIn('patrolTarget', c)
+            self.assertIn(c, self.law.available())
+
+    def test_shared_last_sighting_and_expiry_release_both_patrols(self):
+        self.start_search()
+        car = self.drive(9.)
+        seen = car['position'][:]
+        self.assert_wanted_units(self.sample(20), 2)
+        car['position'] = self.actor['position'] = self.position(68.)
+        hidden = self.sample(50)
+        self.assertTrue(hidden['searching'])
+        self.assert_wanted_units(hidden, 2)
+        for patrol in self.law.patrols:
+            self.assertEqual(patrol['patrolTarget'], seen)
+            self.assertFalse(patrol['siren'])
+        self.now += hidden['remaining']
+        self.assertTrue(self.sample(1)['escaped'])
+        for patrol in self.law.patrols:
+            self.assertFalse(patrol['blueLight'] or patrol['siren'])
+            self.assertNotIn('patrolTarget', patrol)
+            self.assertIn(patrol, self.law.available())
+
+    def test_second_sighting_leads_to_one_arrest_one_transport_and_one_cell(self):
+        first = self.start_search()
+        w, a = self.w, self.actor
+        car = self.drive(9.)
+        car['speed'] = 12.
+        status = self.sample(20)
+        self.assertFalse(status.get('searching'))
+        self.assert_wanted_units(status, 2)
+        for c in self.law.patrols:
+            self.assertTrue(c['blueLight'] and c['siren'])
+            self.assertEqual(c['patrolTarget'], car['position'])
+        self.assertFalse(a.get('detained'))
+        car['speed'] = 0.
+        stages = []
+        for _ in range(1600):
+            self.now += .05
+            a['seen'] = self.now
+            w._tick_count += 1
+            w.tick_village(self.now)
+            status = self.law.public(a, self.now)
+            stage = status.get('stage') or status['phase']
+            if stage != 'wanted':
+                self.assertNotIn('patrolCount', status)
+                self.assertEqual(status['stars'], 0)
+                self.assertFalse(first['blueLight'] or first['siren'])
+                self.assertNotIn('patrolTarget', first)
+                self.assertNotIn('passenger', first)
+            if stage in ('boarding', 'drive', 'arrival'):
+                self.assertEqual((a['vehicle'], a['vehicleRole']), (self.c['id'], 'passenger'))
+                self.assertEqual(self.c['passenger'], 'driver')
+            if not stages or stages[-1] != stage:
+                stages.append(stage)
+            if stage == 'cell':
+                break
+        self.assertEqual(stages, ['wanted', 'escort', 'boarding', 'drive', 'arrival', 'intake', 'booking', 'cell'])
+        self.assertEqual(w.cell_locks, 1)
+        self.assertLess(math.dist(a['position'], cell_route(w.police_station, 0)[-1]), .2)
+        self.assertIn(first, self.law.available())
+        self.assertFalse(any(c.get('passenger') for c in self.law.patrols))

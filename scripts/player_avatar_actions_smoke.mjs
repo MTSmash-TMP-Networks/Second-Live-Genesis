@@ -52,6 +52,7 @@ const finite=(root,mesh)=>{
   assert.ok(p.toArray().every(Number.isFinite));box.expandByPoint(p);
  }
  assert.ok(box.getSize(new THREE.Vector3()).length()<3,'exploding skin');
+ return box;
 };
 function checkLeisure(root,rig){
  // One authored skeleton, run directly and through the exact NPC worker
@@ -153,7 +154,10 @@ for(const entry of PLAYER_AVATAR_CATALOG.models){
    assert.ok(applyVehicleDriverPose(root,seat,steer));
    const fit=root.userData.vehicleSeatFit;
    assert.ok(fit.scale>.4&&fit.scale<=1);
-   finite(root,mesh);
+   // Actual shoe vertices, including skin weights. The Mustang floor
+   // sits at .30–.31 m in this level test car, well above the road.
+   const soles=finite(root,mesh).min.y;
+   assert.ok(soles>.30&&soles<.36,entry.id+' '+slot+' outside footwell: '+soles);
    if(Number.isFinite(seat.roof))assert.ok(root.position.y+seatedDriverTop(root)*root.scale.y<=seat.roof+.02,'roof clipping');
    if(side<0&&seat.wheel){
     const center=car.root.localToWorld(new THREE.Vector3(...seat.wheel));
@@ -170,7 +174,9 @@ for(const entry of PLAYER_AVATAR_CATALOG.models){
    for(const t of [0,.12,.24,.36,.48,.60,.72,.84,.96,1]){
     transfer.t=t;const pose=cabinPose(car,transfer,transfer.outside,profile);assert.ok(pose);
     root.position.copy(pose.point);root.rotation.set(0,pose.yaw,0);root.scale.setScalar(pose.scale);
-    resetRoomAvatarPose(root);animateCharacter(root,.016,pose.reach>0&&pose.seated<.12,'walk');applyCabinPose(root,pose);showCabinDoor(car,transfer,pose);finite(root,mesh);
+    resetRoomAvatarPose(root);animateCharacter(root,.016,pose.reach>0&&pose.seated<.12,'walk');applyCabinPose(root,pose);showCabinDoor(car,transfer,pose);
+    const soles=finite(root,mesh).min.y;
+    if(entering?t===1:t===0)assert.ok(soles>.30&&soles<.36,entry.id+' '+slot+' handoff outside footwell: '+soles);
     if(pose.doorContact>.8&&pose.seated<.4&&pose.doorGrip)nearest=Math.min(nearest,...['Left','Right'].map(s=>palm(rig,s).distanceTo(pose.doorGrip)));
     if(entering&&t===1){
      const expected=new THREE.Vector3(...fitted.position).applyMatrix4(car.root.matrixWorld);
@@ -219,5 +225,5 @@ for(const entry of PLAYER_AVATAR_CATALOG.models){
   }
  }
  disposeCharacter(root);
- console.log(entry.label,'loungers, drink handover and worker pose parity, actual entry/exit, seated roof fit, all nine weapon poses');
+ console.log(entry.label,'loungers, drink handover and worker pose parity, actual entry/exit, Mustang footwell and roof fit, all nine weapon poses');
 }

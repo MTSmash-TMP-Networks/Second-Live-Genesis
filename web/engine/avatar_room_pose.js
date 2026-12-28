@@ -246,7 +246,7 @@ export function applyCabinPose(root,pose){
  const {seated,reach,passenger}=pose;
  if(seated<=0&&!reach)return;
  if(seated>0){
-  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!passenger,wheel:pose.wheel});
+  applyRoomAvatarPose(root,{kind:'sit',hip:.49,driving:!passenger,wheel:pose.wheel,footwell:pose.footwell});
   for(const [bone,base] of root.userData.roomPoseSaved||[]){
    bone.position.lerp(base.position,1-seated);
    bone.quaternion.slerp(base.quaternion,1-seated);
@@ -434,9 +434,10 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
  const hipStart=joint?point(root,joint):null;
  if(pose?.kind==='sit'){
   const hip=Number.isFinite(pose.hip)?pose.hip:.69;
+  const footwell=pose.footwell;
   const furniture=pose.type==='chair'||pose.type==='sofa'||pose.type==='toilet';
   if(r&&rig?.Hips){
-   if(furniture)offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
+   if(furniture||footwell)offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
    for(const side of ['Left','Right']){
     const sign=rigSide(root,rig,side);
     if(furniture){
@@ -444,6 +445,11 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
      // including the lower toilet rim and the deeper sofa cushions.
      limbTo(root,rig[side+'UpLeg'],rig[side+'Leg'],rig[side+'Foot'],
       [rigSide(root,rig,side,'UpLeg')*.125,.122,pose.type==='sofa'?-.413:-.36],new THREE.Vector3(0,0,-1));
+    }else if(footwell){
+     // Low sports seats need the shins pointing into the footwell.
+     // Allow 8.4% of rig height from ankle to sole, including the heel.
+     limbTo(root,rig[side+'UpLeg'],rig[side+'Leg'],rig[side+'Foot'],
+      [rigSide(root,rig,side,'UpLeg')*.15,footwell.floor+.084*(r.height||1.77),-footwell.reach],Y);
     }else bend(root,rig,side,'UpLeg','Leg','Foot',[rigSide(root,rig,side,'UpLeg')*.08,-.26,-1],[0,-1,.1]);
     aimBone(root,rig[side+'Foot'],rig[side+'ToeBase'],[0,-.10,-1]);
     if(pose.driving)bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.16,-.56,-.84],[sign*.10,.27,-1]);
@@ -455,7 +461,7 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
      avatarBoneOffset(root,hand,Z,sign*1.04);
     }else bend(root,rig,side,'Arm','ForeArm','Hand',[sign*.18,-1,-.12],[0,-.38,-1]);
    }
-   if(!furniture)offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
+   if(!furniture&&!footwell)offsetTo(root,r.pivot,rig.Hips,[0,hip,0]);
    if(pose.driving&&Array.isArray(pose.wheel?.center)){
     const {center,radius,angle=0}=pose.wheel;
     for(const side of ['Left','Right']){
@@ -475,10 +481,13 @@ export function applyRoomAvatarPose(root,pose=null,weapon=null,lookYaw=0){
    remember(root,u.body);u.body.position.y=hip-.925*u.height;
    // The distance body scales in Y. Solve its .425 m thigh above the
    // vertical .435 m shin and .057 m sole using that scale.
-   const thigh=furniture?Math.acos(THREE.MathUtils.clamp((hip/u.height-.492)/.425,-1,1)):1.30;
+   // The distance rig has a rigid shoe. At a 1 radian shin angle the
+   // lowest point of its sole lies .32 m below the knee.
+   const thigh=footwell?Math.acos(THREE.MathUtils.clamp(((hip-footwell.floor)/u.height-.32)/.425,-1,1)):
+    furniture?Math.acos(THREE.MathUtils.clamp((hip/u.height-.492)/.425,-1,1)):1.30;
    for(let i=0;i<2;i++){
     for(const part of [u.legs[i],u.knees[i],u.arms[i],u.elbows[i]])remember(root,part);
-    u.legs[i].rotation.x=thigh;u.knees[i].rotation.x=furniture?-thigh:-1.40;
+    u.legs[i].rotation.x=thigh;u.knees[i].rotation.x=footwell?1-thigh:furniture?-thigh:-1.40;
     u.arms[i].rotation.x=pose.driving?.88:.22;u.elbows[i].rotation.x=pose.driving?.72:1.05;
    }
   }
