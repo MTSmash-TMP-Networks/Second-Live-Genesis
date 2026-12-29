@@ -371,11 +371,22 @@ export function villageTreeParts(row){
  }
  return parts;
 }
+// A distant canopy keeps the same original vertex attributes, positions,
+// texture, snow shader and instance transforms. Draw only alternate leaf
+// cards, rather than adding a second scene or another set of textures.
+export function distantFoliageGeometry(source){
+ const geo=new THREE.BufferGeometry(),indices=source.index.array,selected=[];
+ for(const [name,attribute] of Object.entries(source.attributes))geo.setAttribute(name,attribute);
+ for(let i=0;i<indices.length;i+=6)if((i/6)%2===0)for(let j=i;j<Math.min(i+6,indices.length);j++)selected.push(indices[j]);
+ geo.setIndex(selected);geo.boundingSphere=source.boundingSphere.clone();
+ return geo;
+}
 export class VillageForest{
  constructor(root){
   this.root=root;this.key='';this.rangeAt=-Infinity;this.rangeProfile=null;this.rows=new Map();this.tiles=new Map();this.falls=new Map();
   const trunk=new THREE.CylinderGeometry(.44,1,1,12,4),branch=new THREE.CylinderGeometry(.16,1,1,7,1);
   this.geometry={trunk,branch,leafA:foliageCluster(false,0),leafB:foliageCluster(false,1),pine:foliageCluster(true),stump:new THREE.CylinderGeometry(.83,1,1,12)};
+  this.distantGeometry=Object.fromEntries(['leafA','leafB','pine'].map(type=>[type,distantFoliageGeometry(this.geometry[type])]));
   const bark=new THREE.MeshStandardMaterial({map:surfaceTexture('bark'),roughness:1});
   const leaves=foliageCardTexture(false),needles=foliageCardTexture(true);
   const foliage=(map,color)=>new THREE.MeshStandardMaterial({map,color,vertexColors:true,alphaTest:.36,roughness:.95,side:THREE.DoubleSide});
@@ -454,7 +465,7 @@ export class VillageForest{
     if(p.axis)dummy.quaternion.setFromUnitVectors(up,axis.set(...p.axis).normalize());
     dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix);m.setColorAt(i,color.setScalar(p.tint));
    }
-   m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=!origin;m.receiveShadow=true;m.computeBoundingSphere();parent.add(m);meshes.push(m);
+   m.userData.treePartType=type;m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=!origin;m.receiveShadow=true;m.computeBoundingSphere();parent.add(m);meshes.push(m);
   }
   return meshes;
  }
@@ -480,15 +491,22 @@ export class VillageForest{
   }
  }
  clearFalls(){for(const id of this.falls.keys())this.removeFall(id);this.rows.clear();this.key='';}
- update(player,profile,now,viewRadius=null){
+ update(player,profile,now,viewRadius=null,detailRadius=profile?.treeDetailRadius??60){
   const radius=viewRadius??((profile?.carRadius||120)+25);
-  if(!profile||!player||this.rangeProfile===profile&&this.rangeRadius===radius&&now-this.rangeAt<250)return;
-  this.rangeAt=now;this.rangeProfile=profile;this.rangeRadius=radius;
-  for(const f of this.falls.values())f.root.visible=Math.hypot(f.root.position.x-player.x,f.root.position.z-player.z)<radius+15;
+  if(!profile||!player||this.rangeProfile===profile&&this.rangeRadius===radius&&this.rangeDetail===detailRadius&&now-this.rangeAt<250)return;
+  this.rangeAt=now;this.rangeProfile=profile;this.rangeRadius=radius;this.rangeDetail=detailRadius;
+  for(const f of this.falls.values())f.root.visible=Math.hypot(f.root.position.x-player.x,f.root.position.z-player.z)<(detailRadius===Infinity?radius:Math.min(radius,125))+15;
   for(const m of this.root.children){
    const b=m.boundingSphere;if(!b)continue;
-   const distance=Math.max(0,Math.hypot(b.center.x-player.x,b.center.z-player.z)-b.radius);
-   m.visible=distance<radius;m.castShadow=distance<profile.shadowActorRadius+14;m.receiveShadow=distance<profile.shadowActorRadius+28;
+   const distance=Math.max(0,Math.hypot(b.center.x-player.x,b.center.z-player.z)-b.radius),type=m.userData.treePartType;
+   // Hysteresis prevents repeatedly switching geometry at tile edges. A
+   // distant branch is smaller than a few pixels; trunks and crowns remain.
+   const far=distance>detailRadius+(m.userData.farTree?-8:8);
+   m.userData.farTree=far;
+   if(this.distantGeometry[type])m.geometry=far?this.distantGeometry[type]:this.geometry[type];
+   m.visible=distance<radius&&(!far||type!=='branch');
+   m.castShadow=distance<profile.shadowActorRadius+14;m.receiveShadow=distance<profile.shadowActorRadius+28;
   }
+
  }
 }

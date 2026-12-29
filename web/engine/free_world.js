@@ -433,21 +433,26 @@ function iceGate(scene,box,map){
 }
 // Presentation budgets only; no effect on authoritative simulation.
 export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
- Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:40,fogFar:75,npcRadius:90,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
- Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:45,fogFar:85,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
- Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:50,fogFar:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:72,fogFar:110,treeDetailRadius:50,effectRadius:75,npcRadius:90,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:88,fogFar:128,treeDetailRadius:60,effectRadius:85,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
+ Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:100,fogFar:145,treeDetailRadius:76,effectRadius:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
 // The camera clips distant geometry; fog alone doesn't save draw work.
-export function worldViewRange(profile,rain=0,scoped=false,altitude=0,z=0){
- const wet=Math.max(0,Math.min(1,Number.isFinite(rain)?rain:0));
- if(scoped)return {far:330,fogNear:150-100*wet,fogFar:310-195*wet,radius:345,skyScale:.75,scoped:true};
- // Open up the skyline gradually on the road south. Storms and the lower
- // performance tier shorten that extra range without changing actor budgets.
- const t=Math.max(0,Math.min(1,(z-165)/70));
- const coast=t*t*(3-2*t)*(1-wet)*(profile.reflections===false ? .65 : 1);
- const rise=Math.max(0,altitude-Y),extra=1.2*rise+60*coast;
- return {far:130+extra,fogNear:(profile.fogNear??45)*(1-.42*wet)+.76*rise+40*coast,
-  fogFar:(profile.fogFar??85)*(1-.32*wet)+extra,radius:125,skyScale:.27+extra/420,scoped:false};
+export function worldViewRange(profile,rain=0,scoped=false,altitude=0,z=0,storm=0){
+ const unit=value=>Math.max(0,Math.min(1,Number.isFinite(value)?value:0));
+ const wet=unit(rain),heavy=unit(storm);
+ if(scoped)return {far:330,fogNear:150-100*wet,fogFar:310-195*wet,radius:345,landscapeRadius:345,effectRadius:310-195*wet,skyScale:.75,scoped:true};
+ // Keep nearby actors, service buildings, vegetation and shadows at their
+ // established budgets. Only the distant scenery gets a longer horizon.
+ const t=unit((z-165)/70),coast=t*t*(3-2*t)*(1-wet)*(profile.reflections===false ? .65 : 1);
+ const rise=Math.max(0,Number.isFinite(altitude)?altitude-Y:0),extra=1.2*rise+60*coast;
+ const dryNear=profile.fogNear??88,dryFar=profile.fogFar??128;
+ const fogNear=dryNear*(1-.30*wet-.12*heavy)+.76*rise+40*coast;
+ const fogFar=dryFar*(1-.25*wet-.12*heavy)+extra;
+ const far=Math.max(130,dryFar+12)+extra;
+ return {far,fogNear,fogFar,radius:125,
+  landscapeRadius:Math.max(125,Math.min(205,Math.ceil((fogFar*1.25+12)/16)*16)),
+  effectRadius:(profile.effectRadius??85)*(1-.32*wet)+extra,skyScale:Math.min(.37+extra/420,(Math.min(far,Math.ceil(fogFar)+6)-8)/420),scoped:false};
 }
 // Three's fog uses view-space depth, just like the camera far plane.
 // Leave a buffer behind the opaque haze. Streaming, shadows, simulation
@@ -733,7 +738,7 @@ function npcSeatBlend(a,now){
 
 export class FreeWorldView{
  constructor({deferModels=false}={}){
-  this.scene=new THREE.Scene();this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,45,85);
+  this.scene=new THREE.Scene();this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,WORLD_PERFORMANCE_PROFILES[1].fogNear,WORLD_PERFORMANCE_PROFILES[1].fogFar);
   // This world root is permanently at the identity transform. Three.js
   // otherwise marks it dirty on every render and forces all descendant
   // world matrices (including static buildings) to be multiplied again.
@@ -1141,7 +1146,7 @@ export class FreeWorldView{
   cloudHorizon.copy(SKY_PALETTE.overcastHorizonNight).lerp(SKY_PALETTE.overcastHorizonDay,s.day);
   top.lerp(cloudTop,overcast).lerp(SKY_PALETTE.flash,weather.flash*.21);
   horizon.lerp(cloudHorizon,overcast).lerp(SKY_PALETTE.horizonFlash,weather.flash*.18);
-  const view=worldViewRange(this.performance,Math.max(weather.rain,weather.snow),scoped,player.y,player.z);
+  const view=worldViewRange(this.performance,Math.max(weather.rain,weather.snow),scoped,player.y,player.z,weather.storm);
   const renderFar=worldRenderFar(view);
   this.viewRange=view;this.scene.userData.worldViewFar=renderFar;
   this.scene.fog.near=view.fogNear;this.scene.fog.far=view.fogFar;
@@ -1189,7 +1194,7 @@ export class FreeWorldView{
   this.townStreets.update(player,now,view.radius,weather);
   this.nature.update(now,s.day,weather,horizon,d,player);
   this.trafficNight=darkness;
-  this.village.forest.update(player,this.performance,now,view.radius);
+  this.village.forest.update(player,this.performance,now,view.landscapeRadius,view.scoped?Infinity:undefined);
   this.village.updateRange(player,view.radius);
   wetStreet(this.village.roads.materials.street,weather.wetness);
   this.village.roads.snowCover.value=this.village.forest.snowCover.value=weather.cover;
@@ -1536,7 +1541,7 @@ export class FreeWorldView{
   this.debrisFrame++;stepFractures(this.scene,dt);this.effects.update(dt);this.impactMarks?.stepWorld();this.village.rubble.step(dt);this.village.step(dt);
   this.bloodPools?.step(dt,this.terrain);
   this.blastFires?.step(player);
-  this.houseFires?.step(player,this.viewRange?.fogFar,this.performance?.resolution);
+  this.houseFires?.step(player,this.viewRange?.effectRadius,this.performance?.resolution);
   if(this.buildingRuins?.size)for(const plot of this.buildingRuins.values()){
    setRuinVisible(plot,villageBoundsDistance(plot.bounds,player)<(this.viewRange?.radius??125)+20);
    plot.step(dt);

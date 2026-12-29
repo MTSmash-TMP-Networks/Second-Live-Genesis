@@ -1,0 +1,28 @@
+import * as THREE from 'three';
+import {WORLD_PERFORMANCE_PROFILES,worldViewRange,worldRenderFar,drivingWorldProfile} from '../web/engine/free_world.js';
+import {check,visibilityForest} from './world_visibility_math.mjs';
+window.runWorldVisibility=rows=>{
+ const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
+ renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
+ const profile=WORLD_PERFORMANCE_PROFILES[1],driving=drivingWorldProfile(profile);
+ const dry=worldViewRange(driving),wet=worldViewRange(driving,1),storm=worldViewRange(driving,1,false,0,0,1);
+ check(dry.fogNear===88&&dry.fogFar===128&&worldRenderFar(dry)===134,'balanced longer clear range');
+ check(storm.fogFar<wet.fogFar&&wet.fogFar<dry.fogFar&&dry.effectRadius===85,'weather and effect budget');
+ const camera=new THREE.PerspectiveCamera(65,240/135,.1,134),scene=new THREE.Scene();
+ const haze=new THREE.Color(0x9ca9b3);scene.background=haze;scene.add(camera);
+ const target=new THREE.Mesh(new THREE.PlaneGeometry(12,12),new THREE.MeshBasicMaterial({color:0x202020}));target.position.z=-100;scene.add(target);
+ const pixel=view=>{
+  camera.far=worldRenderFar(view);camera.updateProjectionMatrix();scene.fog=new THREE.Fog(haze,view.fogNear,view.fogFar);
+  renderer.render(scene,camera);const out=new Uint8Array(4),gl=renderer.getContext();gl.readPixels(120,67,1,1,gl.RGBA,gl.UNSIGNED_BYTE,out);return Array.from(out);
+ };
+ const oldPixel=pixel({fogNear:45,fogFar:85,far:130}),clearPixel=pixel(dry),stormPixel=pixel(storm);
+ check(clearPixel[0]<oldPixel[0]-25,'target 100m ahead now visible');
+ check(stormPixel[0]===oldPixel[0],'storm naturally conceals distant target');
+ scene.remove(target);target.geometry.dispose();target.material.dispose();
+ const metrics=visibilityForest(rows,(scene,camera)=>{
+  renderer.render(scene,camera);
+  const {calls,triangles}=renderer.info.render;return {calls,triangles};
+ });
+ check(renderer.getContext().getError()===0,'no WebGL errors');
+ renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics};
+};
