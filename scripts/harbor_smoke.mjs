@@ -81,10 +81,17 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   const day=brightness(1,0),lights=brightness(0,0),snowy=brightness(1,.95);
   check(day>0&&lights>day&&snowy>day,'window and snow response');
   const {calls,triangles}=renderer.info.render;
-  check(calls>0&&calls<=27&&triangles<40000,'draw budget');
+  check(calls>0&&calls<=27&&triangles<40000,'draw budget '+calls+' '+triangles);
   const tower=layout.buildings.findIndex(b=>b.style==='tower');
   const hotel=layout.buildings.findIndex(b=>b.role==='hotel');
   const pizza=layout.buildings.findIndex(b=>b.role==='pizzeria');
+  for(const role of ['bookshop','market']){
+   const i=layout.buildings.findIndex(b=>b.role===role),b=layout.buildings[i],front=b.z-b.d/2;
+   const rows=harborSolids(layout).filter(p=>p.id.startsWith('harbor:'+i+':'));
+   const contains=(x,y,z)=>rows.some(p=>[x,y,z].every((v,k)=>v>=p.bounds[0][k]&&v<=p.bounds[0][k]+p.bounds[1][k]));
+   check(!contains(b.x,1.3,front+.10)&&contains(b.x+3,1.3,front+.10),'physical shop doorway '+role);
+   check(!contains(b.x,1.3,b.z-1)&&contains(b.x,.8,b.z+.5),'accessible checkout '+role);
+  }
   const tree=layout.trees.findIndex(t=>t.detailed);
   const ruined={['harbor:'+tower]:0,['harbor:'+hotel]:0,['harbor:'+pizza]:0,
    ['harbor-tree:'+tree]:0,'harbor-street:0':0};

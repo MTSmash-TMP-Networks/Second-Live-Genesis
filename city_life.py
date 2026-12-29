@@ -10,6 +10,9 @@ from bisect import bisect_right
 SHOP_HOURS = {
     'building-0-1': ((7., 20.5), (8.5, 18.)),
     'building-1-1': ((8., 21.5), (9., 21.)),
+    'harbor:2': ((9., 19.), (10., 17.)),     # bookshop
+    'harbor:4': ((10., 23.), (11., 23.)),    # pizzeria
+    'harbor:6': ((7., 21.), (8., 19.)),     # market
 }
 DAYS = ('Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag')
 
@@ -78,6 +81,18 @@ class Access:
             if abs(px+vx*lead-x)<1.9 and abs(pz+vz*lead-z)<2.8:return True
         return False
 
+    def merge_gap(self,world,car,pace):
+        # Do not enter the lane alongside a faster approaching vehicle: it
+        # would brake next to the connector and both cars would wait forever.
+        q,yaw=self.points[-1];fx,fz=-math.sin(yaw),-math.cos(yaw)
+        lead=self.length/max(1.,2.4*pace)+1.2
+        for other in world.traffic.nearby_cars(q,55.,car):
+            x,_,z=other['position'];dx,dz=x-q[0],z-q[2]
+            along=dx*fx+dz*fz
+            if abs(dx*fz-dz*fx)>2.1 or math.cos(other['yaw']-yaw)<.75:continue
+            if -max(8.,abs(other['speed'])*lead+7.)<along<5.:return False
+        return True
+
     def sample(self,d):
         from free_traffic import wrap
         if d>=self.length:return self.points[-1]
@@ -108,6 +123,9 @@ class CityLife:
         self.prepare()
         self.visitors={}
         self.prepare_hotel()
+        self.harbor_parking={key:trip['hotel'] for key,trip in self.visitors.items()}
+        self.regional_visitors={}
+        self.prepare_harbor_visits()
 
     def game_hours(self):
         w=self.world
@@ -229,62 +247,199 @@ class CityLife:
             walk.append(foot(x+(.3 if direction<0 else .9),front-.45))
             bay={'p':q,'yaw':yaw,'board':walk[0],'in':enter,'out':leave,
                  'entry':begin,'join':end}
-            self.visitors[key]=dict(car=car,hotel=bay,location='hotel',destination='hotel',
+            self.visitors[key]=dict(car=car,hotel=bay,location='hotel',destination='hotel',visitor=True,site='hotel',bay_key=key,
                                     phase='cruise',route=car['route'],path=walk,actor=None,check_at=0.)
 
+    def prepare_harbor_visits(self):
+        """Survey fixed shared spaces and access curves once at world setup."""
+        from free_traffic import wrap,vehicle_dimensions
+        w=self.world;t=w.traffic
+        layout=w.terrain.doc.get('harbor',{})
+        sites={b.get('role'): (i,b) for i,b in enumerate(layout.get('buildings',())) if b.get('role')}
+        if not sites:return
+        # The westbound spaces deliberately sit offset from their opposite
+        # partners, so a pedestrian never crosses through a parked vehicle.
+        specs=[
+            ('hotel','car-7',-1,-2.),('hotel','car-8',1,9.),
+            ('bookshop','book-east',1,-36.),('bookshop','book-west',-1,-52.),
+            ('pizzeria','pizza-east',1,23.),('pizzeria','pizza-west',-1,31.),
+            ('market','market-east',1,68.),('market','market-west',-1,81.),
+        ]
+        static=t.static(w);original=t.cars
+        def foot(x,z):return [x,w.village.walk_height(x,z),z]
+        def clear_walk(path):
+            for a,b in zip(path,path[1:]):
+                n=max(1,math.ceil(math.dist(a,b)/.35))
+                for i in range(n+1):
+                    p=[v+(u-v)*i/n for v,u in zip(a,b)]
+                    if w.blocked(p,solids=static):return False
+            return True
+
+        # Survey without transient vehicle positions; live collision and
+        # reservation checks still run whenever a driver attempts a visit.
+        paths={}
+        try:
+            t.cars={}
+            for key,car in original.items():
+                route=t.routes[car['route']]
+                if not getattr(route,'regional',False):continue
+                width,_,length=vehicle_dimensions(car)
+                if width>3.1 or length>6.2:continue
+                plans={}
+                for role,bay_key,direction,bx in specs:
+                    if role not in sites:continue
+                    index,site=sites[role];yaw=-direction*math.pi/2;road=244.
+                    station=next((start+abs(bx-a[0]) for start,a,b,_ in route.sections
+                                  if abs(a[1]-road)<1e-5 and abs(b[1]-road)<1e-5
+                                  and (bx-a[0])*direction>9 and (b[0]-bx)*direction>9),None)
+                    if station is None:continue
+                    q=pose(w,bx,road+direction*5.6)
+                    begin,end=station-9,station+9
+                    ax,az,a=route.sample(begin);cx,cz,b=route.sample(end)
+                    if abs(wrap(a-yaw))>.01 or abs(wrap(b-yaw))>.01:continue
+                    if bay_key in paths:
+                        path=paths[bay_key]
+                        if not path:continue
+                    elif role=='hotel':
+                        # Share the exact existing hotel spaces, entry and
+                        # pavement paths, not a second overlapping marking.
+                        old=self.visitors.get(bay_key)
+                        if not old:continue
+                        path=old['path']
+                    else:
+                        x=site['x']+(2.335 if role=='pizzeria' else site['shop']['doorX'])
+                        front=site['z']-site['d']/2+(.86 if role=='pizzeria' else 0.)
+                        path=[foot(bx,q[2]+1.7)]
+                        sidewalk={'bookshop':252.1,'pizzeria':252.7,'market':254.2}[role]
+                        if direction<0:
+                            path.extend([foot(bx,road-3.85),foot(bx,sidewalk)])
+                        path.extend([foot(x,sidewalk),foot(x,front-.45),
+                                     foot(x,front+.7),foot(x,front+4.8 if role=='pizzeria' else site['z']-1.)])
+                        if not clear_walk(path):
+                            paths[bay_key]=None;continue
+                    paths[bay_key]=path
+                    enter=access_curve(w,car,pose(w,ax,az),a,q,yaw,static)
+                    leave=access_curve(w,car,q,yaw,pose(w,cx,cz),b,static)
+                    if not enter or not leave:continue
+                    bay=dict(p=q,yaw=yaw,board=path[0],entry=begin,join=end,
+                             **{'in':enter,'out':leave})
+                    self.harbor_parking.setdefault(bay_key,bay)
+                    plans[bay_key]=dict(bay=bay,path=path,site='hotel' if role=='hotel' else 'harbor:'+str(index),
+                                        role=role,bay_key=bay_key)
+                if plans:
+                    self.regional_visitors[key]=dict(car=car,phase='cruise',route=car['route'],visitor=True,
+                        regional=True,plans=plans,order=tuple(plans),cursor=0 if key=='car-6' else (int(key.rsplit('-',1)[1])+1)%len(plans),
+                        check_at=w.clock()+2.*len(self.regional_visitors),actor=None)
+        finally:t.cars=original
+
+    def all_visits(self):
+        return (*self.visitors.values(),*self.regional_visitors.values())
+
+    def visit_open(self,trip):
+        site=trip.get('site')
+        if site=='hotel':return self.world.world_damage.hotel_open
+        return site not in self.world.world_damage.removed and self.open(site)
+
+    def visit_for(self,key):
+        return self.visitors.get(key) or self.regional_visitors.get(key)
+
     @staticmethod
-    def end_visit(trip):
+    def end_visit(trip,now=None):
         c=trip['car']
         for field in ('commuteConnector','commuteStopD','commuterSlot'):c.pop(field,None)
+        if trip['actor'] is not None:trip['actor']['activity']=None
         trip.update(phase='cruise',actor=None)
+        if trip.get('regional'):
+            trip['check_at']=(now if now is not None else trip.get('check_at',0.))+25.
+            trip['cursor']=(trip['cursor']+1)%len(trip['order'])
 
     def visit_tick(self,now):
-        """Two fixed drivers. Guests inside are absent from outdoor snapshots."""
+        """Bounded visits by existing drivers; one reservation per marked bay."""
         from free_combat import active_fires,near_fire
         from vehicle_service import driver_index
         w=self.world;t=w.traffic
-        for trip in self.visitors.values():
-            c=trip['car'];bay=trip['hotel'];phase=trip['phase']
+        visits=self.all_visits()
+        reserved={v['bay_key'] for v in visits if v['phase']!='cruise'}
+        occupied_sites={v.get('site') for v in visits if v.get('regional') and v['phase']!='cruise'}
+        active=sum(v.get('regional',False) and v['phase']!='cruise' for v in visits)
+        fires=None
+        for trip in visits:
+            c=trip['car'];phase=trip['phase']
             if phase=='cruise':
-                if (not w.world_damage.hotel_open or now<trip['check_at'] or not c['npc'] or c['route']!=trip['route'] or c.get('owner') is not None
+                if (now<trip['check_at'] or not c['npc'] or c['route']!=trip['route'] or c.get('owner') is not None
                     or c['hp']<=65 or c.get('driverAway') or c.get('driverFlee') or c.get('eventDriver')
                     or c.get('eventStop') or c.get('passPath') or c.get('serviceState') or c.get('trafficStop')
                     or c.get('passenger') is not None or c.get('fireAt') is not None or c.get('towed')):continue
-                if not 10.<(bay['entry']-c['d'])%t.routes[c['route']].length<20.:continue
+                route=t.routes[c['route']]
+                if trip.get('regional'):
+                    if active>=3:continue
+                    # Pick a purpose, not just the first shop passed every
+                    # lap. Rotate through the available destinations and
+                    # skip closed businesses without requesting a new route.
+                    order=trip['order'];plan=None
+                    for offset in range(len(order)):
+                        cursor=(trip['cursor']+offset)%len(order)
+                        candidate=trip['plans'][order[cursor]]
+                        if self.visit_open(candidate):
+                            plan=candidate;trip['cursor']=cursor;break
+                    if (not plan or plan['bay_key'] in reserved or plan['site'] in occupied_sites
+                            or not 10.<(plan['bay']['entry']-c['d'])%route.length<20.):continue
+                    key=plan['bay_key'];bay=plan['bay']
+                    trip.update(site=plan['site'],role=plan['role'],bay_key=key,
+                                destination=key,location=key,path=plan['path'])
+                    trip[key]=bay
+                else:
+                    if not self.visit_open(trip) or trip['bay_key'] in reserved:continue
+                    bay=trip['hotel']
+                    if not 10.<(bay['entry']-c['d'])%route.length<20.:continue
                 trip['check_at']=now+.75
+                if fires is None:fires=active_fires(w,now)
                 if (t.occupied(w,c,bay['p'],bay['yaw'],t.static(w),walkers=True)
-                        or near_fire(w,bay['board'],None,active_fires(w,now),1.)):continue
+                        or near_fire(w,bay['board'],None,fires,1.)
+                        or near_fire(w,trip['path'][-1],None,fires,1.)):continue
                 slot=-200-driver_index(c)-11*c.get('driverGeneration',0)
                 c.update(commuterSlot=slot,commuteStopD=bay['entry'])
                 trip.update(phase='road',progress=0.,blocked_since=None,board_wait=None)
+                reserved.add(trip['bay_key'])
+                if trip.get('regional'):
+                    active+=1;occupied_sites.add(trip['site'])
                 continue
-            n=trip['actor']
-            if phase=='walk' and not w.world_damage.hotel_open:
-                trip['phase']='return'
+            bay=trip[trip['destination']]
+            n=trip['actor'];opened=self.visit_open(trip)
+            if phase=='road' and not opened:
+                self.end_visit(trip,now);continue
+            if phase in ('walk','shop') and not opened:
+                trip.update(phase='return',index=max(0,trip['index']-1),deadline=now+55.)
+            if phase=='shop' and opened and now>=trip['until']:
+                trip.update(phase='return',index=len(trip['path'])-2,deadline=now+55.)
             if phase=='inside':
-                if w.world_damage.hotel_open and now<trip['until']:continue
+                if opened and now<trip['until']:continue
                 p=trip['path'][-1]
-                if (w.blocked(p) or near_fire(w,p,None,active_fires(w,now),.5)
+                if fires is None:fires=active_fires(w,now)
+                if (w.blocked(p) or near_fire(w,p,None,fires,.5)
                         or not w.seat_space_clear(n,p)):continue
                 n.update(position=p[:],yaw=0.,moving=False,velocity=[0.,0.,0.],
                          trail=[],motionReset=n.get('motionReset',0)+1)
                 w.village.npcs.append(n)
-                trip.update(phase='return',index=len(trip['path'])-2,deadline=now+35.)
+                trip.update(phase='return',index=len(trip['path'])-2,deadline=now+55.)
             if (c.get('owner') is not None or c['hp']<=0 or c.get('towed') or c.get('serviceState')
                 or c.get('driverFlee') or c.get('fireAt') is not None or c['route']!=trip['route']
                 or (n is None and not c['npc']) or (n is not None and
                      (n['hp']<=0 or n.get('medicalState') or n.get('gunfire') or now>trip['deadline']
                       or not c.get('parked') or math.dist(c['position'],bay['p'])>.5))):
-                self.end_visit(trip)
+                self.end_visit(trip,now)
 
     def visit_walk(self,n,now,dt):
         from free_traffic import reset_motion
         from village_maintenance import pedestrian_step
-        w=self.world;trip=self.visitors.get(n['driverCar'])
+        w=self.world;trip=self.visit_for(n['driverCar'])
         if not trip or trip['actor'] is not n:return False
         c=trip['car'];path=trip['path'];i=trip['index']
         p=n['position'];goal=path[i]
         n.update(moving=False,velocity=[0.,0.,0.],activity=None)
+        if trip['phase']=='shop':
+            n['activity']='purchase' if trip['until']-now<3. else 'cafe' if trip['role']=='pizzeria' else 'browse'
+            return True
         if math.dist(p,goal)>.16:
             if abs(goal[2]-p[2])>7.5:
                 # Wait at the kerb if a vehicle will reach the crossing first.
@@ -299,8 +454,15 @@ class CityLife:
         elif trip['phase']=='walk':
             if i<len(path)-1:trip['index']+=1
             else:
-                w.village.npcs.remove(n)
-                trip.update(phase='inside',until=now+12.+abs(n['slot'])%11)
+                if trip.get('site')=='hotel':
+                    w.village.npcs.remove(n)
+                    trip.update(phase='inside',until=now+12.+abs(n['slot'])%11)
+                else:
+                    # Stay physically visible inside the store, browse,
+                    # then perform the existing purchase gesture.
+                    until=now+9.+abs(n['slot'])%5
+                    trip.update(phase='shop',until=until,deadline=until+55.)
+                    n.update(yaw=math.pi,activity='browse')
         elif i:trip['index']-=1
         else:
             if c.get('passenger') is not None:return True
@@ -378,7 +540,7 @@ class CityLife:
     def step_car(self,car,dt,static,now):
         from free_traffic import approach,transmission,wrap,reset_motion
         from vehicle_dynamics import suspension_step,save_body,restore_body
-        trip=self.cars.get(car['id']) or self.visitors.get(car['id'])
+        trip=self.cars.get(car['id']) or self.visit_for(car['id'])
         if not trip or trip['phase'] not in ('road','arrive','depart'):return False
         w=self.world;t=w.traffic;c=car
         # Existing contact, owner, rescue, fire and medical code remains
@@ -409,14 +571,15 @@ class CityLife:
         before=save_body(c)
         probe,body=suspension_step(c,t.terrain,c['position'],q[0],q[2],a,dt,(speed-old)/dt,-speed*wrap(a-c['yaw'])/dt)
         c.update(body)
-        if (phase=='depart' and not trip['progress'] and path.crossing_in_use(w,t.travel_pace)
+        if (phase=='depart' and not trip['progress'] and (path.crossing_in_use(w,t.travel_pace)
+                or trip.get('regional') and not path.merge_gap(w,c,t.travel_pace))
                 or t.occupied(w,c,probe,a,static,walkers=True)):
             restore_body(c,before);c.update(speed=0.,brake=True);transmission(c,0.,0.,dt)
             if trip.get('blocked_since') is None:trip['blocked_since']=now
             # Don't give up on someone briefly crossing the driveway. On a
             # permanent blockage, the normal driver escape logic handles
             # safe disembark, and the vehicle recovery service can take over.
-            elif now-trip['blocked_since']>35.:
+            elif now-trip['blocked_since']>35. and (not trip.get('regional') or phase!='depart' or trip['progress']>0.):
                 c.update(driverFlee=True,driverFleeAt=now)
             return True
         trip['blocked_since']=None
@@ -426,7 +589,7 @@ class CityLife:
         if nd<path.length-.0001:return True
         if phase=='depart':
             c['d']=bay['join'];c['commuteStopD']=dest['entry'];c.pop('commuteConnector',None)
-            if 'hotel' in trip:self.end_visit(trip)
+            if trip.get('visitor'):self.end_visit(trip,now)
             else:trip['phase']='road'
         else:
             c.update(speed=0.,brake=True,indicator=0)
@@ -434,13 +597,13 @@ class CityLife:
             if w.blocked(q) or any(math.dist(q,n['position'])<.7 for n in (*w.players.values(),*w.village.npcs) if n['hp']>0):
                 # If someone camps beside the door, skip this visit and
                 # safely pull back out with the original driver still seated.
-                if 'hotel' in trip:
+                if trip.get('visitor'):
                     if trip['board_wait'] is None:trip['board_wait']=now
                     elif now-trip['board_wait']>8.:trip.update(phase='depart',progress=0.)
                 return True
-            if 'hotel' in trip:
+            if trip.get('visitor'):
                 n=t.disembark_npc(w,c,q,now)
-                trip.update(phase='walk',actor=n,index=1,deadline=now+35.)
+                trip.update(phase='walk',actor=n,index=1,deadline=now+55.)
             else:
                 self.reinsert(trip,q,c['yaw'],now)
                 trip.update(location=trip['destination'],destination=None,phase='parked',attempt=None)

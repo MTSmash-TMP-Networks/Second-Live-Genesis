@@ -13,6 +13,9 @@ on:
       - 'traffic_flow.py'
       - 'village_event.py'
       - 'tests/test_city_life.py'
+      - 'tests/test_harbor_visits.py'
+      - 'web/engine/harbor_layout.json'
+      - 'residential_parking.py'
       - 'house_routines.py'
       - 'free_world.py'
       - 'village.py'
@@ -33,6 +36,9 @@ on:
       - 'traffic_flow.py'
       - 'village_event.py'
       - 'tests/test_city_life.py'
+      - 'tests/test_harbor_visits.py'
+      - 'web/engine/harbor_layout.json'
+      - 'residential_parking.py'
       - 'house_routines.py'
       - 'free_world.py'
       - 'village.py'
@@ -52,6 +58,7 @@ jobs:
       - run: |
           python -m unittest discover -s tests -p test_world_life.py -v
           python -m unittest discover -s tests -p test_city_life.py -v
+          python -m unittest discover -s tests -p test_harbor_visits.py -v
           python -m unittest discover -s tests -p test_park_life.py -v
           python -m unittest discover -s tests -p test_public_life.py -v
           python -m unittest discover -s tests -p test_realtime_npc_traffic.py -v

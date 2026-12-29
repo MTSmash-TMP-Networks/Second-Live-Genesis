@@ -48,10 +48,11 @@ def residential_bays(world):
         rows.append(_bay(key, x, world.terrain.height(x, -16.), -16., yaw, house=key))
     # Fixed curbside spaces for arriving hotel guests, including the opposite
     # carriageway. The towing service uses the same footprints as the renderer.
-    for key, visit in city.visitors.items():
-        bay=visit['hotel'];x,_,z=bay['p']
-        row=_bay('hotel-'+key,x,world.terrain.height(x,z),z,bay['yaw'])
-        row['kind']='hotel'
+    for key, bay in city.harbor_parking.items():
+        x,_,z=bay['p']
+        hotel=key in city.visitors
+        row=_bay(('hotel-' if hotel else 'harbor-')+key,x,world.terrain.height(x,z),z,bay['yaw'])
+        row['kind']='hotel' if hotel else 'shop'
         rows.append(row)
     for key, project in world.growth.projects.items():
         if project['phase'] in ('garden', 'done'):
