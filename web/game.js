@@ -2870,8 +2870,8 @@ function updateFreeUI(){
  if(!s){$('police-case').hidden=true;return;}
  $('free-online').textContent=s.online+' Spieler';$('free-health-bar').style.width=Math.max(0,Math.min(100,s.hp))+'%';
  updateFreeStatus(s);document.body.classList.toggle('free-armed',!!equipped);
- // Two cached opening-hour rows, refreshed with the normal HUD cadence.
- const shops=s.cityLife?.shops||{},labels={'building-0-1':'Markt','building-1-1':'Café'};
+ // Cached opening hours, refreshed with the normal HUD cadence.
+ const shops=s.cityLife?.shops||{},labels={'building-0-1':'Markt','building-1-1':'Café','harbor:2':'Buchladen','harbor:4':'Pizzeria','harbor:6':'Hafenmarkt'};
  let closest=null,closestDistance=9;
  const formatHour=h=>String(Math.floor(h)).padStart(2,'0')+':'+String(Math.round((h%1)*60)).padStart(2,'0');
  const hoursText=[];
@@ -2880,8 +2880,9 @@ function updateFreeUI(){
   const label=labels[id]+' '+(shop.open?'geöffnet':'geschlossen');
   hoursText.push(label+' ('+shop.hours.map(formatHour).join('–')+' Uhr)');
   const door=s.scenery?.find(b=>b.id===id)?.door;
-  if(door){
-   const distance=Math.hypot(player.x-door.front,player.z-door.z);
+  const harbor=id.startsWith('harbor:')?s.terrain?.harbor?.buildings?.[Number(id.slice(7))]:null;
+  if(door||harbor){
+   const distance=harbor?Math.hypot(player.x-harbor.x-(harbor.shop?.doorX??(harbor.role==='pizzeria'?2.335:0)),player.z-harbor.z+harbor.d/2):Math.hypot(player.x-door.front,player.z-door.z);
    if(distance<closestDistance){closestDistance=distance;closest=label;}
   }
  }

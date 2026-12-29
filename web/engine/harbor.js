@@ -209,7 +209,7 @@ function promenadeTile(c,lamp,col){
 function facadeAtlas(){
  const c=sheet(1024),lamp=sheet(1024),rng=random(3417);
  rect(lamp,'#000',0,0,1024,1024);
- const labels=['','KAFFEE','','WERFT','','BUCHLADEN','','ATELIER'];
+ const labels=['','KAFFEE','','WERFT','','BUCHLADEN','','MARKT'];
  for(let row=0;row<8;row++)for(let col=0;col<8;col++){
   c.setTransform(1,0,0,1,col*128,row*128);
   lamp.setTransform(1,0,0,1,col*128,row*128);
@@ -241,6 +241,22 @@ function facadeAtlas(){
    promenadeTile(c,lamp,col);
   }else if(row===7){
    rect(c,col===1?'#365270':'#ffffff',0,0,128,128);
+   if(col===0){
+    // Two small goods atlases in the otherwise unused corners of the
+    // plain trim tile; leave the central white/black lookup untouched.
+    const colors=['#728a6c','#a57141','#b6383d','#446776','#d3c18d'];
+    for(const start of [2,80]){
+     rect(c,'#37302a',start,2,46,124);
+     for(let j=0;j<3;j++){
+      const y=8+j*40;
+      for(let i=0;i<7;i++){
+       const h=start===2?23+(i*7+j*3)%11:17+(i*3+j)%10;
+       rect(c,colors[(i+j*2)%colors.length],start+2+i*6,y+33-h,5,h);
+      }
+      rect(c,'#b8a58d',start,y+34,46,3);
+     }
+    }
+   }
    if(col===1)for(let i=0;i<128;i+=16){
     rect(c,'#8193a6',i,0,1,128);rect(c,'#8294a6',0,i,128,1);
    }
@@ -464,7 +480,37 @@ class Block{
   box(0,h-.23,.22,w+.4,.36,.5,teal);
   box(0,h-.09,.25,w+.54,.07,.53,brass);
  }
- building({x,z,w,d,h,style,role}){
+ shopInterior({x,z,w,d,role,parts}){
+  // Use the authoritative ground-floor collision boxes for the actual
+  // walls, shelving and checkout. Keep them in the block's existing batch.
+  const market=role==='market',wall=market?0xe7e6db:0xe1d6be,wood=market?0x64786b:0x805a40;
+  for(let i=1;i<parts.length;i++){
+   const [dx,y,dz,a,b,c]=parts[i];
+   this.box(x+dx+a/2,y+b/2,z+dz+c/2,a,b,c,i>=8?wood:wall);
+  }
+  this.floor(x,.025,z-4,w-.48,11.5,market?49:53);
+  // Varied books and produce packages, sharing one relief batch. The real
+  // walking aisle and cash desk remain open.
+  for(const [dx,y,dz,a,b,c] of parts.slice(8,12)){
+   const l=x+dx-.012,r=x+dx+a+.012,f=z+dz,t=f+c;
+   const patch=market?[80,2,126,126]:[2,2,48,126];
+   // A textured shelf on either side costs four triangles, not a box
+   // for every item. The original shared material/texture count stays fixed.
+   this.face([l,y,f],[l,y,t],[l,y+b,t],[l,y+b,f],56,0xffffff,1,patch);
+   this.face([r,y,t],[r,y,f],[r,y+b,f],[r,y+b,t],56,0xffffff,1,patch);
+  }
+  this.box(x+1.02,1.19,z+.47,.52,.28,.45,0x2d3539);
+  // Real open doorway between the textured display windows. Add the
+  // business sign above the opening using the same atlas as the city.
+  const front=z-d/2-.025,tile=market?47:45;
+  for(const [a,b] of [[-w/2,-1.2],[1.2,w/2]])
+   this.face([x+b,0,front],[x+a,0,front],[x+a,2.7,front],[x+b,2.7,front],tile);
+  this.face([x+3.8,2.86,front-.035],[x-3.8,2.86,front-.035],[x-3.8,3.62,front-.035],[x+3.8,3.62,front-.035],tile,0xffffff,1,[3,3,125,22]);
+  for(const dx of [-1.2,1.2])this.box(x+dx,1.38,front,.10,2.76,.10,0x25383d);
+  this.box(x,2.74,front,2.5,.10,.10,0x25383d);
+ }
+ building(site){
+  const {x,z,w,d,h,style,role,shop:store}=site;
   if(style==='tower'){this.tower(x,z,h);return;}
   const row=styles[style],r=random(x*733+z*341),glazed=style==='blue';
   const base=lobbyHeight,levels=floorCount(h),dy=(h-base)/levels;
@@ -479,7 +525,7 @@ class Block{
     const a=step*i-length/2,b=a+step;
     const center=i===Math.floor(bays/2);
     const shop=hotel?(i%2?0:4):center?door:(door===1||door===7?0:2)+(r()<.5?0:4);
-    if(!front||!center)this.face(point(a,0),point(b,0),point(b,base),point(a,base),40+shop);
+    if(!store&&(!front||!center))this.face(point(a,0),point(b,0),point(b,base),point(a,base),40+shop);
     for(let j=0;j<levels;j++){
      const y=base+j*dy;
      this.face(point(a,y),point(b,y),point(b,y+dy),point(a,y+dy),row*8+Math.floor(r()*8),
@@ -502,6 +548,7 @@ class Block{
    if(!hotel)box(bays%2?0:step/2,3.05,.51,step+.4,.12,1.16,trim);
    box(0,h+.19,-.12,length,.38,.22,edge);
   }
+  if(store)this.shopInterior(site);
   this.floor(x,h,z,w,d,53);
   // Rooftop service core, ventilation grilles and paired solar arrays.
   this.box(x-w*.23,h+.8,z-d*.17,w*.27,1.6,d*.32,0x8c9495);

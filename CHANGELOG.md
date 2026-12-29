@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Give regional drivers errands at the hotel, bookshop, pizzeria and market. Add six shared shop bays beside the two hotel spaces, walkable retail interiors and opening hours. Wait for pedestrian/traffic clearance before leaving a bay, reuse driver identities and limit simultaneous visits without enlarging the fleet.
+
 - Redistribute the existing civilian fleet over three regional circuits used in both directions connecting village, country roads, the southern service corridor, every harbor avenue and cross street, and the ridge. Keep mission-specific routes, road clearance and the original vehicle budget; use bounded local right-of-way reservations at previously uncontrolled harbor intersections.
 
 - Give Hotel Hafenblick a signed entrance on the first harbor cross street. Connect the lobby to the pavement in front, mark the door on the minimap and render the live view from a south-facing upper floor window.
