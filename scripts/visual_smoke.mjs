@@ -594,7 +594,11 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  assert.ok(worldPixelRatio(2500,1600,1.25,profile)<.55);
  for(const tier of WORLD_PERFORMANCE_PROFILES){
   const dry=worldViewRange(tier,0),wet=worldViewRange(tier,1),zoom=worldViewRange(tier,0,true);
-  assert.equal(dry.far,130);assert.ok(dry.fogNear<dry.fogFar&&dry.fogFar<=95);
+  assert.equal(dry.fogFar,tier.fogFar);assert.ok(dry.fogNear>=72&&dry.fogFar>=110&&dry.fogFar<=145);
+  const storm=worldViewRange(tier,1,false,0,0,1);
+  assert.ok(storm.fogFar<wet.fogFar&&storm.fogNear<storm.fogFar);
+  assert.equal(dry.radius,125);assert.ok(dry.landscapeRadius>=dry.radius&&dry.landscapeRadius<=205);
+  assert.equal(dry.effectRadius,tier.effectRadius);
   assert.ok(wet.fogNear<wet.fogFar&&wet.fogFar<dry.fogFar);
   assert.ok(dry.skyScale*420+8<dry.far,'sky remains in camera range');
   for(const view of [dry,wet])assert.ok(worldRenderFar(view)>view.fogFar&&worldRenderFar(view)<view.far);

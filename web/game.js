@@ -200,7 +200,7 @@ function updatePerformanceHud(now,jsMs){
   ...Object.entries({...freeView.traffic.service.modelErrors,...freeView.traffic.medical.modelErrors}).filter(([,v])=>v).map(([k,v])=>'Service-Asset '+k+': '+v),
   'Rettungsdienst: '+(freeState.ambulance?.phase||'nicht verfügbar')+' | '+(freeState.ambulance?.reason||'')+' | Wartend: '+(freeState.ambulance?.queued||0)+' | Rückweg: '+(freeState.npcs||[]).filter(n=>n.medicalState==='returning').length,
   'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | '+(freeState.towTruck?.reason||'')+' | Offen: '+(freeState.towTruck?.queued||0)+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
-  'Sichtweite: '+(freeView.viewRange?.far||130)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear||45)+'–'+Math.round(freeView.viewRange?.fogFar||85)+' m',
+  'Sichtweite: '+Math.round(freeView.scene.userData.worldViewFar??134)+' m | Nebel: '+Math.round(freeView.viewRange?.fogNear??88)+'–'+Math.round(freeView.viewRange?.fogFar??128)+' m',
   'Geometrien: '+(stats.geometries??0)+' | Texturen: '+(stats.textures??0),
   'Server-Antwort: '+Math.round(freeRequestMs)+' ms | Netzwerk '+worldTransport.mode+' | JSON '+worldTransport.decodeMs.toFixed(1)+' ms',
   'Welt-Nutzdaten ('+(worldTransport.snapshotKind==='delta'?'Änderungen':'Abgleich')+'): '+(worldTransport.snapshotBytes===null?'unbekannt':(worldTransport.snapshotBytes/1024).toFixed(1)+' KiB')+' | geschätzt '+(worldTransport.snapshotRate/1024).toFixed(1)+' KiB/s (ohne Assets und Header)',
