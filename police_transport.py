@@ -191,7 +191,13 @@ class Transport:
                          ('drive','arrival','intake','booking') for k in law.cases.values())
             w.traffic._patrol_drives.pop(c['id'],None)
             c.update(patrolHalt=False,patrolTarget=[x+(16. if occupied else 12.),.085,z],siren=False)
-            self.begin('drive',now,75.)
+            # A transfer from the harbor or ridge is several times longer
+            # than a village trip. Allow a finite travel budget rather than
+            # releasing a passenger halfway across the map.
+            gap=math.dist(c['position'],c['patrolTarget'])
+            seconds=75. if gap<=180. else min(180.,45.+gap/4.)
+            if gap>180.:case.expires=max(case.expires,now+seconds+75.)
+            self.begin('drive',now,seconds)
         elif self.stage=='drive':
             a['move_at']=now
             if case.player is None:a.update(position=c['position'][:],yaw=c['yaw'])

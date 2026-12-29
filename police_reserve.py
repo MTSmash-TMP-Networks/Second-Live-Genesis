@@ -229,7 +229,10 @@ class StationResponse:
                 n['round']=not n.get('round')
                 n['next_action']=now+8.+(abs(n['slot'])%5)
             p=n['post']
-            goal=[p[0]+1.22,p[1],p[2]+team.side*.41] if n.get('round') else p
+            # Keep short desk rounds off the x+2.8 escort aisle. A returning
+            # patrol must be able to book a detainee even with both reserve
+            # teams still at their posts.
+            goal=[p[0]-.65,p[1],p[2]+team.side*.41] if n.get('round') else p
             if math.dist(n['position'],goal)>.24:
                 n.pop('walkIndex',None)
                 self.walk(n,[goal],now,dt,evading,1.3)

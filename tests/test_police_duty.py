@@ -620,7 +620,11 @@ class PoliceDutyTests(unittest.TestCase):
 
     def test_speeding_npc_brakes_then_continues(self):
         car=self.w.traffic.cars['car-2']
-        car['speed']=18.
+        # The two patrols now cover different districts. Put the measured
+        # civilian on the active patrol's lane, not at an unrelated spawn.
+        d=self.c['d']+15.
+        x,z,yaw=self.route.sample(d)
+        car.update(route=self.c['route'],d=d,position=[x,.085,z],yaw=yaw,speed=18.)
         self.advance(26)
         self.assertTrue(car.get('trafficStop'))
         car['speed']=0.
