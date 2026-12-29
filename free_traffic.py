@@ -976,6 +976,15 @@ def region_loops(roads, village):
             route=Route(points,5.)
             route.regional=True
             result.append(route)
+    # Two dedicated police tours reuse the cleared regional roads, not the
+    # civilian fleet's route IDs. Between them they include all three city
+    # circuits and the ridge. Keep both crews and all reserve slots unchanged.
+    for i,city in enumerate((concat(districts[0],districts[2]),districts[1])):
+        raw=concat(north[i],trunk,city,[[-16,244]],trunk[::-1],roads['hotel-link'])
+        loop=simplify(raw+[raw[0]])[:-1]
+        route=Route(loop,5.)
+        route.patrol_region=True
+        result.append(route)
     return result
 
 def routes(doc):
@@ -1306,12 +1315,16 @@ class Traffic:
 
         for i,bay in enumerate((world.police_station or {}).get('parking',())[:2],1):
             place(i,False,bay['position'][:],bay['yaw'],0,0.)
-        # Use the established east and west loops, their right-hand lanes,
-        # signals, weather and collision checks. Search only at world startup.
-        for i,(index,start) in enumerate(((0,.05),(2,.92)),1):
+        # Cover the original town and the expanded harbor/ridge from the
+        # first tick. Older maps still use the original two local tours.
+        regional=[j for j,r in enumerate(self.routes) if getattr(r,'patrol_region',False)]
+        starts=[(0,self.routes[0].length*.05),(2,self.routes[2].length*.92)]
+        if len(regional)==2:
+            starts=[(regional[0],27.),(regional[1],patrol_lane(self.routes[regional[1]],[48.,0.,332.])[0])]
+        for i,(index,start) in enumerate(starts,1):
             route=self.routes[index]
             for attempt in range(72):
-                d=(start*route.length+attempt*7.)%route.length
+                d=(start+attempt*7.)%route.length
                 x,z,yaw=route.sample(d)
                 if any(math.hypot(x-j['center'][0],z-j['center'][1])<14. for j in self.flow.junctions):continue
                 if any(math.hypot(x-c['position'][0],z-c['position'][2])<10. for c in self.cars.values()):continue

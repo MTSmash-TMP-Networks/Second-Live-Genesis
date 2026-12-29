@@ -6,9 +6,16 @@ on:
       - 'web/engine/free_terrain_layout.json'
       - 'free_traffic.py'
       - 'traffic_flow.py'
+      - 'residential_parking.py'
+      - 'city_life.py'
+      - 'tests/test_harbor_visits.py'
       - 'town_growth.py'
       - 'village.py'
       - 'police_duty.py'
+      - 'police_reserve.py'
+      - 'police_transport.py'
+      - 'tests/test_police_regions.py'
+      - 'tests/test_patrol_drive.py'
       - 'tests/test_police_duty.py'
       - 'tests/test_road_clearance.py'
       - 'tests/test_traffic*.py'
@@ -24,9 +31,16 @@ on:
       - 'web/engine/free_terrain_layout.json'
       - 'free_traffic.py'
       - 'traffic_flow.py'
+      - 'residential_parking.py'
+      - 'city_life.py'
+      - 'tests/test_harbor_visits.py'
       - 'town_growth.py'
       - 'village.py'
       - 'police_duty.py'
+      - 'police_reserve.py'
+      - 'police_transport.py'
+      - 'tests/test_police_regions.py'
+      - 'tests/test_patrol_drive.py'
       - 'tests/test_police_duty.py'
       - 'tests/test_road_clearance.py'
       - 'tests/test_traffic*.py'
@@ -48,6 +62,6 @@ jobs:
       - name: Road migration, clearance and traffic regressions
         run: |
           set -e
-          for test in test_road_clearance.py test_traffic_regions.py test_traffic_stalls.py test_realtime_npc_traffic.py test_traffic_performance.py test_police_vehicles.py test_police_duty.py test_vehicle_prediction.py test_parking_recovery.py test_public_parking.py; do
+          for test in test_road_clearance.py test_traffic_regions.py test_traffic_stalls.py test_realtime_npc_traffic.py test_traffic_performance.py test_police_vehicles.py test_police_duty.py test_patrol_drive.py test_police_regions.py test_vehicle_prediction.py test_parking_recovery.py test_public_parking.py test_harbor_visits.py; do
             python -m unittest discover -s tests -p "$test" -v
           done

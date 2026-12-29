@@ -64,6 +64,7 @@ class Case:
     started: float = 0.
     backup_at: float = 0.
     fleeing_since: float = None
+    dispatched: bool = False
 
     # The first unit is the original dispatch until an arrest leaves only
     # the arresting crew in charge of the transport.
@@ -235,7 +236,7 @@ class PoliceDuty:
             case.searching=True
             for unit in case.units:unit.contact=0.
             if case.phase=='checking':case.phase='stop'
-            case.stars=max(1,math.ceil((case.expires-now)/SECONDS_PER_STAR))
+            case.stars=min(case.stars,max(1,math.ceil((case.expires-now)/SECONDS_PER_STAR)))
 
     def visible(self,a,b):
         # Use local spatial bins for sightings, speed checks and contact.
@@ -292,6 +293,14 @@ class PoliceDuty:
             if not free:break
 
     def assign(self,case,patrol,target):
+        # A first dispatch at the far end of the expanded world needs a
+        # bounded travel allowance. Do not refresh it for replacements or
+        # reveal a new suspect position without an actual sighting.
+        if not case.dispatched and case.player is not None and case.phase=='wanted':
+            gap=distance(patrol,target)
+            if gap>120.:
+                case.expires+=min(45.,gap/12.)
+        case.dispatched=True
         case.units.append(Unit(patrol))
         patrol.update(patrolTarget=target['position'][:],patrolHalt=False,blueLight=True,siren=True,
                       patrolPartner=self.officers[patrol['id']]['avatar'])

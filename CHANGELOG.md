@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Extend the two original police patrol routes through the entire regional road network and ridge, start one patrol in town and one in the harbor, and keep station reserves available across districts. Allow bounded additional time for genuinely distant dispatches and custody transport; keep station staff clear of the booking aisle.
+
 - Give regional drivers errands at the hotel, bookshop, pizzeria and market. Add six shared shop bays beside the two hotel spaces, walkable retail interiors and opening hours. Wait for pedestrian/traffic clearance before leaving a bay, reuse driver identities and limit simultaneous visits without enlarging the fleet.
 
 - Redistribute the existing civilian fleet over three regional circuits used in both directions connecting village, country roads, the southern service corridor, every harbor avenue and cross street, and the ridge. Keep mission-specific routes, road clearance and the original vehicle budget; use bounded local right-of-way reservations at previously uncontrolled harbor intersections.
