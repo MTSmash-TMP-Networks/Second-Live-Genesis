@@ -56,5 +56,6 @@ export function visibilityForest(rows,visit){
  check(rainTriangles<=oldTriangles*1.25,'rain horizon triangle budget');
  check(clearTriangles<fullHorizonTriangles*.85,'LOD must save at least 15% vs unoptimized extended view');
  check(sum('clear','calls')<sum('fullHorizon','calls'),'distant branches do not add draw calls');
+ check(sum('clear','calls')<=sum('old','calls')&&clearTriangles<=oldTriangles*.8,'impostors keep the greater clear horizon below the earlier short-range workload');
  return metrics;
 }

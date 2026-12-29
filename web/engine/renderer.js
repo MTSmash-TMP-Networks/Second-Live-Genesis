@@ -372,6 +372,10 @@ export class RoomRenderer {
     for(const object of scene.children)if(!object.visible&&object.userData.prepareWeather)visible.push(object);
     if(scene.prepareShots)visible.push(...scene.prepareShots);
     if(scene.prepareBlastMarks)visible.push(...scene.prepareBlastMarks);
+    // Prime the one shared distant-tree shader/atlas during the loading
+    // screen even when the starting position only sees close forest tiles.
+    const treeImpostor=scene.userData.prepareTreeImpostor?.();
+    if(treeImpostor&&!visible.includes(treeImpostor))visible.push(treeImpostor);
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
     // Its compile traversal otherwise includes invisible far-away meshes.
     // This temporary traversal shares the real meshes/materials without
@@ -1176,14 +1180,20 @@ export class RoomRenderer {
      this.registerWorldAssetScene(worldScene);
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();
-     const hidden=this.cullOffscreenWorldActors(worldScene);
-     try{worldScene.userData.renderAircraftShadows?.(this.renderer);this.renderer.render(scene,this.camera);}
-     finally{for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
+     const hidden=this.cullOffscreenWorldActors(worldScene);let occludedStatic=0;
+     try{
+      worldScene.userData.renderAircraftShadows?.(this.renderer);
+      // The main perspective camera only. Shadow refreshes, the hotel
+      // window, XR and hit tests retain the unchanged scene visibility.
+      if(!worldScene.userData.worldShadowPending&&!flashlight)occludedStatic=worldScene.userData.cullStaticWorld?.(this.camera)||0;
+      this.renderer.render(scene,this.camera);
+     }
+     finally{worldScene.userData.restoreStaticWorld?.();for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
      const submitted=performance.now()-start,now=performance.now();
      this.sampleWorldDrawSources(scene,now);
      const previous=this.worldStats;
      this.worldStats={submitMs:submitted,calls:info.render.calls,triangles:info.render.triangles,
-      drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,
+      drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,occludedStatic,
       geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height,
       shadowPass:!!worldScene.userData.worldShadowPending,
       textureDelta:previous?Math.max(0,info.memory.textures-previous.textures):0,

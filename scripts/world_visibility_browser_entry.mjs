@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {WORLD_PERFORMANCE_PROFILES,worldViewRange,worldRenderFar,drivingWorldProfile} from '../web/engine/free_world.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
+import {advancedVisibility} from './world_visibility_advanced.mjs';
 window.runWorldVisibility=rows=>{
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
@@ -24,5 +25,6 @@ window.runWorldVisibility=rows=>{
   const {calls,triangles}=renderer.info.render;return {calls,triangles};
  });
  check(renderer.getContext().getError()===0,'no WebGL errors');
- renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics};
+ const advanced=advancedVisibility(renderer);
+ renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced};
 };

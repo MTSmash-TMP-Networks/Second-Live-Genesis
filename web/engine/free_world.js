@@ -5,6 +5,7 @@ import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
 import {buildHarbor,HARBOR_HOTEL} from './harbor.js';
+import {WorldOcclusion} from './world_occlusion.js';
 import {AircraftReceivers} from './aircraft_receivers.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
@@ -433,9 +434,9 @@ function iceGate(scene,box,map){
 }
 // Presentation budgets only; no effect on authoritative simulation.
 export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
- Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:72,fogFar:110,treeDetailRadius:50,effectRadius:75,npcRadius:90,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
- Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:88,fogFar:128,treeDetailRadius:60,effectRadius:85,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
- Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:100,fogFar:145,treeDetailRadius:76,effectRadius:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:72,fogFar:110,treeDetailRadius:50,treeImpostorRadius:74,effectRadius:75,npcRadius:90,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:88,fogFar:128,treeDetailRadius:60,treeImpostorRadius:85,effectRadius:85,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
+ Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:100,fogFar:145,treeDetailRadius:76,treeImpostorRadius:105,effectRadius:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
 // The camera clips distant geometry; fog alone doesn't save draw work.
 export function worldViewRange(profile,rain=0,scoped=false,altitude=0,z=0,storm=0){
@@ -738,7 +739,11 @@ function npcSeatBlend(a,now){
 
 export class FreeWorldView{
  constructor({deferModels=false}={}){
-  this.scene=new THREE.Scene();this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,WORLD_PERFORMANCE_PROFILES[1].fogNear,WORLD_PERFORMANCE_PROFILES[1].fogFar);
+  this.scene=new THREE.Scene();this.worldOcclusion=new WorldOcclusion();
+  this.scene.userData.cullStaticWorld=camera=>this.worldOcclusion.apply(camera,this.harbor?.userData.occlusionWalls,this.village?.forest,this.harbor?.userData.occlusionMeshes);
+  this.scene.userData.restoreStaticWorld=()=>this.worldOcclusion.restore();
+  this.scene.userData.prepareTreeImpostor=()=>{for(const tile of this.village?.forest.tiles.values()||[])if(tile.impostor)return tile.impostor;return null;};
+  this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,WORLD_PERFORMANCE_PROFILES[1].fogNear,WORLD_PERFORMANCE_PROFILES[1].fogFar);
   // This world root is permanently at the identity transform. Three.js
   // otherwise marks it dirty on every render and forces all descendant
   // world matrices (including static buildings) to be multiplied again.

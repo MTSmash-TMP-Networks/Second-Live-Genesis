@@ -3,6 +3,7 @@ import {loadVerifiedModel} from './model_texture_loader.js';
 import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
 import {prepareHospitalStairs} from './hospital_shell.js';
 import {ServiceModelDamage,hospitalStructureDamageZones} from './service_model_damage.js';
+import {bakeFurnitureAmbient} from './baked_trim.js';
 
 const originalProps=new Map();
 let propManifest=null;
@@ -293,6 +294,7 @@ function maker(root,mats,home){
  const ball=(p,s,m,rz=0)=>add(new THREE.SphereGeometry(.5,12,8),p,s,m,0,rz);
  function finish(){
   for(const [m,geos] of groups){
+   if(home)bakeFurnitureAmbient(geos);
    const merged=mergeGeometries(geos,false);
    for(const geo of geos)geo.dispose();
    if(!merged)throw new Error('Village furniture geometry merge failed');
