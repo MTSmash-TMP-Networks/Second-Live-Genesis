@@ -5,6 +5,7 @@ import {streetMaterial,roadPaint,snowSurface,GroundLightBatch} from './street_fi
 import {foliageCardTexture,foliageCluster,RoadGrade} from './free_nature.js';
 import {streetModel,batchStreetLamps,setStreetLampNight,setStreetLampInstance} from './street_models.js';
 import {terrainHeight,terrainWater} from './free_terrain.js';
+import {quantizeFoliage,treeImpostorMaterial,createTreeImpostor,disposeTreeImpostor} from './tree_impostors.js';
 
 function seeded(seed){let s=seed>>>0;return ()=>{s=(Math.imul(s,1664525)+1013904223)>>>0;return s/4294967296;};}
 function hash(s){let n=2166136261;for(const c of s)n=Math.imul(n^c.charCodeAt(0),16777619);return n>>>0;}
@@ -385,13 +386,14 @@ export class VillageForest{
  constructor(root){
   this.root=root;this.key='';this.rangeAt=-Infinity;this.rangeProfile=null;this.rows=new Map();this.tiles=new Map();this.falls=new Map();
   const trunk=new THREE.CylinderGeometry(.44,1,1,12,4),branch=new THREE.CylinderGeometry(.16,1,1,7,1);
-  this.geometry={trunk,branch,leafA:foliageCluster(false,0),leafB:foliageCluster(false,1),pine:foliageCluster(true),stump:new THREE.CylinderGeometry(.83,1,1,12)};
+  this.geometry={trunk,branch,leafA:quantizeFoliage(foliageCluster(false,0)),leafB:quantizeFoliage(foliageCluster(false,1)),pine:quantizeFoliage(foliageCluster(true)),stump:new THREE.CylinderGeometry(.83,1,1,12)};
   this.distantGeometry=Object.fromEntries(['leafA','leafB','pine'].map(type=>[type,distantFoliageGeometry(this.geometry[type])]));
   const bark=new THREE.MeshStandardMaterial({map:surfaceTexture('bark'),roughness:1});
   const leaves=foliageCardTexture(false),needles=foliageCardTexture(true);
   const foliage=(map,color)=>new THREE.MeshStandardMaterial({map,color,vertexColors:true,alphaTest:.36,roughness:.95,side:THREE.DoubleSide});
   this.material={trunk:bark,branch:bark,leafA:foliage(leaves,0xffffff),leafB:foliage(leaves,0xe4edce),pine:foliage(needles,0xdbe6d4),stump:[bark,new THREE.MeshStandardMaterial({color:0xbda178,roughness:1}),bark]};
   this.snowCover={value:0};
+  this.impostorMaterial=treeImpostorMaterial(this.snowCover);
   for(const key of ['leafA','leafB','pine'])snowSurface(this.material[key],this.snowCover,'leaf');
  }
  setNatureTextures({bark,barkNormal,leaf,pine}){
@@ -438,15 +440,16 @@ export class VillageForest{
   }
   for(const id of this.falls.keys())if(!next.has(id))this.removeFall(id);
   this.rows=next;
-  for(const [k,old] of this.tiles)if(!tiles.has(k)){for(const m of old.meshes){m.removeFromParent();m.dispose();}this.tiles.delete(k);}
+  for(const [k,old] of this.tiles)if(!tiles.has(k)){for(const m of old.meshes){m.removeFromParent();m.dispose();}disposeTreeImpostor(old.impostor);this.tiles.delete(k);}
   for(const [k,group] of tiles)this.setTile(k,group);
  }
  setTile(k,rows){
   const tileKey=rows.map(r=>JSON.stringify([r.id,r.hp,!!r.clearStump,r.variant,r.height,r.bounds])).join('|'),old=this.tiles.get(k);
   if(old?.key===tileKey)return;
-  if(old)for(const m of old.meshes){m.removeFromParent();m.dispose();}
-  const meshes=this.instances(rows,this.root);
-  this.tiles.set(k,{key:tileKey,meshes,ids:rows.map(r=>r.id)});
+  if(old){for(const m of old.meshes){m.removeFromParent();m.dispose();}disposeTreeImpostor(old.impostor);}
+  const meshes=this.instances(rows,this.root),impostor=createTreeImpostor(rows,this.impostorMaterial);
+  if(impostor)this.root.add(impostor);
+  this.tiles.set(k,{key:tileKey,meshes,impostor,ids:rows.map(r=>r.id)});
   this.rangeAt=-Infinity;
  }
  // Falling branches share the same instanced shader and materials as
@@ -461,11 +464,11 @@ export class VillageForest{
    const m=new THREE.InstancedMesh(this.geometry[type],this.material[type],parts.length);
    for(let i=0;i<parts.length;i++){
     const p=parts[i];dummy.position.set(...p.p);if(origin)dummy.position.sub(origin);
-    dummy.scale.set(...p.s);dummy.rotation.set(0,p.a,0);
+    dummy.scale.set(...p.s).multiplyScalar(this.geometry[type].userData.positionScale||1);dummy.rotation.set(0,p.a,0);
     if(p.axis)dummy.quaternion.setFromUnitVectors(up,axis.set(...p.axis).normalize());
     dummy.updateMatrix();m.setMatrixAt(i,dummy.matrix);m.setColorAt(i,color.setScalar(p.tint));
    }
-   m.userData.treePartType=type;m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=!origin;m.receiveShadow=true;m.computeBoundingSphere();parent.add(m);meshes.push(m);
+   m.userData.treePartType=type;m.instanceMatrix.needsUpdate=true;m.instanceColor.needsUpdate=true;m.castShadow=!origin;m.receiveShadow=true;m.computeBoundingSphere();m.computeBoundingBox();parent.add(m);meshes.push(m);
   }
   return meshes;
  }
@@ -496,7 +499,14 @@ export class VillageForest{
   if(!profile||!player||this.rangeProfile===profile&&this.rangeRadius===radius&&this.rangeDetail===detailRadius&&now-this.rangeAt<250)return;
   this.rangeAt=now;this.rangeProfile=profile;this.rangeRadius=radius;this.rangeDetail=detailRadius;
   for(const f of this.falls.values())f.root.visible=Math.hypot(f.root.position.x-player.x,f.root.position.z-player.z)<(detailRadius===Infinity?radius:Math.min(radius,125))+15;
-  for(const m of this.root.children){
+  for(const tile of this.tiles.values()){
+   const proxy=tile.impostor,bound=proxy?.boundingSphere;
+   const proxyDistance=bound?Math.max(0,Math.hypot(bound.center.x-player.x,bound.center.z-player.z)-bound.radius):0;
+   // Crossed silhouettes are for ground views; flyovers and scoped views
+   // retain 3D leaves. Switch the entire tile, keeping stumps and falls.
+   const impostor=!!proxy&&detailRadius!==Infinity&&(player.y??0)<18&&proxyDistance>(profile.treeImpostorRadius??90)+(proxy.visible?-8:8)&&proxyDistance<radius;
+   if(proxy)proxy.visible=impostor;
+   for(const m of tile.meshes){
    const b=m.boundingSphere;if(!b)continue;
    const distance=Math.max(0,Math.hypot(b.center.x-player.x,b.center.z-player.z)-b.radius),type=m.userData.treePartType;
    // Hysteresis prevents repeatedly switching geometry at tile edges. A
@@ -504,9 +514,9 @@ export class VillageForest{
    const far=distance>detailRadius+(m.userData.farTree?-8:8);
    m.userData.farTree=far;
    if(this.distantGeometry[type])m.geometry=far?this.distantGeometry[type]:this.geometry[type];
-   m.visible=distance<radius&&(!far||type!=='branch');
+   m.visible=distance<radius&&(!impostor||type==='stump')&&(!far||type!=='branch');
    m.castShadow=distance<profile.shadowActorRadius+14;m.receiveShadow=distance<profile.shadowActorRadius+28;
+   }
   }
-
  }
 }

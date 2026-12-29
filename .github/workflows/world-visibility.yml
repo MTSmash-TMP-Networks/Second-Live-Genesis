@@ -5,6 +5,14 @@ on:
       - 'web/engine/free_world.js'
       - 'web/engine/village_landscape.js'
       - 'web/engine/free_nature.js'
+      - 'web/engine/world_occlusion.js'
+      - 'web/engine/tree_impostor*.js'
+      - 'web/engine/baked_trim.js'
+      - 'web/engine/harbor.js'
+      - 'web/engine/village_interior.js'
+      - 'web/engine/renderer.js'
+      - 'scripts/bake_tree_impostors.mjs'
+      - 'Dockerfile'
       - 'scripts/world_visibility*.mjs'
       - '.github/workflows/world-visibility.yml'
 permissions:
@@ -25,3 +33,4 @@ jobs:
           node_modules/.bin/esbuild scripts/world_visibility_browser_entry.mjs --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/visibility-browser.js
       - run: npx playwright-core install --with-deps chromium
       - run: node scripts/world_visibility_browser_smoke.mjs /tmp/visibility-browser.js
+      - run: node scripts/harbor_smoke.mjs

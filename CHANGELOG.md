@@ -2,6 +2,10 @@
 
 ## 0.16.23
 
+- Add a third forest LOD with an offline-baked two-view atlas for all three tree variants, one instanced draw per distant tile, quantized static foliage buffers, hysteresis, and prewarming. Keep full spatial tree geometry at close range and during flight/scope views, and preserve tree falls, stumps and repairs.
+- Conservatively cull fully hidden static batches behind intact opaque harbor walls only for the main camera, with bounded CPU work, immediate invalidation on damage, and restoration before other scene operations. Show the culled count in F3.
+- Reuse a baked architectural trim sheet in the harbor and bake subtle self-occlusion into cached home-furniture vertices; weather, dynamic lights, destruction and collisions remain independent.
+
 - Extend clear-weather visibility with less oppressive fog, keep stronger atmospheric haze for precipitation and storms, and batch distant forest crowns with half as many leaf cards and no tiny branches. Keep traffic, NPCs, shadows, vegetation and fire effect budgets separate from the extended landscape range. Report the actual camera clip distance in F3.
 
 - Extend the two original police patrol routes through the entire regional road network and ridge, start one patrol in town and one in the harbor, and keep station reserves available across districts. Allow bounded additional time for genuinely distant dispatches and custody transport; keep station staff clear of the booking aisle.

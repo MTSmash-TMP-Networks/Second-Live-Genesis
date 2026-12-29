@@ -5,6 +5,8 @@ import {recordPart,harborDamage} from './harbor_damage.js';
 import layout from './harbor_layout.json' with { type: 'json' };
 import profiles from './round_objects.json' with { type: 'json' };
 import {detailRanges,harborDetails} from './harbor_details.js';
+import {facadeOccluders} from './world_occlusion.js';
+import {bakedTrimSheet,trimCube} from './baked_trim.js';
 
 const lobbyHeight=3.9;
 const floorCount=h=>Math.round((h-lobbyHeight)/3.18);
@@ -605,7 +607,7 @@ class Block{
   g.setIndex(this.indices);
   for(const [name,array,size] of [['position',this.pos,3],['uv',this.uv,2],['uv1',this.uv1,2],['color',this.colors,3]])
    g.setAttribute(name,new THREE.Float32BufferAttribute(array,size));
-  g.computeVertexNormals();g.computeBoundingSphere();
+  g.computeVertexNormals();g.computeBoundingSphere();g.computeBoundingBox();
   const skin=new THREE.Mesh(g,materials.skin);
   skin.castShadow=skin.receiveShadow=true;
   root.add(skin);
@@ -617,7 +619,7 @@ class Block{
     o.updateMatrix();mesh.setMatrixAt(i,o.matrix);mesh.setColorAt(i,ink.setHex(color));
    });
    mesh.castShadow=mesh.receiveShadow=true;
-   mesh.computeBoundingSphere();
+   mesh.computeBoundingSphere();mesh.computeBoundingBox();
    root.add(mesh);
   }
  }
@@ -630,12 +632,12 @@ export function buildHarbor(layout,snowCover={value:0}){
  const materials={
   skin:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.72,
     emissive:textures?0xffffff:0,emissiveIntensity:0,...(textures?facadeAtlas():{})}),
-  detail:new THREE.MeshStandardMaterial({roughness:.79}),
+  detail:new THREE.MeshStandardMaterial({roughness:.79,map:bakedTrimSheet()}),
   leaves:new THREE.MeshStandardMaterial({map:textures?leafTexture():null,color:textures?0xffffff:0x68844b,
     alphaTest:.44,side:THREE.DoubleSide,roughness:.9})
  };
  for(const [name,mat] of Object.entries(materials))snowSurface(mat,snowCover,name==='leaves'?'leaf':'ground');
- const cube=new THREE.BoxGeometry(),plane=new THREE.PlaneGeometry();
+ const cube=trimCube(),plane=new THREE.PlaneGeometry();
  for(const [left,right] of [[-78,-16],[-16,48],[48,112]])for(const top of [244,288,332]){
   const bottom=top+44,inside=({x,z})=>x>left&&x<right&&z>top&&z<bottom;
   const buildings=layout.buildings.filter(inside),trees=(layout.trees||[]).filter(inside);
@@ -653,6 +655,8 @@ export function buildHarbor(layout,snowCover={value:0}){
   for(const part of batch.parts)part.group=group;
   blocks.push({group,parts:batch.parts,x:(left+right)/2,z:top+22,radius:right===112?48:38});
  }
+ root.userData.occlusionWalls=blocks.flatMap(b=>b.parts.flatMap(facadeOccluders));
+ root.userData.occlusionMeshes=blocks.flatMap(b=>b.group.children.filter(m=>m.isMesh));
  const animate=harborDamage(root,blocks,cube,materials.detail);
  root.userData.update=(day=1,player,view)=>{
   animate(player);
@@ -672,7 +676,7 @@ export function buildHarbor(layout,snowCover={value:0}){
   }
   cube.dispose();plane.dispose();
   for(const m of Object.values(materials)){m.map?.dispose();m.emissiveMap?.dispose();m.dispose();}
-  root.clear();blocks.length=0;
+  root.clear();blocks.length=0;root.userData.occlusionWalls.length=0;root.userData.occlusionMeshes.length=0;
  };
  return root;
 }
