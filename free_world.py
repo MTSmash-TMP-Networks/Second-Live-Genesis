@@ -1496,10 +1496,13 @@ class FreeWorld:
         phase_name='startup'
         try:
             while not self._simulation_stop.wait(max(0.,deadline-time.monotonic())):
-                started=time.monotonic();phase_start=time.perf_counter()
+                started=time.monotonic();phase_start=time.perf_counter();cpu_start=time.thread_time()
+                lock_wait=0.
                 active=False;now=None
                 phase_name='regrow'
+                lock_started=time.perf_counter()
                 with self.lock:
+                    lock_wait+=time.perf_counter()-lock_started
                     if self._simulation_stop.is_set():break
                     now=self.clock();self.prune(now)
                     active=bool(self.players)
@@ -1520,20 +1523,26 @@ class FreeWorld:
                         finally:self._simulating=False
                 if active:
                     time.sleep(0)
+                    lock_started=time.perf_counter()
                     with self.lock:
+                        lock_wait+=time.perf_counter()-lock_started
                         phase=time.perf_counter()
                         phase_name='serviceDamage'
                         if self.players:self.service_damage.tick(now)
                         npc_phases['serviceDamageMs']=round((time.perf_counter()-phase)*1000,1)
                     time.sleep(0)
+                    lock_started=time.perf_counter()
                     with self.lock:
+                        lock_wait+=time.perf_counter()-lock_started
                         phase=time.perf_counter();cpu=time.thread_time()
                         phase_name='maintenance'
                         if self.players:self.maintenance.tick(now)
                         npc_phases['maintenanceMs']=round((time.perf_counter()-phase)*1000,1)
                         npc_phases['maintenanceCpuMs']=round((time.thread_time()-cpu)*1000,1)
                     time.sleep(0)
+                    lock_started=time.perf_counter()
                     with self.lock:
+                        lock_wait+=time.perf_counter()-lock_started
                         phase=time.perf_counter()
                         phase_name='village'
                         before=self.village.door_revision
@@ -1542,7 +1551,9 @@ class FreeWorld:
                         npc_phases['villageMs']=round((time.perf_counter()-phase)*1000,1)
                 if active:
                     npc_done=time.perf_counter();time.sleep(0)
+                    lock_started=time.perf_counter()
                     with self.lock:
+                        lock_wait+=time.perf_counter()-lock_started
                         phase_name='traffic'
                         if self.players:
                             self.drive_buffer.consume(self,self.clock())
@@ -1550,27 +1561,33 @@ class FreeWorld:
                             self.airfield.tick(self,now)
                             self.drive_buffer.consume(self,self.clock())
                     traffic_done=time.perf_counter();time.sleep(0)
+                    lock_started=time.perf_counter()
                     with self.lock:
+                        lock_wait+=time.perf_counter()-lock_started
                         phase_name='medical'
                         if self.players:self.medical.tick(now)
                     medical_done=time.perf_counter();time.sleep(0)
+                    lock_started=time.perf_counter()
                     with self.lock:
+                        lock_wait+=time.perf_counter()-lock_started
                         phase_name='separation'
                         if self.players:self.traffic.separate_pedestrians(self)
                         tick_done=time.perf_counter()
                         self._tick_count+=1
                         self.simulation_timing={'totalMs':round((tick_done-phase_start)*1000,2),
+                            'cpuMs':round((time.thread_time()-cpu_start)*1000,2),'lockWaitMs':round(lock_wait*1000,2),
                             'npcMs':round((npc_done-phase_start)*1000,2),
                             'trafficMs':round((traffic_done-npc_done)*1000,2),
                             'medicalMs':round((medical_done-traffic_done)*1000,2),
                             'separationMs':round((tick_done-medical_done)*1000,2),
                             'clock':'fixed','tickHz':20,'lateMs':self._tick_late_ms,
                             'overruns':self._tick_overruns,'ticks':self._tick_count}
-                        if tick_done-phase_start>.080 and now-getattr(self,'_last_slow_tick_log',-math.inf)>2.:
+                        if tick_done-phase_start>.050 and now-getattr(self,'_last_slow_tick_log',-math.inf)>2.:
                             self._last_slow_tick_log=now
                             print('SL-WORLD '+json.dumps({
                                 'transport':'simulation','event':'slow-tick',
                                 'totalMs':round((tick_done-phase_start)*1000,1),
+                                'cpuMs':self.simulation_timing['cpuMs'],'lockWaitMs':self.simulation_timing['lockWaitMs'],
                                 'npcPhaseMs':round((npc_done-phase_start)*1000,1),
                                 'npcSubphasesMs':npc_phases,
                                 'maintenancePhase':self.maintenance.transport.phase,

@@ -246,11 +246,30 @@ for(const tier of WORLD_PERFORMANCE_PROFILES){
  const pair=['ready','loading'].map((realisticStatus,i)=>({detail:true,g:{userData:{realisticStatus}},
   target:{slot:-710-10*i,staffRole:'police',position:[0,0,0]}}));
  const selected=x=>selectDetailedActors(pair,{x,z:0},tier);
- assert.deepEqual(selected(tier.npcRadius+8),pair,'both patrol officers retained through the outer margin');
- assert.deepEqual(selected(tier.npcRadius+8.01),[],'outside the margin both detail slots become available');
+ assert.deepEqual(selected(128),pair,'both patrol officers retained across all adaptive tiers');
+ assert.deepEqual(selected(128.01),[],'outside the stable margin both slots can become available');
  for(const a of pair)a.detail=false;
- assert.deepEqual(selected(65.01),[],'do not reload a distant crew');
- assert.deepEqual(selected(65),pair,'both patrol identities eligible again on approach');
+ assert.deepEqual(selected(tier.npcRadius+8.01),[],'do not load a crew beyond the prefetch margin');
+ assert.deepEqual(selected(tier.npcRadius+8),pair,'both patrol identities eligible before entering view');
 }
+// The priority budget may select a new nearby person over a resident at
+// its edge. Neither that decision, a graphics tier drop, nor a brief turn
+// is permission to replace a successfully loaded original in the scene.
+const loaded=Array.from({length:45},(_,i)=>({detail:true,g:{visible:true,userData:{realisticStatus:'ready'}},
+ target:{slot:-2000-i,position:[85+i*.1,0,0],...(i<2?{maintenanceRole:'repair'}:i<4?{builderRole:'crew'}:{})}}));
+const newcomer={detail:false,g:{visible:true,userData:{}},target:{slot:-3000,position:[1,0,0]}};
+const budget=Object.create(FreeWorldView.prototype);budget.peers=new Map([...loaded,newcomer].map(a=>[a.target.slot,a]));
+budget.detailAt=budget.upgradeAt=-Infinity;budget.performance=WORLD_PERFORMANCE_PROFILES[2];
+const changes=[];budget.replacePeerDetail=(a,detail)=>{changes.push([a.target.slot,detail]);a.detail=detail;a.g.userData.realisticStatus=detail?'loading':undefined;};
+for(const now of [0,450,900,4500,9000]){budget.performance=WORLD_PERFORMANCE_PROFILES[now===0?2:0];budget.preparePeerDetails({x:0,z:0},now);}
+assert.deepEqual(changes,[],'visible originals are not demoted and the rig budget does not grow');
+const departing=loaded[44];departing.g.visible=false;departing.target.position=[180,0,0];
+budget.preparePeerDetails({x:0,z:0},9450);budget.preparePeerDetails({x:0,z:0},13950);
+assert.ok(departing.detail,'briefly hidden original is retained');
+departing.target.position=[110,0,0];departing.g.visible=true;budget.preparePeerDetails({x:0,z:0},14400);
+assert.deepEqual(changes,[],'return during grace interval does not replace the original');
+departing.g.visible=false;departing.target.position=[180,0,0];budget.preparePeerDetails({x:0,z:0},14850);
+budget.preparePeerDetails({x:0,z:0},22950);budget.preparePeerDetails({x:0,z:0},23400);
+assert.deepEqual(changes,[[departing.target.slot,false],[newcomer.target.slot,true]],'offscreen expiry frees exactly one slot for the waiting original');
 for(const root of [first,second,normal,player])disposeCharacter(root);
 console.log('NPC distance/loading/failure/retry, original model, skin, walk, worker sprint, seat and bounded avatar budget passed');
