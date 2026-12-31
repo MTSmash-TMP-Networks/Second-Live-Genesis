@@ -525,7 +525,7 @@ export function selectDetailedActors(actors,player,profile){
  const builders=actors.filter(a=>resident(a)&&a.target.builderRole&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
  const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&!a.target.builderRole&&(retained(a)||!a.target.dead&&distance(a)<=65))
-  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,41);
+  .sort((a,b)=>(distance(a)-(retained(a)?8:0))-(distance(b)-(retained(b)?8:0))).slice(0,41);
  const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=Math.max(65,profile.npcHighRadius)+(a.detail?8:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
   .slice(0,profile.npcHighCount).map(({a})=>a);
@@ -903,7 +903,10 @@ export class FreeWorldView{
    }else essentialReadyAt=null;
    if(now-started>(fullWorld?300000:120000))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
    const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
-   if(!actors.some(a=>a.g.userData.realisticStatus==='loading')){const a=actors.find(a=>foregroundAvatarStatus(a)==='loading');if(a)this.replacePeerDetail(a,true);}
+   if(actors.filter(a=>a.g.userData.realisticStatus==='loading').length<3){
+    const a=actors.find(a=>foregroundAvatarStatus(a)==='loading'&&a.g.userData.realisticStatus!=='loading'&&now>=(a.g.userData.realisticRetryAt||0));
+    if(a)this.replacePeerDetail(a,true);
+   }
    // Preserve the full renderer profile. These calls prepare visibility and
    // shader state around the spawn; they do not advance a player session.
    this.updateSky(now,player,false);this.village.updateRange(player,this.viewRange?.radius||radius);
@@ -1514,13 +1517,17 @@ export class FreeWorldView{
    const demand=wanted.has(a);
    if(a.detailDemand!==demand){a.detailDemand=demand;a.detailDemandAt=now;}
   }
-  // Serialize model work and leave time for rendering between asset loads.
-  if(now-this.upgradeAt<1800)return;
-  if(actors.some(a=>a.detail&&a.g.userData.realisticStatus==='loading'))return;
+  // Keep the expensive rig preparation serialized in realistic_character;
+  // allow up to three in-flight people so a slow network transfer cannot
+  // block the closest pedestrians. Preserve the existing resident budget.
+  if(now-this.upgradeAt<450)return;
   const down=actors.find(a=>a.detail&&!a.detailDemand&&now-a.detailDemandAt>=1800);
   if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
-  const next=[...wanted].find(a=>!a.target.dead&&now-a.detailDemandAt>=1500&&
-   (!a.detail||a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)));
+  if(actors.filter(a=>a.detail&&a.g.userData.realisticStatus==='loading').length>=3)return;
+  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
+  const next=[...wanted].filter(a=>!a.target.dead&&now-a.detailDemandAt>=(distance(a)<20?300:900)&&
+   (!a.detail||a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)))
+   .sort((a,b)=>distance(a)-distance(b))[0];
   if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
  }
  peerVisible(a,visible){

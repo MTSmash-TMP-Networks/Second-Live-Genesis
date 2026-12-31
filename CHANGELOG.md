@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Keep the Free World status, clock, weather and bus destination inside the HUD across viewport sizes and cockpit mode. Stream up to three nearby NPC original models concurrently, serialize their rig and GPU work, prioritize nearby pedestrians and retry interrupted model downloads without blocking other residents.
+
 - Use spawn-local preparation on all devices for hotel-to-Free-World transitions instead of waiting for every distant car and NPC; report the pending component and stream distant originals without reducing gameplay detail settings. Decouple standalone TITAN X01 downloads from Free World entry. Stream the original tank on approach, retry incomplete or invalid downloads directly with integrity checks, retain its other original LOD if available, and recover the requested detail without replacing a working model unnecessarily.
 
 - Decouple login and existing-account resume from hotel graphics, WebGL and physics. Show the real startup stage on the handset, bound optional model and physics waits, and fall back to a timer when browser animation frames are suspended.
