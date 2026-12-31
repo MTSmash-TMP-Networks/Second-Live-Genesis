@@ -303,7 +303,7 @@ const prepareSource='(()=>{'+avatarStatusSource+';return ('+prepareBody+');})()'
 }
 const entrySource=between(game,'async function enterFreeWorld(){','async function leaveFreeWorld(){');
 const recoverySource=between(game,'function recoverWorldTransition(','async function enterFreeWorld(){');
-const hallEntrySource=between(game,'async function enterLobby(){','function returnToRoom(');
+const hallEntrySource=between(game,'async function enterLobby(){','function openTacticalSelection(){');
 function entryContext(){
  const order=[],nodes=new Map(),ready=deferred();const node=id=>{if(!nodes.has(id))nodes.set(id,{hidden:true,textContent:''});return nodes.get(id);};
  const c={order,ready,freeEnabled:true,lobbyState:{lease:'hall',sending:false},lobbyTransition:false,worldTransitionRecovery:false,freeState:null,worldPreparation:null,freeView:{clear(){order.push('clear');},setPerformance(){},village:{loadModels(){order.push('stream');}}},roomPreview:null,
