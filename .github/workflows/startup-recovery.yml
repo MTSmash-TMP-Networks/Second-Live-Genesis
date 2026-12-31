@@ -13,6 +13,7 @@ on:
       - 'Dockerfile'
       - 'scripts/startup_recovery*.mjs'
       - 'scripts/asset_cache_smoke.mjs'
+      - 'scripts/free_hud_layout_smoke.mjs'
       - '.github/workflows/startup-recovery.yml'
   push:
     branches: [main]
@@ -28,6 +29,7 @@ on:
       - 'Dockerfile'
       - 'scripts/startup_recovery*.mjs'
       - 'scripts/asset_cache_smoke.mjs'
+      - 'scripts/free_hud_layout_smoke.mjs'
       - '.github/workflows/startup-recovery.yml'
 permissions:
   contents: read
@@ -52,3 +54,6 @@ jobs:
       - run: node scripts/startup_recovery_browser.mjs && node scripts/startup_recovery_game_browser.mjs
         env:
           STARTUP_BROWSER: ${{ matrix.browser }}
+      - run: node scripts/free_hud_layout_smoke.mjs
+        env:
+          HUD_BROWSER: ${{ matrix.browser }}

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import {fitBeachOutfit} from './beach_outfit.js';
 import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {prepareImportedWorldModel} from './model_texture_loader.js';
+import {startupFetch} from './startup_assets.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 import {advanceVillageGait,npcStride} from './npc_gait_math.js';
@@ -36,27 +37,39 @@ async function villageNpcOverrides(){
 // the CPU skinning of every vertex when the same avatar asset is promoted.
 const villageBounds=new Map(),villageTemplates=new Map();
 let templateClock=0,worldAvatarQueue=Promise.resolve();
+// Network transfers have their own bounded pool. Only parsing, rig fitting
+// and GPU preparation occupy this serialized, frame-friendly work queue.
+function worldAvatarWork(task){
+ const job=worldAvatarQueue.then(task);
+ worldAvatarQueue=job.then(()=>{},()=>{}).then(()=>new Promise(resolve=>setTimeout(resolve,150)));
+ return job;
+}
 let active=0;
 function pump(){
  while(active<3&&queue.length){
   const job=queue.shift();
   if([...job.users].every(u=>u.disposed)){pending.delete(job.file);job.reject(Error('Avatar no longer needed'));continue;}
   active++;
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),job.timeout);
-  fetch(base+job.file+'?v='+job.version,{signal:controller.signal}).then(async res=>{
-   if(!res.ok)throw Error('Modell nicht verfügbar (HTTP '+res.status+')');
+  const url=base+job.file+'?v='+job.version;
+  startupFetch(url,async res=>{
    const bytes=await res.arrayBuffer();
-   if(bytes.byteLength!==job.size||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige Modelldatei');
-   cache.set(job.file,bytes);while(cache.size>4)cache.delete(cache.keys().next().value);
-   job.resolve(bytes);
-  }).catch(job.reject).finally(()=>{clearTimeout(timer);pending.delete(job.file);active--;pump();});
+   if(bytes.byteLength!==job.size||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige Modelldatei');
+   return bytes;
+  },{label:job.file,firstCache:'default',inactivityMs:30000,totalMs:120000,maxBytes:job.size,
+   // First use the existing hash-aware cache. A failed transfer bypasses the
+   // optional worker on retry, instead of rejoining a broken cache request.
+   fetcher:(path,opts)=>fetch(opts.cache==='no-store'?path+'&sl_boot=1&sl_retry=1':path,opts)})
+   .then(bytes=>{
+    cache.set(job.file,bytes);while(cache.size>4)cache.delete(cache.keys().next().value);
+    job.resolve(bytes);
+   }).catch(job.reject).finally(()=>{pending.delete(job.file);active--;pump();});
  }
 }
 function requestModel(entry,u){
  if(cache.has(entry.file)){const bytes=cache.get(entry.file);cache.delete(entry.file);cache.set(entry.file,bytes);return Promise.resolve(bytes);}
  let job=pending.get(entry.file);
  if(!job){
-  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set(),timeout:entry.customNpc&&entry.size<4*1024*1024?45000:90000};
+  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set()};
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
   pending.set(entry.file,job);queue.push(job);
  }
@@ -136,6 +149,14 @@ function releaseVillageTemplate(item){
  const idle=[...villageTemplates.values()].filter(e=>e.users===0&&e.gltf).sort((a,b)=>a.used-b.used);
  while(idle.length>2){const e=idle.shift();villageTemplates.delete(e.file);releaseAvatarScene(e.gltf.scene);}
 }
+async function parseResidentAvatar(bytes,entry){
+ let timer,expired=false;
+ const parsing=parseAvatar(bytes.slice(0),undefined,{compact:!entry.customNpc}).then(gltf=>{
+  if(expired){releaseAvatarScene(gltf.scene);throw Error('Verspätetes Personenmodell');}return gltf;
+ });
+ try{return await Promise.race([parsing,new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Zeitlimit beim Dekodieren des Personenmodells'));},45000);})]);}
+ finally{clearTimeout(timer);}
+}
 async function acquireVillageTemplate(entry){
  let item=villageTemplates.get(entry.file);
  if(!item){
@@ -145,7 +166,7 @@ async function acquireVillageTemplate(entry){
   // 2K wardrobe for each identity can exhaust the tab during map warm-up.
   // Custom models retain their authored dimensions.
   item.promise=requestModel(entry,{disposed:false})
-   .then(bytes=>parseAvatar(bytes.slice(0),undefined,{compact:!entry.customNpc}))
+   .then(bytes=>worldAvatarWork(()=>parseResidentAvatar(bytes,entry)))
    .then(gltf=>{item.gltf=gltf;item.resources=sceneResources(gltf.scene);return gltf;})
    .catch(error=>{if(villageTemplates.get(entry.file)===item)villageTemplates.delete(entry.file);throw error;});
  }
@@ -348,18 +369,17 @@ export function prepareRealistic(root,a,options,studio=false){
   let look=standardLook;
   if(u.villageNpc&&!u.beachOutfit&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
   if(u.disposed)return;
-  let model=null,template=null;
+  let model=null,template=null,bytes=null;
   try{
-   let animations;
    if(u.npcAddon===26&&look.model.scope!=='village-addon')throw Error('Zusätzliches NPC-Modell wird erneut geladen');
    if(u.villageNpc){
     try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc||u.originalOnly||u.npcAddon)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
-    if(u.disposed){releaseVillageTemplate(template);return;}
-    ({model,animations}=cloneVillageTemplate(template.gltf));
-   }else{
-    const bytes=await requestModel(look.model,u);if(u.disposed)return;
-    const gltf=await parseAvatar(bytes.slice(0));model=gltf.scene;animations=gltf.animations;
-   }
+   }else bytes=await requestModel(look.model,u);
+   const attach=async()=>{
+   if(u.disposed){releaseVillageTemplate(template);template=null;return;}
+   let animations;
+   if(template)({model,animations}=cloneVillageTemplate(template.gltf));
+   else{const gltf=await parseAvatar(bytes.slice(0));model=gltf.scene;animations=gltf.animations;}
    if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
    const {parts,morphMeshes}=prepareMaterials(model,!!template);
    fitShirtLining(look.model,parts);
@@ -438,6 +458,8 @@ export function prepareRealistic(root,a,options,studio=false){
    model=null;template=null;
    u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
    u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':look.model.customPlayer?'player-pack':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
+   };
+   if(u.villageNpc)await worldAvatarWork(attach);else await attach();
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);
@@ -450,16 +472,10 @@ export function prepareRealistic(root,a,options,studio=false){
    }
   }
  };
- // Drivers and pedestrians share the same serial world-model queue. No
- // concurrent expensive skeleton preparation just because a car arrives.
- if(u.villageNpc){
-  worldAvatarQueue=worldAvatarQueue.then(async()=>{
-   if(u.disposed)return;
-   await new Promise(resolve=>setTimeout(resolve,80));
-   if(!u.disposed)await load();
-   await new Promise(resolve=>setTimeout(resolve,500));
-  }).catch(e=>console.warn('World avatar queue:',e.message||e));
- }else u.realisticTimer=setTimeout(load,80);
+ // Kick off bounded streaming immediately. Only completed original bytes
+ // enter the serial world avatar work queue, so one slow person no longer
+ // blocks every other nearby NPC behind it.
+ u.realisticTimer=setTimeout(load,80);
 }
 // Keep both loops alive; a short stop does not reset the walk phase or stack fades.
 export function animateRealistic(root,dt,moving,stance){

@@ -49,5 +49,28 @@ try{
  assert.equal((await flaky.evaluate(()=>window.npcStatus()))[0].source,'licensed-custom');
  await flaky.close();
  console.log('Aborted NPC transfer: visible fallback and successful retry of the original model');
+ // Two distinct licensed test fixtures, backed by the same real GLB bytes.
+ // Holding one network response must not block a second NPC's decode/render.
+ const concurrent=await browser.newPage({viewport:{width:480,height:480}});
+ const manifest=JSON.parse(await readFile(resolve(dir,'npc-overrides.json'),'utf8'));
+ const original=manifest.models.find(m=>m.model===26);
+ const other={...original,model:13,scope:'village',file:original.file.replace('npc-26-','npc-13-')};
+ const bytes=await readFile(resolve(dir,original.file));
+ let release;const gate=new Promise(r=>{release=r;});
+ await concurrent.route('**/npc-overrides.json',route=>route.fulfill({json:{...manifest,models:[original,other]}}));
+ await concurrent.route('**/'+other.file+'*',route=>route.fulfill({contentType:'model/gltf-binary',body:bytes}));
+ await concurrent.route(pattern,async route=>{await gate;await route.fulfill({contentType:'model/gltf-binary',body:bytes});});
+ try{
+  await concurrent.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+  await concurrent.waitForFunction(()=>window.npcStatus?.()[1].status==='ready',{},{timeout:20000});
+  const during=await concurrent.evaluate(()=>window.npcStatus());
+  assert.equal(during[0].status,'loading');assert.ok(during.every(a=>a.visible>0));
+  assert.equal(during[1].source,'licensed-custom');
+  release();
+  await concurrent.waitForFunction(()=>window.npcStatus?.()[0].status==='ready',{},{timeout:20000});
+  assert.equal((await concurrent.evaluate(()=>window.npcFrame())).error,0);
+ }finally{release();await concurrent.close();}
+ console.log('Slow NPC network transfer no longer blocks another original NPC model.');
+
 
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

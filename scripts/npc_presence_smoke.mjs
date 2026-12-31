@@ -17,14 +17,14 @@ assert.ok(entry&&entry.scope==='village-addon');
 globalThis.self=globalThis;globalThis.window=globalThis;
 globalThis.createImageBitmap=async()=>({width:1024,height:1024,close(){}});
 globalThis.Worker=function(){}; // verify the real worker plan can be prepared
-let failAddon=true;
+let failAddon=2;
 const requests=[];
 const nativeFetch=globalThis.fetch;
 globalThis.fetch=async url=>{
  if(String(url).startsWith('blob:'))return nativeFetch(url);
  const name=String(url).split('/').pop().split('?')[0];requests.push(name);
  if(name==='npc-overrides.json')return new Response(JSON.stringify(manifest));
- if(name===entry.file&&failAddon){failAddon=false;return new Response(null,{status:503});}
+ if(name===entry.file&&failAddon>0){failAddon--;return new Response(null,{status:503});}
  if(name===entry.file)return new Response(readFileSync(dir+'/'+name));
  return new Response(null,{status:503});
 };
@@ -211,15 +211,29 @@ assert.ok(neck.angleTo(rig.Head.quaternion)>.005,'small resting head turn');
 assert.ok(Math.abs(height(rig.Hips)-hipY)<.001,'hips stay on cushion');
 resetRoomAvatarPose(second);
 assert.ok(requests.includes('ryan_smart.glb'));
-assert.equal(requests.filter(p=>p===entry.file).length,2);
+assert.equal(requests.filter(p=>p===entry.file).length,3);
 assert.equal(requests.filter(p=>p==='npc-overrides.json').length,1);
 // Built-in NPC must not override a normal actor sharing the fallback model.
 const normal=createCharacter({...DEFAULT_CHARACTER,model:18},{villageNpc:true,legacyOnly:true});assert.equal(normal.userData.npcAddon,null);
 const player=createCharacter({...DEFAULT_CHARACTER,model:18,npcAddon:26},{legacyOnly:true,visibleDistanceBody:true});assert.equal(player.userData.npcAddon,null);
 assert.ok(visible(normal));
-const far=Array.from({length:41},(_,i)=>({detail:true,g:{userData:{realisticStatus:'ready'}},target:{slot:-1000-i,position:[200+i,0,200]}}));
+const far=Array.from({length:41},(_,i)=>({detail:true,g:{userData:{realisticStatus:'ready'}},target:{slot:-1000-i,position:[45+i*.1,0,0]}}));
 const close={detail:false,target:{slot:-108,position:[0,0,1]}};
 assert.ok(selectDetailedActors([...far,close],{x:0,z:0},{npcRadius:90,npcHighRadius:19,npcHighCount:2}).includes(close),'distant retained avatars must not starve nearby ones');
+// Actual scheduler: one stalled model must leave slots for nearby people,
+// but the number of promoted in-flight people cannot exceed three.
+const promoted=[];
+const candidates=[30,6,3,12].map((x,i)=>({detail:i===0,g:{userData:{realisticStatus:i===0?'loading':undefined}},
+ target:{slot:-800-i,position:[x,0,0]}}));
+const scheduler=Object.create(FreeWorldView.prototype);
+scheduler.peers=new Map(candidates.map(a=>[a.target.slot,a]));
+scheduler.performance=WORLD_PERFORMANCE_PROFILES[0];scheduler.detailAt=-Infinity;scheduler.upgradeAt=-Infinity;
+scheduler.replacePeerDetail=(a,detail)=>{a.detail=detail;a.g.userData.realisticStatus=detail?'loading':undefined;promoted.push(a.target.position[0]);};
+for(const now of [0,450,900,1350])scheduler.preparePeerDetails({x:0,z:0},now);
+assert.deepEqual(promoted,[3,6]);
+candidates[1].g.userData.realisticStatus='ready';
+scheduler.preparePeerDetails({x:0,z:0},1800);
+assert.deepEqual(promoted,[3,6,12]);
 // A patrol has two persistent identities. Neither loading nor ready
 // models should consume slots indefinitely after the patrol moves away.
 for(const tier of WORLD_PERFORMANCE_PROFILES){
