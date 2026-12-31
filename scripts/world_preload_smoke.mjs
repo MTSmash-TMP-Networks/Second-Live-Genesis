@@ -117,17 +117,19 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   /Fahrzeugmodell fehlt im Build: luxury-suv/);
 }
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
-const boundedDesktop=foregroundPreloadOptions(false,{deviceMemory:4});
-const desktop=worldAssetNeeds(outer,boundedDesktop);
-assert.deepEqual(boundedDesktop,{publicRadius:125});
-assert.deepEqual(foregroundPreloadOptions(false,{deviceMemory:8},false),boundedDesktop,'Unsupported GPU compression keeps a smaller foreground budget');
-for(const plan of [foregroundPreloadOptions(true,{deviceMemory:8}),foregroundPreloadOptions(false,{connection:{saveData:true}})]){
+for(const plan of [
+ foregroundPreloadOptions(false,{deviceMemory:4}),
+ foregroundPreloadOptions(false,{deviceMemory:8},false),
+ foregroundPreloadOptions(false,{deviceMemory:16},true),
+ foregroundPreloadOptions(false,{}),
+ foregroundPreloadOptions(true,{deviceMemory:8}),
+ foregroundPreloadOptions(false,{connection:{saveData:true}})
+]){
  const local=worldAssetNeeds(outer,plan);
  assert.equal(local.publicRadius,55);assert.equal(local.fullWorld,false);
+ assert.ok(!local.service.includes('hospital')&&!local.service.includes('ambulance'),'Remote services must never hold up normal world entry');
+ assert.equal(local.radius,55,'Private block budget must remain bounded');
 }
-assert.deepEqual(foregroundPreloadOptions(false,{}),{fullWorld:true});
-assert.ok(desktop.service.includes('hospital')&&desktop.service.includes('ambulance'));
-assert.equal(desktop.radius,55,'Private block budget must remain bounded');
 assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan stays small');
 assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
 assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
@@ -139,7 +141,7 @@ assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away w
   world:{files:[...manifests.world.files,...records(['shop-b'])]},
   vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'hatchback-lod1-png.glb',bytes:19}]}};
  const whole={...snapshot,vehicles:[...snapshot.vehicles,{kind:'hatchback',position:[-140,0,-140]}]};
- const selection=foregroundPreloadOptions(false,{deviceMemory:8});
+ const selection={fullWorld:true};
  const all=worldAssetNeeds(whole,selection),assets=buildWorldAssetPlan(whole,full,selection);
  assert.equal(all.publicRadius,430);assert.equal(all.radius,55,'Private uploads stay local even in full-map mode');
  assert.equal(all.fullWorld,true);assert.equal(all.cars.length,4);

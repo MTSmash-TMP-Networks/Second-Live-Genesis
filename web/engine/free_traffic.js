@@ -3413,6 +3413,7 @@ export class TrafficView{
  }
  load(a,lod,preparing=false){
   if(a.model.publicShuttle||a.model.fireEngine||a.model.repairTruck)return;
+  if(a.row.kind==='tank')lod=Math.min(1,lod);
   const model=a.row.assetModel,wanted=(model||a.row.kind)+':'+lod,now=performance.now();
   // Explicitly permit a same-author LOD0 -> LOD1 transition after exiting.
   // Never discard the displayed original until the replacement is ready.
@@ -3427,7 +3428,7 @@ export class TrafficView{
   a.wanted=wanted;a.pending=true;a.loadStatus='loading';a.loadError='';this.loadPending++;
   (async()=>{
    if(a.row.kind==='tank'){
-    const level=Math.min(1,lod),titan=await createTitan(level);
+    const level=Math.min(1,lod),titan=await createTitan(level,{residentLod:a.model.titan?a.lod:-1});
     const alive=()=>this.cars.get(a.row.id)===a&&a.wanted===wanted&&!(downgrade&&a.requestedLod===0);
     await prepareImportedWorldModel(titan.root,this.scene,alive);
     if(!alive()){
@@ -3440,8 +3441,9 @@ export class TrafficView{
     root.userData.ownedMaterials=materials;
     releaseModel(a.model);
     a.model={root,titan,wheels:[],wheelRadius:.5,nativeLights:{head:new Set(),rear:new Set(),blink:new Set()}};
-    a.root.add(root);a.lod=level;a.assetKey=wanted;a.shadow=null;
-    a.loadStatus='ready';a.retryKey=null;a.retryAt=0;return;
+    a.root.add(root);a.lod=titan.lod;a.assetKey='titan-x01:'+titan.lod;a.shadow=null;
+    a.loadStatus='ready';a.loadError=titan.warning;
+    a.retryKey=titan.lod!==level?wanted:null;a.retryAt=a.retryKey?performance.now()+30000:0;return;
    }
    if(excavatorRow(a.row)){
     const t=await excavatorTemplate(a.row);
@@ -3496,7 +3498,7 @@ export class TrafficView{
     a.retryKey=wanted;a.retryAt=performance.now()+30000;
    }else{a.loadStatus='ready';if(downgrade&&a.lod===0){a.retryKey=wanted;a.retryAt=performance.now()+30000;}else{a.retryKey=null;a.retryAt=0;}}
   })().catch(error=>{
-   a.loadStatus='fallback';a.loadError=String(error?.message||error).slice(0,160);
+   a.loadStatus=a.row.kind==='tank'&&a.model.titan?'ready':'fallback';a.loadError=String(error?.message||error).slice(0,320);
    a.retryKey=wanted;a.retryAt=performance.now()+30000;
    console.warn('Vehicle import',a.row.kind,a.loadError);
   }).finally(()=>{a.pending=false;this.loadPending=Math.max(0,this.loadPending-1);this.nextLoadAt=performance.now()+1800;});

@@ -38,13 +38,12 @@ export function localAssetURL(value){
 }
 function modelRecord(manifest,file){return (manifest?.files||[]).find(e=>e.file===file);}
 function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>boundsDistance(p.bounds,spawn)<=radius)||positionDistance(station?.origin,spawn)<=radius;}
-// The full map covers all current public originals, including the opposite
-// corner. This never expands the radius for user uploads or hotel prefetch.
-export function foregroundPreloadOptions(mobile,device=globalThis.navigator,compressed=true){
- if(mobile||device?.connection?.saveData)return {};
- if(!compressed||(device?.deviceMemory>0&&device.deviceMemory<=4))return {publicRadius:125};
- return {fullWorld:true};
-}
+// A Free World entry must not depend on every distant actor/model being
+// decoded and uploaded. Always use the local start radius, regardless of
+// device memory or GPU texture compression; the live scene streams originals
+// using its existing distance budgets. Explicit full-map plans remain useful
+// for diagnostics, not the normal hotel -> world transition.
+export function foregroundPreloadOptions(){return {};}
 export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_LIMITS.radius,publicRadius=fullWorld?430:radius}={}){
  const spawn=finitePosition(snapshot?.spawn)?snapshot.spawn:[0,0,146],service=new Set(),world=new Set(),cars=[];
  if(stationNear(snapshot?.serviceStation,spawn,publicRadius)){service.add('fuel');service.add('workshop');}

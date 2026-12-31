@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Use spawn-local preparation on all devices for hotel-to-Free-World transitions instead of waiting for every distant car and NPC; report the pending component and stream distant originals without reducing gameplay detail settings. Decouple standalone TITAN X01 downloads from Free World entry. Stream the original tank on approach, retry incomplete or invalid downloads directly with integrity checks, retain its other original LOD if available, and recover the requested detail without replacing a working model unnecessarily.
+
 - Decouple login and existing-account resume from hotel graphics, WebGL and physics. Show the real startup stage on the handset, bound optional model and physics waits, and fall back to a timer when browser animation frames are suspended.
 
 - Stream startup materials and original hotel assets with byte progress, inactivity and overall deadlines; bypass the optional service worker for mandatory start downloads, avoid parallel texture requests, and retry only incomplete/failed downloads. If a 2K map repeatedly fails, try its matching original 1K map and display that temporary fallback.
