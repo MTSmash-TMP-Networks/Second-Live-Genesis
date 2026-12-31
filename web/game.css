@@ -601,3 +601,7 @@ body:has(#police-case[data-phase="arrest"]:not([hidden])) :is(#touch,#cross,#int
 @media(max-width:600px){.tactical-score>div{min-width:0;padding:7px}.tactical-score>div small{font-size:9px}.tactical-score strong{font-size:16px}.tactical-condition{top:78px;font-size:12px}.tactical-player{bottom:8px;left:8px;font-size:12px;padding:6px 10px}.tactical-player strong{font-size:16px}#tactical-return{top:110px;right:8px}}
 
 #tactical-hud.tactical-hit{box-shadow:inset 0 0 100px 15px #8e252b82}
+
+/* Keep human/NPC counts inside the clock card on narrow displays. */
+#tactical-round{max-width:230px;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
+@media(max-width:600px){#tactical-round{max-width:124px}}

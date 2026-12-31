@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.1
+
+- Tactical Ops: shared server-authoritative 5v5 match with human slots, NPC replacement on entry/exit, authenticated portal lease, round synchronization, validated input sequences, shot events, local movement prediction and remote interpolation. No persistent arena state or extra Free World actors.
+- Original 72 × 48 m campus with screened spawn areas, multiple routes and distinct office/reception/loading zones; shared collision blueprint for server and renderer, indexed spatial tests and cached navigation fields, instanced materials and reused original character rigs.
+- Add actual authenticated HTTP ten-client stress test, three Chromium sessions with live synchronization, ray parity and lifecycle tests.
+
 ## 0.17.0
 
 - Tactical Ops: independent original office arena accessible from the opposite hotel corridor door; red/blue team selection, local 5v5 NPC matches, cover and navigation, capture-zone or elimination victory, round score, reloadable weapons, spectator mode and return to the hotel.

@@ -8,6 +8,7 @@ import {readFileSync,existsSync} from 'node:fs';
 import {resolve,extname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
+import {TacticalMatch} from '../web/engine/tactical_ops_math.js';
 import {chromium,firefox} from 'playwright-core';
 
 const web=fileURLToPath(new URL('../web/',import.meta.url));
@@ -30,7 +31,7 @@ const profile={nickname:'ColdStartTester',slot:0,avatar:{}};
 const tacticalFixture=process.env.TACTICAL_TRANSITION==='1';
 const tacticalModel=tacticalFixture?readFileSync(resolve(web,'../bundled-npcs/npc-26.glb')):null;
 const tacticalWorker=tacticalFixture?readFileSync(process.env.TACTICAL_GAIT_WORKER):null;
-let hotelLease=null,hotelRequests=[];
+let hotelLease=null,hotelRequests=[],arenaRequests=[],fixtureMatch=null;
 const state={objects:Object.fromEntries(Object.entries(layout).filter(([,o])=>typeof o.max==='number').map(([id,o])=>[id,o.max])),marks:[],walls:{},decor:{},placements:{},rotations:{},lights_on:true,curtains_closed:false,unlocked:false};
 let assetRequests=0,heldTexture=null,releaseTexture=false,loginRequests=0,failTexture=false;
 const server=createServer(async(req,res)=>{
@@ -53,6 +54,14 @@ const server=createServer(async(req,res)=>{
   if(data.lease!==hotelLease)return json(409,{error:'Lease ended'});
   if(data.action==='leave'){hotelLease=null;return json(200,{left:true});}
   return json(200,{online:1,capacity:24,rooms:[],peers:[]});
+ }
+ if(tacticalFixture&&path==='/api/tactical-ops'){
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);const data=JSON.parse(Buffer.concat(chunks).toString());arenaRequests.push(data);
+  if(data.action==='join'){if(data.lease!==hotelLease)return json(409,{error:'Lease ended'});hotelLease=null;fixtureMatch=new TacticalMatch(data.team);}
+  if(data.action==='leave'){fixtureMatch=null;return json(200,{left:true});}
+  if(!fixtureMatch)return json(409,{error:'Arena lease ended'});
+  const m=fixtureMatch;
+  return json(200,{match:'fixture-match',lease:'fixture-arena-lease',player:m.player.id,team:m.team,round:m.round,phase:m.phase,remaining:m.remaining,time:m.time,winner:m.winner,score:m.score,control:m.control,actors:m.actors.map(({id,team,x,y,z,yaw,vy,hp,crouch,weapon,ammo,reload,moving,player,hitTime})=>({id,team,x,y,z,yaw,vy,hp,crouch,weapon,ammo,reload,moving,player,hitTime:hitTime??null,human:player})),humans:1,ack:data.seq??-1,eventSeq:0,events:[]});
  }
  if(tacticalFixture&&path==='/assets/avatars/data/arena-fixture.glb')return send(200,'model/gltf-binary',tacticalModel);
  if(tacticalFixture&&path==='/engine/npc-gait-worker.bundle.js')return send(200,'text/javascript',tacticalWorker);
@@ -137,9 +146,9 @@ try{
    await page.waitForFunction(()=>{const s=window.__arenaTest.status();return s.inArena||!s.loading;},null,{timeout:120000,polling:150});
    const entry=await page.evaluate(()=>window.__arenaTest.status());console.log('Arena active',JSON.stringify(entry));assert.ok(entry.inArena,JSON.stringify(entry));assert.equal(entry.team,'blue');assert.equal(entry.loaded,9);assert.equal(entry.inHall,false);assert.equal(hotelLease,null);
    const requestCount=hotelRequests.length;await page.waitForTimeout(1000);assert.equal(hotelRequests.length,requestCount,'arena does not publish coordinates into the hotel');
-   await page.locator('#tactical-return').click();await page.waitForFunction(()=>window.__arenaTest.status().inHall,null,{timeout:20000});
+   await page.locator('#tactical-return').click();await page.waitForFunction(()=>window.__arenaTest.status().inHall,null,{timeout:30000,polling:150});
    assert.equal(await page.evaluate(()=>window.__arenaTest.status().inArena),false);assert.equal(hotelLease,'fixture-lease-123');
-   assert.ok(hotelRequests.some(r=>r.action==='leave'));console.log('Real hotel entry, portal, cancellation, team selection, original avatar loading, isolated lease and return passed');
+   assert.ok(arenaRequests.some(r=>r.action==='join'));assert.ok(arenaRequests.some(r=>r.action==='update'));assert.ok(arenaRequests.some(r=>r.action==='leave'));console.log('Real hotel entry, portal, cancellation, team selection, original avatar loading, isolated lease and return passed');
    assert.deepEqual(errors,[]);
   }else{
   // Open the actual settings UI; the fixture has no cacheable originals.
