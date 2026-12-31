@@ -11,10 +11,14 @@ export function nextPaint(signal){
  return new Promise((resolve,reject)=>{
   let id,timer;const stop=()=>{globalThis.cancelAnimationFrame?.(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);globalThis.document?.removeEventListener('visibilitychange',hidden);};
   const finish=()=>{stop();resolve();},cancel=()=>{stop();reject(abortError());};
-  const hidden=()=>{if(globalThis.document?.hidden){globalThis.cancelAnimationFrame?.(id);timer=setTimeout(finish,0);}};
+  const hidden=()=>{if(globalThis.document?.hidden){globalThis.cancelAnimationFrame?.(id);clearTimeout(timer);timer=setTimeout(finish,0);}};
   signal?.addEventListener('abort',cancel,{once:true});
   globalThis.document?.addEventListener('visibilitychange',hidden);
-  if(typeof requestAnimationFrame==='function'&&!globalThis.document?.hidden)id=requestAnimationFrame(()=>{id=requestAnimationFrame(finish);});
+  if(typeof requestAnimationFrame==='function'&&!globalThis.document?.hidden){
+   id=requestAnimationFrame(()=>{id=requestAnimationFrame(finish);});
+   // rAF can also be suppressed in a visible but occluded/throttled tab.
+   timer=setTimeout(finish,150);
+  }
   // Background tabs can suspend rAF. This is a scheduling fallback, not
   // an artificial minimum duration or a source of loading progress.
   else timer=setTimeout(finish,0);

@@ -9,6 +9,7 @@ const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
 const worldLoading=new WorldLoadingOverlay(document);
 function bootPhase(value,message){$('phone-boot-progress').value=value;$('phone-boot-status').textContent=message;}
+function startPhoneBoot(){$('phone-boot').setAttribute('aria-busy','true');$('phone-boot').hidden=false;}
 function finishPhoneBoot(){$('phone-boot').setAttribute('aria-busy','false');$('phone-boot').hidden=true;}
 const worldPreloader=new WorldPreloader({preferCompressed:()=>modelTextureStats().enabled,onBackground:progress=>{
  const node=$('world-preload-status');if(!node)return;
@@ -16,7 +17,7 @@ const worldPreloader=new WorldPreloader({preferCompressed:()=>modelTextureStats(
  if(!node.hidden)node.textContent=progress.phase==='ready'?'Startdateien im Zwischenspeicher':'Startbereich wird im Hintergrund vorgeladen · '+progress.completed+' / '+progress.files+' Dateien';
 }});
 let worldPreparation=null,worldBackgroundRequest=null,worldBackgroundAt=-Infinity,worldTransitionRecovery=false;
-let renderer=null, physicsWorld=null, graphicsReady=false;
+let renderer=null, physicsWorld=null, graphicsReady=false, graphicsTask=null, loginReady=false;
 let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
@@ -374,8 +375,8 @@ function wantsSprint(){return touchSprint||keys.has('ShiftLeft')||keys.has('Shif
 function clearControls(){if(freeState)freeState.liftUp=freeState.liftDown=freeState.waterPointer=null;clearVehicleHorn(freeState);releaseTrigger();setScopeZoom(false);keys.clear();touchSprint=false;touchCrouch=false;touchMove=[0,0];look=null;$('stick').classList.remove('moving');$('stick').style.removeProperty('--jx');$('stick').style.removeProperty('--jy');}
 function setMode(v){mobile=v;document.body.classList.toggle('mobile',v);$('mode').textContent=v?'Desktop-Modus':'Touch-Modus';clearControls();if(v)document.exitPointerLock?.();}
 let token=sessionStorage.getItem('second_live_token')||'';let protectedGame=false,personalWorld=false; $('token').value=token;
-const api=async(path,data)=>{
- const r=await fetch(path,{cache:'no-store',credentials:'same-origin',headers:{...(protectedGame?{'X-SecondLive-Token':token}:{}),'Content-Type':'application/json'},...(data?{method:'POST',body:JSON.stringify(data)}:{})});
+const api=async(path,data,signal)=>{
+ const r=await fetch(path,{signal,cache:'no-store',credentials:'same-origin',headers:{...(protectedGame?{'X-SecondLive-Token':token}:{}),'Content-Type':'application/json'},...(data?{method:'POST',body:JSON.stringify(data)}:{})});
  let j;try{j=await r.json();}catch{const e=Error('Spielserver antwortet nicht wie erwartet (HTTP '+r.status+').');e.status=r.status;throw e;}
  if(!r.ok){const e=Error(j?.error||r.status);e.status=r.status;e.code=j?.code;throw e;}return j;
 };
@@ -1043,8 +1044,14 @@ function isPersonalSessionError(e){
 function sameAccount(a,b){
  return !!a&&!!b&&Number.isInteger(a.slot)&&a.slot===b.slot&&a.nickname===b.nickname;
 }
+async function accountRequest(data,timeoutMs=15000){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeoutMs);
+ try{return await api('/api/account',data,controller.signal);}
+ catch(e){if(controller.signal.aborted)throw Error('Kontoserver antwortet nicht innerhalb von '+Math.round(timeoutMs/1000)+' s. Bitte erneut versuchen.');throw e;}
+ finally{clearTimeout(timer);}
+}
 async function verifyAccountSession(expected){
- const actual=await api('/api/account',{action:'profile'});
+ const actual=await accountRequest({action:'profile'});
  if(!sameAccount(expected,actual)){
   const e=Error('Das aktive Konto wurde gewechselt. Bitte melde dich erneut an.');e.status=401;e.code='session_required';throw e;
  }
@@ -1073,7 +1080,7 @@ function recoverAccountSession(e){
  updateWorldStatus();window.dispatchEvent(new Event('sl-account-change'));return true;
 }
 function authButtons(){
- const ready=graphicsReady&&!accountBusy;
+ const ready=loginReady&&!accountBusy;
  $('account-submit').disabled=!ready;$('account-continue').disabled=!ready;
  $('auth-login').disabled=accountBusy;$('auth-register').disabled=accountBusy;
 }
@@ -1089,7 +1096,7 @@ function setAuthMode(mode){
 function applyAccount(profile){
  if(!profile||typeof profile.nickname!=='string'||!lobbyDoor(profile.slot))throw Error('Ungültiges Spielerprofil');
  accountProfile={nickname:profile.nickname,slot:profile.slot,avatar:normalizeCharacter(profile.avatar)};
- renderer?.setCharacter(accountProfile);$('account-phone').hidden=false;$('account-phone-name').textContent=accountProfile.nickname+' · Zimmer '+lobbyDoor(accountProfile.slot).number;updateWorldStatus();window.dispatchEvent(new Event('sl-account-change'));
+ if(graphicsReady)renderer.setCharacter(accountProfile);$('account-phone').hidden=false;$('account-phone-name').textContent=accountProfile.nickname+' · Zimmer '+lobbyDoor(accountProfile.slot).number;updateWorldStatus();window.dispatchEvent(new Event('sl-account-change'));
 }
 function openStudio(fromGame=false){
  if(!accountProfile||!graphicsReady||lobbyState||freeState||lobbyTransition)return;
@@ -1138,13 +1145,13 @@ function showAccountResume(){
  $('account-form').hidden=true;$('account-resume').hidden=false;$('account-resume-name').textContent='Angemeldet als '+accountProfile.nickname;
 }
 async function authenticate(){
- if(!graphicsReady||accountBusy||!accountsEnabled||!$('account-form').reportValidity())return;
+ if(!loginReady||accountBusy||!accountsEnabled||!$('account-form').reportValidity())return;
  accountBusy=true;authButtons();$('loginerror').textContent='';
  if(protectedGame)token=$('token').value;
  const data={action:authMode,email:$('account-email').value.trim(),password:$('account-password').value};
  if(authMode==='register')data.nickname=$('account-nickname').value;
  try{
-  const profile=await api('/api/account',data);
+  const profile=await accountRequest(data);
   // A successful password check is not enough: confirm that the browser
   // actually sends the issued HttpOnly cookie back to this origin.
   let verified;
@@ -1158,15 +1165,17 @@ async function authenticate(){
   }
   applyAccount(verified);$('account-password').value='';showAccountResume();
   if(protectedGame)sessionStorage.setItem('second_live_token',token);
+  if(!await ensureGraphics())return;
   const draft=resumePendingAvatar(accountProfile);openStudio();
   if(draft&&studioOpen){characterDraft=normalizeCharacter(draft);renderCharacterFields();renderer.studio.set(characterDraft);}
  }catch(e){$('loginerror').textContent=e.message;}
  finally{data.password='';$('account-password').value='';accountBusy=false;authButtons();}
 }
 async function enterGame(){
- if(!graphicsReady||enteringGame)return;enteringGame=true;void audio.unlock();if(protectedGame)token=$('token').value;
+ if(!loginReady||enteringGame)return;enteringGame=true;void audio.unlock();if(protectedGame)token=$('token').value;
  try{
   if(accountsEnabled){if(!accountProfile)throw Error('Bitte zuerst anmelden');await verifyAccountSession(accountProfile);}
+  if(!await ensureGraphics())return;
   if(personalWorld&&!accountsEnabled)await api('/api/session',{});
   await refresh();if(protectedGame)sessionStorage.setItem('second_live_token',token);
   studioOpen=false;editingFromGame=false;renderer?.studio?.clear();document.body.classList.remove('character-editing');
@@ -1182,7 +1191,7 @@ $('account-form').onsubmit=e=>{e.preventDefault();authenticate();};
 $('account-continue').onclick=async()=>{
  if(accountBusy||!accountProfile)return;
  accountBusy=true;authButtons();
- try{await verifyAccountSession(accountProfile);openStudio();}
+ try{await verifyAccountSession(accountProfile);if(await ensureGraphics())openStudio();}
  catch(e){if(!recoverAccountSession(e))$('loginerror').textContent=e.message;}
  finally{accountBusy=false;authButtons();}
 };
@@ -3801,7 +3810,7 @@ let frameLimit=-1;
 function frame(now,xrFrame){
   // The branded overlay is animated by CSS. Yield WebGL completely while
   // the existing scene uploads/compiles; the corridor heartbeat is separate.
-  if(worldTransitionRecovery||worldPreparation?.phase==='graphics'){framePacer.reset();return;}
+  if(!started&&!studioOpen||worldTransitionRecovery||worldPreparation?.phase==='graphics'){framePacer.reset();return;}
   const policy=presentationPolicy({hidden:document.hidden,focused:document.hasFocus(),playing:canPlay(true),studio:studioOpen,vr:!!renderer.xrMode?.active,limit:frameLimit});
   const oldMode=framePacer.mode,oldRate=framePacer.limit;
   if(!framePacer.allow(now,policy.mode,policy.rate))return;
@@ -4113,36 +4122,68 @@ qualityChoice.value=sessionStorage.getItem('sl_quality')||'auto';
 lightChoice.value=sessionStorage.getItem('sl_lighting')||'lebombo';
 function changeProfile(){sessionStorage.setItem('sl_quality',qualityChoice.value);sessionStorage.setItem('sl_lighting',lightChoice.value);location.reload();}
 qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListener('change',changeProfile);
+// The account screen must never depend on WebGL or hotel downloads. Load
+// the expensive scene only after a deliberate login/continue/play action.
+async function reportStartupFailure(stage,e){
+  const detail=startupError(e),message=stage+': '+detail;
+  console.error('Second Live Startfehler',stage,e);finishPhoneBoot();
+  status.textContent=message;$('error').hidden=false;$('error').textContent=message;
+  worldLoading.open('Second Live konnte nicht starten');worldLoading.update({phase:stage,detail:stage==='WebGL-2-Grafikkontext'?'Bitte WebGL 2 und die Hardwarebeschleunigung im Browser prüfen.':'Der Spielstart kann erneut versucht werden.'});
+  if(await worldLoading.retry(new Error(detail),{retryLabel:'Erneut laden',cancelLabel:'Schließen'}))location.reload();
+  worldLoading.close();
+}
+function startupDeadline(task,ms,label){
+  let timer;
+  return Promise.race([Promise.resolve().then(task),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' antwortet nicht (Zeitlimit '+Math.round(ms/1000)+' s)')),ms);})]).finally(()=>clearTimeout(timer));
+}
+async function ensureGraphics(){
+  if(graphicsReady)return true;
+  if(graphicsTask){
+    const ready=await graphicsTask;
+    if(!ready)$('loginerror').textContent='Grafikstart fehlgeschlagen. Bitte die Seite neu laden, um die Grafik erneut zu initialisieren.';
+    return ready;
+  }
+  graphicsTask=(async()=>{
+    let stage='WebGL-2-Grafikkontext';
+    try{
+      const q=qualityChoice.value==='auto'?(matchMedia('(pointer:coarse)').matches||innerWidth<800?'1k':'2k'):qualityChoice.value;
+      startPhoneBoot();bootPhase(2,'Grafik und Hotel werden vorbereitet');
+      await nextPaint();
+      renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>{status.textContent=t;if(!graphicsReady){$('phone-boot-status').textContent=t;stage=t;}});
+      renderer.onWeaponAssetChanged=id=>refreshWeaponCard(id);
+      stage='Hotel-Grafikdateien';
+      await renderer.load(spec,objects);
+      for(const id of weaponIds)refreshWeaponCard(id);
+      $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
+      $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
+      status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik wird vorbereitet');
+      stage='Rapier-Physik';
+      physicsWorld=await startupDeadline(()=>RoomPhysics.create(room.filter(o=>!movableDecor(o.surfaceId)),spec),30000,stage);
+      if(renderer.renderer.getContext().isContextLost()){stage='WebGL-2-Grafikkontext';throw Error('Grafikkontext während des Ladens verloren. Bitte erneut laden.');}
+      status.textContent='Fotomaterialien und Rapier-Physik bereit'+(renderer.startupReducedTextures?' · '+renderer.startupReducedTextures+' Textur(en) vorübergehend in 1K geladen':'');
+      renderer.setCharacter(accountProfile||{avatar:DEFAULT_CHARACTER});
+      framePacer.reset();renderer.setLoop(frame);void setupXR().catch(e=>console.warn('WebXR:',e));
+      graphicsReady=true;
+      bootPhase(4,'Bereit');finishPhoneBoot();
+      return true;
+    }catch(e){await reportStartupFailure(stage,e);return false;}
+  })();
+  return graphicsTask;
+}
 (async()=>{
   let stage='Verbindung zum Spielserver';
   try{
     bootPhase(1,stage);
-    const health=await startupHealth({onRetry:()=>bootPhase(1,'Spielserver startet noch · erneuter Verbindungsversuch …')});protectedGame=health.requires_game_token===true; personalWorld=health.personal_world===true;lobbyEnabled=health.hotel_lobby===true;freeEnabled=health.free_world===true;$('phone-app-free').hidden=!freeEnabled;accountsEnabled=health.accounts===true; $('game-auth').hidden=!protectedGame;$('account-access').hidden=!accountsEnabled;$('start').hidden=accountsEnabled;setAuthMode('login');authButtons();
-    const q=qualityChoice.value==='auto'?(matchMedia('(pointer:coarse)').matches||innerWidth<800?'1k':'2k'):qualityChoice.value;
-    bootPhase(2,'Grafik und Hotel werden vorbereitet');
-    await nextPaint();
-    stage='WebGL-2-Grafikkontext';
-    renderer=new RoomRenderer(canvas,q,lightChoice.value,t=>{status.textContent=t;$('phone-boot-status').textContent=t;if(!graphicsReady)stage=t;});
-    renderer.onWeaponAssetChanged=id=>refreshWeaponCard(id);
-    stage='Hotel-Grafikdateien';
-    await renderer.load(spec,objects);
-    for(const id of weaponIds)refreshWeaponCard(id);
-    $('m16-credit').textContent=renderer.m16Credit||'Lokale Spielrequisite';
-    $('realismstatus').textContent=(freeEnabled?'Live-Fensterausblick auf die Free World':'Fensterausblick: neutraler Himmel')+' · Hotelzimmer: modellierte Stoffe und Möbel'+' · Tür: '+(renderer.realismStatus?.door==='ready'?'Originalmodell':'Lokale Kassettentür')+' · Hände: '+(renderer.realismStatus?.hands==='ready'?'WebXR-Originalmodelle':'Modell nicht vollständig verfügbar');
-    status.textContent='Rapier-Physik wird geladen …';bootPhase(3,'Physik und Sitzung werden vorbereitet');
-    stage='Rapier-Physik';
-    physicsWorld=await RoomPhysics.create(room.filter(o=>!movableDecor(o.surfaceId)),spec);
-    if(renderer.renderer.getContext().isContextLost()){stage='WebGL-2-Grafikkontext';throw Error('Grafikkontext während des Ladens verloren. Bitte erneut laden.');}
-    status.textContent='Fotomaterialien und Rapier-Physik bereit'+(renderer.startupReducedTextures?' · '+renderer.startupReducedTextures+' Textur(en) vorübergehend in 1K geladen':'');
-    graphicsReady=true;$('start').disabled=false;authButtons();
-    if(accountsEnabled){try{if(protectedGame)token=$('token').value;applyAccount(await api('/api/account',{action:'profile'}));showAccountResume();}catch(e){if(e.status!==401)console.warn('Konto:',e.message);}}else renderer.setCharacter({avatar:DEFAULT_CHARACTER});
-    framePacer.reset();renderer.setLoop(frame);setupXR();
+    const health=await startupHealth({onRetry:()=>bootPhase(1,'Spielserver startet noch · erneuter Verbindungsversuch …')});
+    protectedGame=health.requires_game_token===true; personalWorld=health.personal_world===true;lobbyEnabled=health.hotel_lobby===true;freeEnabled=health.free_world===true;$('phone-app-free').hidden=!freeEnabled;accountsEnabled=health.accounts===true; $('game-auth').hidden=!protectedGame;$('account-access').hidden=!accountsEnabled;$('start').hidden=accountsEnabled;setAuthMode('login');
+    // A stalled profile lookup must not keep the handset on its boot logo.
+    if(accountsEnabled){
+      stage='Kontositzung wird geprüft';bootPhase(2,stage);
+      try{if(protectedGame)token=$('token').value;applyAccount(await accountRequest({action:'profile'},8000));showAccountResume();}
+      catch(e){if(e.status!==401){console.warn('Konto:',e.message);$('loginerror').textContent='Kontositzung konnte nicht geprüft werden. Bitte melde dich erneut an.';}}
+    }
+    loginReady=true;$('start').disabled=false;authButtons();
+    status.textContent='Grafik wird beim Spielbeitritt geladen.';
     bootPhase(4,'Bereit');finishPhoneBoot();
-  }catch(e){
-    const detail=startupError(e),message=stage+': '+detail;
-    console.error('Second Live Startfehler',stage,e);finishPhoneBoot();
-    status.textContent=message;$('error').hidden=false;$('error').textContent=message;
-    worldLoading.open('Second Live konnte nicht starten');worldLoading.update({phase:stage,detail:stage==='WebGL-2-Grafikkontext'?'Bitte WebGL 2 und die Hardwarebeschleunigung im Browser prüfen.':'Der Spielstart kann erneut versucht werden.'});
-    if(await worldLoading.retry(new Error(detail),{retryLabel:'Erneut laden',cancelLabel:'Schließen'}))location.reload();worldLoading.close();
-  }
+  }catch(e){await reportStartupFailure(stage,e);}
 })();

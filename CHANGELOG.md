@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Decouple login and existing-account resume from hotel graphics, WebGL and physics. Show the real startup stage on the handset, bound optional model and physics waits, and fall back to a timer when browser animation frames are suspended.
+
 - Stream startup materials and original hotel assets with byte progress, inactivity and overall deadlines; bypass the optional service worker for mandatory start downloads, avoid parallel texture requests, and retry only incomplete/failed downloads. If a 2K map repeatedly fails, try its matching original 1K map and display that temporary fallback.
 
 - Recover cold-start server and essential graphics downloads with bounded retries, bypass the optional asset cache on a failed texture/HDR download, bound disk-cache waits, and report the actual startup phase and failed asset instead of a generic WebGL / browser Event error.

@@ -987,7 +987,9 @@ console.log('Free World adaptive quality and F3 diagnostics wired');
 for(const id of ['phone-boot','phone-boot-progress','phone-boot-status','phone-nav-title'])assert.ok(ids.includes(id),id);
 assert.ok(html.indexOf('id="phone-boot"')<html.indexOf('id="welcome"'));
 assert.ok(game.includes("bootPhase(4,'Bereit');finishPhoneBoot();"));
-assert.ok(game.includes("catch(e){finishPhoneBoot();worldLoading.open("));
+assert.ok(game.includes("async function reportStartupFailure(stage,e)"));
+assert.ok(game.includes("async function ensureGraphics()"));
+assert.ok(game.includes("const ready=loginReady&&!accountBusy;"));
 assert.ok(html.includes('class="sl-app-dock"'));
 console.log('Handset boot and app launcher markup checks passed');
 
