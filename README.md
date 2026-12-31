@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**V0.17.1 · Tactical Ops – gemeinsame Online-Partien und Campus-Arena**
+**V0.17.2 · Free World – neue Wohnhäuser und Fußballplatz**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.2 – Wohngebiet und Fußballplatz
+
+Drei neue lizenzierte Wohnmodelle an der westlichen Landstraße, ein Fußballplatz
+nördlich des Dorfes. Die Modelle werden bei Annäherung geladen. Türen,
+Lichtschalter, interaktive Einrichtung, Gebäudezellen, Brände und Wiederaufbau
+verwenden dieselben Systeme wie der Bestand. Das Spielfeld hat separate
+beschädigbare Einbauten. Die Original-Uploads werden offline zu einem
+kompakteren Modellpaket verarbeitet; die Quellen und Lizenzhinweise stehen
+unter `optional-residential/README.md`.
 
 ## Neu in 0.17.1 – Tactical Ops Multiplayer
 

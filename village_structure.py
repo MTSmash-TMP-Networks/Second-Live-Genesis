@@ -28,7 +28,9 @@ def load_native_buildings(asset_root):
     """
     root=Path(asset_root)
     path=root/'native-buildings.json'
-    if not path.is_file():return {}
+    if not path.is_file():
+        from residential_expansion import load_profiles
+        return {'village':load_profiles(root)} if (root/'residential'/'manifest.json').is_file() else {}
     data=json.loads(path.read_text('utf8'))
     if data.get('format')!='second-live-native-buildings-v1':
         raise ValueError('Invalid native building profile format')
@@ -417,6 +419,8 @@ def load_native_buildings(asset_root):
             result['hospitalInterior']={'modules':bank,'layout':layout}
     if result['service'].get('hospital',{}).get('shell') and 'hospitalInterior' not in result:
         raise ValueError('Measured hospital shell requires its verified interior layout')
+    from residential_expansion import load_profiles
+    result['village'].update(load_profiles(root))
     return result
 
 def part_index(x,y,z):
@@ -477,7 +481,7 @@ def faces_for(origin,size,native_floor=None):
 
 def door_definition(row):
     """A centred, street-facing entrance matches the prepared Quaternius models."""
-    b,s=row['bounds'];side=1 if b[0]+s[0]/2<-65 else -1
+    b,s=row['bounds'];side=row.get('side',1 if b[0]+s[0]/2<-65 else -1)
     front=b[0]+s[0] if side==1 else b[0]
     fit=row.get('fit',{})
     z=b[2]+s[2]/2;half=fit.get('doorWidth',1.06)/2

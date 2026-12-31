@@ -180,7 +180,7 @@ export function nativeDoorName(name,roller=false){
  const words=n.split(/[^a-z0-9]+/).filter(Boolean);
  return words.includes('door')&&words.some(w=>['front','entry','entrance','main','exterior','external','leaf','panel','slide','sliding','automatic','left','right','l','r','glass'].includes(w));
 }
-export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null,elevated=false}={}){
+export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null,elevated=false,surveyed=false}={}){
  root.updateWorldMatrix(true,true);
  const bounds=visibleModelBounds(root),size=bounds.getSize(new THREE.Vector3()),center=bounds.getCenter(new THREE.Vector3()),across=axis==='x'?'z':'x',out=[];
  root.traverseVisible(o=>{
@@ -188,8 +188,10 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null,e
   const b=visibleModelBounds(o);if(b.isEmpty())return;
   const s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3());
   if(s.y<.85||s.y>(roller?6:3.8)||s[across]<.32||s[across]>(roller?8:4.8)||s[axis]>Math.max(roller?.65:.45,s[across]*(roller?.40:.32)))return;
-  if(side*(c[axis]-center[axis])<size[axis]*(roller?.08:.06))return;
-  if(elevated?b.min.y<bounds.min.y+1.6:b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
+  if(!(surveyed&&names)){
+   if(side*(c[axis]-center[axis])<size[axis]*(roller?.08:.06))return;
+   if(elevated?b.min.y<bounds.min.y+1.6:b.min.y>bounds.min.y+Math.max(.8,size.y*.18))return;
+  }
   out.push({node:o,box:b});
  });
  return out;
@@ -197,8 +199,8 @@ export function nativeDoorLeaves(root,{axis='z',side=1,roller=false,names=null,e
 // Exact original nodes are reparented to transform-only pivots. No new
 // geometry or materials are introduced. Roll-up leaves compress towards
 // their original top edge instead of cutting the walls of the whole garage.
-export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null,elevated=false}={}){
- const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names,elevated}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
+export function mountNativeDoors(root,{axis='x',side=1,kind='house',motion=1,names=null,elevated=false,surveyed=false}={}){
+ const roller=kind==='workshop',leaves=nativeDoorLeaves(root,{axis,side,roller,names,elevated,surveyed}),across=axis==='x'?'z':'x',acrossSign=axis==='x'?-side:side,doors=[];
  leaves.sort((a,b)=>acrossSign*(a.box.getCenter(new THREE.Vector3())[across]-b.box.getCenter(new THREE.Vector3())[across]));
  for(const [i,leaf] of leaves.entries()){
   const b=leaf.box,s=b.getSize(new THREE.Vector3()),c=b.getCenter(new THREE.Vector3()),pivot=new THREE.Group();
