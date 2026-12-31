@@ -314,6 +314,8 @@ class SimulationBroadphaseTests(unittest.TestCase):
                 args = dict(frames=40, clustered=True, weather=weather)
                 cached, fresh = run(**args), run(fresh_solids=True, **args)
                 self.assertEqual(cached['stateSha256'], fresh['stateSha256'])
+                self.assertGreaterEqual(cached['fixture']['weatherConditions'][weather],.3)
+                self.assertLessEqual(cached['cpuTick']['p99Ms'],cached['cpuTick']['maxMs'])
                 self.assertLessEqual(cached['tick']['p95Ms'], cached['tick']['p99Ms'])
                 self.assertLessEqual(cached['tick']['p99Ms'], cached['tick']['maxMs'])
 

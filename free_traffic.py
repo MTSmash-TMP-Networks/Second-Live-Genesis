@@ -665,6 +665,11 @@ def intersects(position,yaw,box,vehicle=None):
     dx=b[0]+d[0]/2-position[0];dz=b[2]+d[2]/2-position[2]
     if vehicle and vehicle.get('collisionShape'):
         if abs(dx)>d[0]/2+math.hypot(w,l)/2+.08 or abs(dz)>d[2]/2+math.hypot(w,l)/2+.08:return False
+        # Native models can have long, narrow or rotated outlines. The
+        # diagonal admits many distant bodies: use the exact projected
+        # extrema before the costly polygon SAT (also reused by car_bounds).
+        x,z,sx,sz=_outline_bounds(position[0],position[2],yaw,_outline(vehicle))
+        if x+sx<b[0]-1e-8 or b[0]+d[0]<x-1e-8 or z+sz<b[2]-1e-8 or b[2]+d[2]<z-1e-8:return False
         return planar_manifold(footprint(position,yaw,vehicle),[(b[0],b[2]),(b[0]+d[0],b[2]),(b[0]+d[0],b[2]+d[2]),(b[0],b[2]+d[2])]) is not None
     reach=math.hypot(w,l)/2
     if abs(dx)>d[0]/2+reach or abs(dz)>d[2]/2+reach:return False
@@ -696,6 +701,9 @@ def car_intersects(p,yaw,q,angle,first=None,second=None):
     reach=(math.hypot(w,l)+math.hypot(w2,l2))/2
     if abs(dx)>reach+.12 or abs(dz)>reach+.12:return False
     if (first and first.get('collisionShape')) or (second and second.get('collisionShape')):
+        ax,az,aw,al=_outline_bounds(p[0],p[2],yaw,_outline(first))
+        bx,bz,bw,bl=_outline_bounds(q[0],q[2],angle,_outline(second))
+        if ax+aw<bx-1e-8 or bx+bw<ax-1e-8 or az+al<bz-1e-8 or bz+bl<az-1e-8:return False
         return planar_manifold(footprint(p,yaw,first),footprint(q,angle,second)) is not None
     a=(math.cos(yaw),-math.sin(yaw));b=(math.sin(yaw),math.cos(yaw))
     c=(math.cos(angle),-math.sin(angle));d=(math.sin(angle),math.cos(angle))
@@ -708,6 +716,8 @@ def car_intersects(p,yaw,q,angle,first=None,second=None):
 @lru_cache(maxsize=256)
 def _chassis_reach(w,h,l):
     return math.sqrt(w*w+h*h+l*l)
+
+_DEFAULT_CHASSIS_REACH=_chassis_reach(WIDTH,HEIGHT,LENGTH)
 
 # Small planar contact solver: normal points out of the contacted body.
 # It is deliberately game physics (bounded impulses), not a crash simulator.
@@ -2311,12 +2321,15 @@ class Traffic:
         # service or suspension step. Filter by the live center and full
         # chassis diagonal, retaining the exact hull test for every candidate.
         x,z=p[0],p[2]
+        default_reach=pad+_DEFAULT_CHASSIS_REACH
         for other in self.cars.values():
             if other is exclude or other.get('towed'):continue
             pos=other['position']
             shape=other.get('collisionShape')
-            size=shape['size'] if shape else vehicle_dimensions(other)
-            reach=pad+_chassis_reach(*size)
+            if shape:reach=pad+_chassis_reach(*shape['size'])
+            elif other.get('constructionMachine') or other.get('serviceMachine'):
+                reach=pad+_chassis_reach(other['width'],other['height'],other['length'])
+            else:reach=default_reach
             if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False,relief=None):
         b,s=car_bounds(p,yaw,c)
@@ -2341,11 +2354,19 @@ class Traffic:
                 if hit and hit[0]<relief[o['id']]-1.e-6:continue
             return True
         if walkers:
+            # Same conservative full chassis diagonal used by intersects for
+            # tilted vehicles; also contains every level vehicle footprint.
+            # Reject distant standing bodies before allocating boxes or SAT.
+            reach=_chassis_reach(*vehicle_dimensions(c))+.250001
+            x,z=p[0],p[2]
             for key,row in world.players.items():
                 if key in (c['owner'],ignore) or row.get('vehicle'):continue
-                if intersects(p,yaw,world.body_box(row['position']),c):return True
+                q=row['position']
+                if abs(q[0]-x)<=reach and abs(q[2]-z)<=reach and intersects(p,yaw,world.body_box(q),c):return True
             for row in world.village.npcs:
-                if row['hp']>0 and not row.get('medicalInCar') and intersects(p,yaw,world.body_box(row['position']),c):return True
+                if row['hp']<=0 or row.get('medicalInCar'):continue
+                q=row['position']
+                if abs(q[0]-x)<=reach and abs(q[2]-z)<=reach and intersects(p,yaw,world.body_box(q),c):return True
         return False
     def pedestrian_vehicle_index(self):
         # The post-traffic pedestrian recovery phase does not move cars.
