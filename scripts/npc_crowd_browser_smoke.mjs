@@ -23,7 +23,7 @@ const server=createServer(async(req,res)=>{
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 let browser;
 try{
- browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage',...(process.env.CROWD_HARDWARE_GPU?[]:['--use-angle=swiftshader','--enable-unsafe-swiftshader'])]});
+ browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage',...(process.env.CROWD_HARDWARE_GPU?['--enable-gpu']:['--use-angle=swiftshader','--enable-unsafe-swiftshader'])]});
  const page=await browser.newPage({viewport:{width:800,height:450}}),errors=[];
  page.on('pageerror',e=>errors.push(String(e)));
  page.on('console',m=>{if(m.type()==='error'&&/WebGL|shader|ReferenceError/.test(m.text()))errors.push(m.text());});
@@ -37,6 +37,21 @@ try{
   assert.equal(preparation.allocatedBytes*count,preparation.logicalBytes);
   assert.equal(originals.length,count);assert.ok(originals.every(o=>o.gait&&o.file.startsWith('npc-26-')));
   assert.equal(new Set(originals.map(o=>o.uuid)).size,count);
+  if(process.env.CROWD_GPU_CHECK&&count===Number(process.env.CROWD_GPU_CHECK)){
+   const result=await page.evaluate(()=>window.verifyNpcGpu());console.log(JSON.stringify({gpuRegression:result}));
+   assert.equal(result.nativeUploads,count);assert.equal(result.cachedUploads,0);
+   assert.equal(result.changedUploads,1);assert.equal(result.differences,0);assert.equal(result.movingDifferences,0);
+   assert.ok(result.bytesAvoided>0);assert.equal(result.baseline.triangles,result.cached.triangles);
+   const v=result.visibility;
+   assert.equal(v.hidden,1);assert.equal(v.fullColor,1);assert.equal(v.culledColor,0);
+   assert.ok(v.fullShadow>0);assert.equal(v.fullShadow,v.culledShadow);
+   assert.equal(v.shadowDifferences,0);assert.equal(v.viewDifferences,0);assert.equal(v.restored,true);
+   assert.equal(result.error,0);assert.deepEqual(errors,[]);
+   const lighting=await page.evaluate(()=>window.verifyNpcLighting());console.log(JSON.stringify({lightingRegression:lighting}));
+   assert.ok(lighting.materials>0);assert.equal(lighting.lights,10);assert.ok(lighting.results.every(r=>r.different===0));
+   assert.equal(lighting.error,0);assert.deepEqual(errors,[]);
+
+  }
   for(const [weather,render] of [['rain',false],['snow',false],...(!process.env.CROWD_CPU_ONLY?[['rain',true],['snow',true]]:[])]){
    const result=await page.evaluate(opts=>window.measureCrowd(opts),{weather,render,frames:Number(render?(process.env.CROWD_RENDER_FRAMES||8):(process.env.CROWD_CPU_FRAMES||90)),warm:render?4:20});
    console.log(JSON.stringify(result));

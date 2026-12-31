@@ -42,6 +42,9 @@ import {configureAvatarQuality} from './avatar_images.js';
 import {configureModelTextureCompression} from './model_texture_loader.js';
 export {modelTextureStats} from './model_texture_loader.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
+import {WorldGpuTimer} from './world_gpu_timer.js';
+import {withOffscreenShadowCasters} from './world_render_pass.js';
+import {npcPaletteCounters} from './npc_skin_palette.js';
 export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
 export { hotelOpenings } from './hotel_connections.js';
@@ -69,7 +72,9 @@ export class RoomRenderer {
     canvas.addEventListener('webglcontextrestored',()=>{
       this.worldWarmGeometries=new WeakSet();
       this.worldWarmTextures=new WeakMap();
+      this.worldGpuTimer=null;this.worldGpuScene=null;
     });
+    canvas.addEventListener('webglcontextlost',()=>{this.worldGpuTimer?.fail('context-lost');});
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
     this.renderer.toneMapping=THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure=1.02;
@@ -173,12 +178,11 @@ export class RoomRenderer {
     });
   }
 
-  cullOffscreenWorldActors(scene){
-    // Imported skinned meshes intentionally have frustumCulled=false: a
-    // bind-pose bound is not valid for a running or fallen avatar. Cull their
-    // complete world-space actor instead, with a conservative 4m envelope.
-    // Keep all casters when a shadow map is being rendered.
-    if(scene.userData.worldShadowPending)return [];
+  cullOffscreenWorldActors(scene,restoreForShadows=false){
+    // Cull complete actor subtrees with the existing conservative 4m
+    // envelope (including worn/wielded accessories). On shadow frames only
+    // do this if the independent depth pass restores the hidden casters.
+    if(scene.userData.worldShadowPending&&!restoreForShadows)return [];
     this.camera.updateMatrixWorld(true);
     const frustum=this.actorFrustum??=new THREE.Frustum();
     const matrix=this.actorFrustumMatrix??=new THREE.Matrix4();
@@ -189,7 +193,12 @@ export class RoomRenderer {
       if(!root.visible||!root.worldActorCull)continue;
       sphere.center.copy(root.position);sphere.center.y+=1;
       sphere.radius=4*Math.max(1,Math.abs(root.scale.x),Math.abs(root.scale.y),Math.abs(root.scale.z));
-      if(!frustum.intersectsSphere(sphere)){root.visible=false;hidden.push(root);}
+      if(!frustum.intersectsSphere(sphere)){
+        // A light can illuminate the visible scene even if its owner is
+        // completely off-camera. Keep these rare actors in every pass.
+        let hasLight=false;root.traverseVisible(o=>{if(o.isLight)hasLight=true;});
+        if(!hasLight){root.visible=false;hidden.push(root);}
+      }
     }
     return hidden;
   }
@@ -1196,22 +1205,33 @@ export class RoomRenderer {
      this.registerWorldAssetScene(worldScene);
      const info=this.renderer.info,autoReset=info.autoReset,start=performance.now();
      info.autoReset=false;info.reset();
-     const hidden=this.cullOffscreenWorldActors(worldScene);let occludedStatic=0;
+     if(!this.worldGpuTimer)this.worldGpuTimer=new WorldGpuTimer(this.renderer.getContext());
+     if(this.worldGpuScene!==scene){this.worldGpuScene=scene;this.worldGpuTimer.reset();}
+     const shadowPass=!!worldScene.userData.worldShadowPending;
+     let occludedStatic=0,hidden=[];
+     const paletteBefore={...npcPaletteCounters};
+     this.worldGpuTimer.begin(shadowPass);
      try{
+      // Aircraft shadow rendering retains the complete world. Only the
+      // primary camera list hides actors, even during a sunlight refresh.
       worldScene.userData.renderAircraftShadows?.(this.renderer);
-      // The main perspective camera only. Shadow refreshes, the hotel
-      // window, XR and hit tests retain the unchanged scene visibility.
-      if(!worldScene.userData.worldShadowPending&&!flashlight)occludedStatic=worldScene.userData.cullStaticWorld?.(this.camera)||0;
-      this.renderer.render(scene,this.camera);
+      const restoreForShadows=typeof this.renderer.shadowMap?.render==='function';
+      hidden=this.cullOffscreenWorldActors(worldScene,restoreForShadows);
+      // Static occlusion retains its original conservative eligibility.
+      if(!shadowPass&&!flashlight)occludedStatic=worldScene.userData.cullStaticWorld?.(this.camera)||0;
+      withOffscreenShadowCasters(this.renderer,scene,hidden,()=>this.renderer.render(scene,this.camera));
      }
-     finally{worldScene.userData.restoreStaticWorld?.();for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
-     const submitted=performance.now()-start,now=performance.now();
+     finally{this.worldGpuTimer.end();worldScene.userData.restoreStaticWorld?.();for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
+     const submitted=performance.now()-start,now=performance.now(),gpu=this.worldGpuTimer.snapshot();
      this.sampleWorldDrawSources(scene,now);
      const previous=this.worldStats;
      this.worldStats={submitMs:submitted,calls:info.render.calls,triangles:info.render.triangles,
       drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,occludedStatic,
       geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height,
-      shadowPass:!!worldScene.userData.worldShadowPending,
+      shadowPass,gpu,
+      npcPaletteUploads:npcPaletteCounters.updates-paletteBefore.updates,
+      npcPaletteReuses:npcPaletteCounters.unchanged-paletteBefore.unchanged,
+      npcPaletteBytesAvoided:npcPaletteCounters.bytesAvoided-paletteBefore.bytesAvoided,
       textureDelta:previous?Math.max(0,info.memory.textures-previous.textures):0,
       geometryDelta:previous?Math.max(0,info.memory.geometries-previous.geometries):0,
       previousSubmitMs:previous?.submitMs||0,previousShadowPass:!!previous?.shadowPass};

@@ -1,6 +1,7 @@
 import {isOneHandedWeapon} from './weapon_pack.js';
 // Local avatar presentation only; no camera, movement or weapon simulation changes.
 import * as THREE from 'three';
+import {skipZeroNpcLight} from './npc_pbr_lighting.js';
 import {skinnedWound,impactStainMaterial,woundAppearance} from './wound_detail.js';
 const X=new THREE.Vector3(1,0,0),Y=new THREE.Vector3(0,1,0),Z=new THREE.Vector3(0,0,1);
 const keys=['Hips','Spine','Spine1','Spine2','Head','MUpperLip','LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
@@ -818,6 +819,7 @@ function fitServiceUniform(root,role){
  for(const m of top.materials){
   if(lined)m.side=THREE.FrontSide;
   m.onBeforeCompile=shader=>{
+   skipZeroNpcLight(shader);
    shader.uniforms.badgeMap={value:uniformBadges[role]};shader.uniforms.chestHeight={value:chest};
    shader.vertexShader='varying vec3 vest; uniform float chestHeight;\n'+shader.vertexShader
     .replace('#include <begin_vertex>','#include <begin_vertex>\nvest=position-vec3(0.,chestHeight,0.);');
@@ -838,7 +840,7 @@ function fitServiceUniform(root,role){
      vec3 badge=texture2D(badgeMap,st+.5).rgb;
      if(abs(st.x)<.5&&abs(st.y)<.5)diffuseColor.rgb=badge;`);
   };
-  m.customProgramCacheKey=()=>role+'-uniform-v1';m.needsUpdate=true;
+  m.customProgramCacheKey=()=>role+'-uniform-v2';m.needsUpdate=true;
  }
  u.serviceShirt=top.mesh;return u.serviceShirt;
 }
