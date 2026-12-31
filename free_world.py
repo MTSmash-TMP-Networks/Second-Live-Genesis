@@ -498,6 +498,15 @@ class FreeWorld:
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
 
+    def publish_village_door_revision(self):
+        # A local navigation/query can already have rebuilt the exterior
+        # using the new door epoch before the public revision is published.
+        # Keep that exact index; never relabel one from an earlier epoch.
+        current=(self.revision,self.village.door_revision)
+        cached=getattr(self,'_solid_index',None) is not None and getattr(self,'_solid_key',None)==current
+        self.revision+=1
+        if cached:self._solid_key=(self.revision,current[1])
+
     def hospital_door_revision(self):
         """Keep the outdoor index across a change confined to hospital doors."""
         previous=getattr(self,'_solid_index',None)
@@ -1359,10 +1368,16 @@ class FreeWorld:
         return self._solid_index
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
+    def placement_actors(self):
+        # Same order and live-resident rule as the network snapshot. Under
+        # the world lock, placement only reads positions and stances.
+        yield from self.players.values()
+        for npc in self.village.npcs:
+            if npc['hp']>0:yield npc
     def regrow_village(self):
         def occupied():
             for b in self.blocks.values():yield block_bounds(b)
-            for r in [*self.players.values(),*self.village.snapshot()]:
+            for r in self.placement_actors():
                 yield self.body_box(r['position'])
             yield from self.growth.clearance
             for b in self.village.structure.solids():yield b['bounds']
@@ -1547,7 +1562,7 @@ class FreeWorld:
                         phase_name='village'
                         before=self.village.door_revision
                         if self.players:self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-                        if before!=self.village.door_revision:self.revision+=1
+                        if before!=self.village.door_revision:self.publish_village_door_revision()
                         npc_phases['villageMs']=round((time.perf_counter()-phase)*1000,1)
                 if active:
                     npc_done=time.perf_counter();time.sleep(0)
@@ -1630,10 +1645,12 @@ class FreeWorld:
             combat.tick_fires(self,now)
             self.regrow_village()
             self.service_damage.tick(now)
+            services_done=time.perf_counter()
             self.maintenance.tick(now)
+            maintenance_done=time.perf_counter()
             before=self.village.door_revision
             self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-            if before!=self.village.door_revision:self.revision+=1
+            if before!=self.village.door_revision:self.publish_village_door_revision()
             npc_done=time.perf_counter()
             self.drive_buffer.consume(self,now)
             self.traffic.tick(self,now)
@@ -1645,6 +1662,9 @@ class FreeWorld:
             tick_done=time.perf_counter()
             self.simulation_timing={'totalMs':round((tick_done-start)*1000,2),
                 'npcMs':round((npc_done-start)*1000,2),'trafficMs':round((traffic_done-npc_done)*1000,2),
+                'worldServicesMs':round((services_done-start)*1000,2),
+                'maintenanceMs':round((maintenance_done-services_done)*1000,2),
+                'villageMs':round((npc_done-maintenance_done)*1000,2),
                 'medicalMs':round((medical_done-traffic_done)*1000,2),
                 'separationMs':round((tick_done-medical_done)*1000,2),
                 'clock':'fixed' if self._simulation_active else 'request',
@@ -2196,7 +2216,7 @@ class FreeWorld:
         need(not self.park_life.reserved(b,s),'Öffentlicher Freizeitbereich oder Fußweg bleibt frei',409)
         need(not any(overlap(b,s,*area) for area in self.public_transit.reserved),'Bushaltestelle und Zufahrt bleiben frei',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
-        for other in [*self.players.values(),*self.village.snapshot()]:
+        for other in self.placement_actors():
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
 
     def build(self,player,row,data,now):
@@ -2514,7 +2534,7 @@ class FreeWorld:
             repairs=structure.by_building[key] if whole else [part]
             need(any(p['stage']>0 for p in repairs),'Gebaeudeteil bereits intakt',409)
             occupied=[block_bounds(b) for b in self.blocks.values()]
-            occupied += [self.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6) for r in [*self.players.values(),*self.village.snapshot()]]
+            occupied += [self.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6) for r in self.placement_actors()]
             need(not any(prism_overlap(*box,p) for p in repairs if p['stage']>=4 for box in occupied),'Wiederaufbau blockiert: Spieler oder Bauobjekt im Gebaeudeteil',409)
             need(not any(self.traffic.build_blocked(*p['bounds']) for p in repairs if p['stage']>=4),'Wiederaufbau blockiert: Fahrzeug im Gebaeudeteil',409)
             notice=structure.repair(part,whole)
@@ -2555,7 +2575,7 @@ class FreeWorld:
                         if o['id']==b['id'] or o['hp']<=0:continue
                         op,os=block_bounds(o)
                         if abs(op[1]+os[1]-pos[1])<.0001 and all(pos[j]<op[j]+os[j] and pos[j]+size[j]>op[j] for j in (0,2)):supported=True
-                    if not occupied and supported and pos[1]+.002>=terrain_top and not any(prism_overlap(pos,size,o) for o in self.village.solids()) and not any(overlap(pos,size,*self.body_box(r['position'])) for r in [*self.players.values(),*self.village.snapshot()]):cell,dims,pose=tc,td,tp
+                    if not occupied and supported and pos[1]+.002>=terrain_top and not any(prism_overlap(pos,size,o) for o in self.village.solids()) and not any(overlap(pos,size,*self.body_box(r['position'])) for r in self.placement_actors()):cell,dims,pose=tc,td,tp
                 except CaptureError:pass
         with closing(sqlite3.connect(self.path)) as db,db:db.execute('UPDATE blocks SET hp=?,cell=?,dims=?,pose=?,version=version+1 WHERE id=?',(hp,json.dumps(cell),json.dumps(dims),json.dumps(pose) if pose else None,b['id']))
         previous=block_bounds(b)

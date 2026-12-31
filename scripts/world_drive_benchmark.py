@@ -11,17 +11,18 @@ from pathlib import Path
 import tempfile
 import time
 
-from world_tick_benchmark import FreeWorld, DEFAULT_AVATAR, cluster_traffic, load_native_buildings, timings
+from world_tick_benchmark import FreeWorld, DEFAULT_AVATAR, cluster_traffic, load_native_buildings, timings, weather_start
 from server import RealtimeGC
+from world_weather import weather_conditions
 from world_sync import WorldInterest, WorldSyncChannel
 
 
 def run(assets, weather, frames):
-    native = load_native_buildings(assets)
-    if not (native.get('village') and native.get('service', {}).get('hospital')):
+    native = load_native_buildings(assets) if assets else None
+    if assets and not (native.get('village') and native.get('service', {}).get('hospital')):
         raise ValueError('Missing native village or hospital profiles')
     now = [100.]
-    start = {'clear': 0., 'rain': 200., 'snow': 650.}[weather]
+    start = weather_start(weather)
     with tempfile.TemporaryDirectory(prefix='second-live-drive-') as tmp:
         world = FreeWorld(tmp, lambda: now[0], native_buildings=native, wall=lambda: start + (now[0]-100.))
         world._simulation_active = True
@@ -39,7 +40,7 @@ def run(assets, weather, frames):
             home = next(r for r in world.village.structure.rows.values() if r['kind'] == 'house')
             channel, interest = WorldSyncChannel(trail_deltas=True), WorldInterest()
             cpu = time.thread_time
-            ticks, elapsed, polls, holds, sizes, geometry = [], [], [], [], [], []
+            ticks, elapsed, polls, holds, sizes, geometry, phases = [], [], [], [], [], [], []
             for i in range(frames+1):
                 now[0] += .05
                 walker['seen'] = now[0]
@@ -53,6 +54,7 @@ def run(assets, weather, frames):
                 if i:
                     ticks.append((cpu()-t)*1000)
                     elapsed.append((time.perf_counter()-started)*1000)
+                    phases.append((elapsed[-1],i,ticks[-1],dict(world.simulation_timing)))
                 if i % 10 == 0:
                     policy.maybe_collect(False)
                 if i % 2:
@@ -76,9 +78,12 @@ def run(assets, weather, frames):
                     sizes.append(size)
                     if 'sceneCollision' in result:
                         geometry.append((encoded-released)*1000)
-            return dict(weather=weather, frames=frames, players=len(world.players), npcs=len(world.village.npcs),
+            return dict(weather=weather, weatherConditions=weather_conditions(start), nativeProfiles=bool(native), frames=frames, players=len(world.players), npcs=len(world.village.npcs),
                         vehicles=len(world.traffic.cars), cluster=cluster, tick=timings(ticks),
                         tickWall=timings(elapsed), ticksOver50Ms=sum(ms > 50 for ms in elapsed),
+                        cpuTicksOver50Ms=sum(ms > 50 for ms in ticks),
+                        slowestTicks=[dict(frame=i, wallMs=round(wall,3), cpuMs=round(cpu_ms,3), **phase)
+                                      for wall,i,cpu_ms,phase in sorted(phases,reverse=True)[:5]],
                         responses=len(polls), responseCpu=timings(polls), lockedCpu=timings(holds),
                         geometryChanges=len(geometry), geometryDeltaCpu=timings(geometry) if geometry else None,
                         meanGzipBytes=round(sum(sizes)/len(sizes)))
@@ -89,7 +94,7 @@ def run(assets, weather, frames):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--assets', type=Path, required=True)
+    parser.add_argument('--assets', type=Path, help='Use generated native collision profiles; omit for the built-in world fixture')
     parser.add_argument('--frames', type=int, default=300)
     parser.add_argument('--weather', choices=('rain', 'snow', 'clear'), default='rain')
     args = parser.parse_args()

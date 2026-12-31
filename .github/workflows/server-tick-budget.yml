@@ -1,0 +1,44 @@
+name: Server simulation budget
+on:
+  pull_request:
+    paths:
+      - 'server_geometry.c'
+      - 'server_suspension.h'
+      - 'free_traffic.py'
+      - 'free_terrain.py'
+      - 'free_world.py'
+      - 'vehicle_dynamics.py'
+      - 'village_maintenance.py'
+      - 'scripts/build_server_geometry.py'
+      - 'scripts/check_server_tick_budget.py'
+      - 'scripts/world_tick_benchmark.py'
+      - '.github/workflows/server-tick-budget.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [queue, pedestrians]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build exact server kernels
+        run: |
+          python scripts/build_server_geometry.py
+          python -c "from _server_geometry import spring_step, ground_profile, frame_bounds, corridor_limits"
+      - name: Check physical and behavioural parity
+        run: |
+          python -m unittest tests.test_server_geometry tests.test_traffic_performance tests.test_maintenance_search_budget tests.test_suspension_parity tests.test_ground_profile tests.test_pedestrian_perf tests.test_realtime_npc_traffic
+      - name: Measure every tick in five rain and snow runs
+        shell: bash
+        run: |
+          args=()
+          if [[ '${{ matrix.scenario }}' == 'pedestrians' ]]; then args+=(--nearby-npcs); fi
+          python scripts/check_server_tick_budget.py --repeat 5 "${args[@]}"

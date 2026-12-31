@@ -19,6 +19,7 @@ import socket
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import urllib.request
 
@@ -160,6 +161,15 @@ def stage_runtime() -> Path:
         shutil.copy2(source, target / source.name)
     for source in ROOT.glob("*.json"):
         shutil.copy2(source, target / source.name)
+    # Existing native-updater installs may not have a compiler/headers and
+    # cannot install packages as the unprivileged update user. Keep the
+    # exact Python implementation in that case, never fail an update just
+    # because the acceleration is unavailable.
+    if shutil.which("cc") and (Path(sysconfig.get_paths()["include"]) / "Python.h").is_file():
+        run(PYTHON, ROOT / "scripts" / "build_server_geometry.py", "--output", target)
+        run(PYTHON, "-c", "import _server_geometry", cwd=target)
+    else:
+        print("Native Geometrie nicht kompiliert: gcc/python3-dev fehlen; exakte Python-Berechnung aktiv.", flush=True)
     shutil.copytree(ROOT / "web", target / "web",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for name in REMOVED_WEB:

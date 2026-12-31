@@ -6,6 +6,11 @@ import json
 import math
 from pathlib import Path
 
+try:
+    import _server_geometry as _kernels
+except ImportError:
+    _kernels = None
+
 CONFIG=json.loads((Path(__file__).resolve().parent/'web/engine/free_terrain_layout.json').read_text('utf8'))
 H=CONFIG['half'];STEP=CONFIG['step'];N=int(2*H/STEP)+1
 
@@ -126,6 +131,8 @@ class HeightField:
         self.rows=len(heights)//N
 
     def height(self,x,z):
+        if _kernels is not None and type(self.heights) in (list,bytearray) and math.isfinite(x) and math.isfinite(z):
+            return _kernels.height_sample(self.heights,self.rows,N,x,z,'frontier' in getattr(self,'doc',{}),H,STEP)
         if x>H and 'frontier' in getattr(self,'doc',{}):return -5.
         # Most wheel probes lie inside the grid. Clamp only boundary
         # samples, keeping the final row/column on the last triangle.
@@ -179,6 +186,8 @@ class Terrain(HeightField):
                 -H<=z<=self.doc.get('south',H) and frontier.wet_area(x,z) and self.height(x,z)<frontier.COAST['level']-.025):
             return frontier.COAST['level']
         for lake in self.doc['lakes']:
+            # Exact rejection outside the ellipse, including the dry edge.
+            if abs(x-lake['x'])>=abs(lake['rx']) or abs(z-lake['z'])>=abs(lake['rz']):continue
             if lake_radius(x,z,lake)<1 and self.height(x,z)<lake['level']-.025:return lake['level']
         return 0.
     def max_height(self,b,s):

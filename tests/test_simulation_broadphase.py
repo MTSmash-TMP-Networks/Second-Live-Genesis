@@ -246,6 +246,22 @@ class SimulationBroadphaseTests(unittest.TestCase):
         self.assertIsNot(damaged, opened)
         self.assertNotIn(fixture, damaged)
 
+    def test_publishing_already_indexed_door_does_not_rebuild_or_hide_stale_geometry(self):
+        world=self.world
+        world._simulation_active=True
+        first=world.collision_solids()
+        row=next(iter(world.village.structure.rows.values()))
+        self.assertTrue(world.village.set_door(row,True,self.now,world.players,world.solid_rows,world.body_box))
+        opened=world.collision_solids()
+        self.assertIsNot(first,opened)
+        with patch.object(world,'exterior_solid_rows',side_effect=AssertionError('redundant rebuild')):
+            world.publish_village_door_revision()
+            self.assertIs(world.collision_solids(),opened)
+        # An index from before a door change must still be invalidated.
+        world.village.door_revision+=1
+        world.publish_village_door_revision()
+        self.assertIsNot(world.collision_solids(),opened)
+
     def test_destructive_vehicle_contact_does_not_rebuild_full_scene_twice(self):
         # A lamp crash historically rebuilt the six-floor world index via
         # collision_solids(), then invoked SolidIndex.__setitem__ on a slice
@@ -314,6 +330,8 @@ class SimulationBroadphaseTests(unittest.TestCase):
                 args = dict(frames=40, clustered=True, weather=weather)
                 cached, fresh = run(**args), run(fresh_solids=True, **args)
                 self.assertEqual(cached['stateSha256'], fresh['stateSha256'])
+                self.assertGreaterEqual(cached['fixture']['weatherConditions'][weather],.3)
+                self.assertLessEqual(cached['cpuTick']['p99Ms'],cached['cpuTick']['maxMs'])
                 self.assertLessEqual(cached['tick']['p95Ms'], cached['tick']['p99Ms'])
                 self.assertLessEqual(cached['tick']['p99Ms'], cached['tick']['maxMs'])
 

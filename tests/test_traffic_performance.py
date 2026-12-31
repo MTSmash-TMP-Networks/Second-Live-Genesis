@@ -26,6 +26,101 @@ def make_car(i, x, z):
 
 
 class TrafficPerformanceTests(unittest.TestCase):
+    def test_walker_preselection_preserves_exact_contacts_for_native_and_tilted_hulls(self):
+        world=flat_world()
+        sim=world.traffic
+        sim.cars={}
+        world.body_box=lambda p: ([p[0]-.25,p[1]+.015,p[2]-.25],[.5,1.585,.5])
+        own=make_car('own',0.,0.)
+        own['npc']=False
+        p=own['position']
+        for shape in (None,dict(size=[2.,1.7,4.],base=.12,hull=((-1.,-2.),(.9,-2.),(.8,2.),(-1.,1.7)))):
+            if shape:own['collisionShape']=shape
+            for pitch in (0.,.22):
+                own.update(bodyPhysics=bool(pitch),pitch=pitch,roll=.1 if pitch else 0.)
+                for yaw in (0.,.7,2.1):
+                    for q in ([0.,.085,0.],[1.,.085,-1.],[2.5,.085,0.],[0.,3.,1.],[50.,.085,50.]):
+                        with self.subTest(shape=bool(shape),pitch=pitch,yaw=yaw,q=q):
+                            world.village.npcs=[dict(position=q,hp=100)]
+                            expected=traffic.intersects(p,yaw,world.body_box(q),own)
+                            self.assertEqual(sim.occupied(world,own,p,yaw,[],walkers=True),expected)
+        world.village.npcs=[dict(position=[100.+i,0.,0.],hp=100) for i in range(25)]
+        with patch.object(traffic,'intersects',wraps=traffic.intersects) as exact:
+            self.assertFalse(sim.occupied(world,own,p,0.,[],walkers=True))
+            self.assertEqual(exact.call_count,0)
+
+    def test_live_broad_phase_uses_current_native_and_machine_dimensions(self):
+        sim=flat_world().traffic
+        car=make_car('native',15.,0.)
+        machine=make_car('machine',0.,15.)
+        machine.update(serviceMachine=True,width=2.,height=3.,length=16.)
+        sim.cars={car['id']:car,machine['id']:machine}
+        self.assertEqual(list(sim.nearby_cars([0.,0.,0.],0.)),[machine])
+        car['collisionShape']={'size':[2.,2.,16.]}
+        self.assertEqual(list(sim.nearby_cars([0.,0.,0.],0.)),[car,machine])
+        car['collisionShape']['size'][2]=3.
+        machine['length']=3.
+        self.assertEqual(list(sim.nearby_cars([0.,0.,0.],0.)),[])
+
+    def test_tighter_candidates_keep_all_exact_contacts_after_live_edits(self):
+        import random
+        rng=random.Random(92173)
+        sim=flat_world().traffic
+        own=make_car('own',0.,0.)
+        native=make_car('native',0.,0.)
+        native['collisionShape']=dict(size=[2.6,2.,5.],base=-.12,
+            hull=([-1.3,-1.7],[.9,-2.5],[1.3,1.8],[-1.,2.2]))
+        machine=make_car('machine',0.,0.)
+        machine.update(serviceMachine=True,width=2.5,height=3.,length=8.)
+        normal=make_car('normal',0.,0.)
+        sim.cars={c['id']:c for c in (own,native,machine,normal)}
+        for i in range(120):
+            own.update(bodyPhysics=bool(i%2),pitch=rng.uniform(-.5,.5),roll=rng.uniform(-.5,.5))
+            native['collisionShape']['hull'][2][0]=rng.uniform(.8,1.3)
+            for c in (native,machine,normal):
+                c.update(position=[rng.uniform(-7.,7.),rng.uniform(-.2,.6),rng.uniform(-7.,7.)],
+                         yaw=rng.uniform(-math.pi,math.pi),bodyPhysics=bool(i%3),
+                         pitch=rng.uniform(-.7,.7),roll=rng.uniform(-.7,.7),towed=(i%11==0))
+            yaw=rng.uniform(-math.pi,math.pi)
+            p=own['position']
+            all_hits=[c['id'] for c in sim.cars.values() if c is not own and not c.get('towed')
+                      and traffic.car_intersects(p,yaw,c['position'],c['yaw'],own,c)]
+            candidates=list(sim.collision_candidates(p,traffic.collision_radius(own)+.12,own))
+            hits=[c['id'] for c in candidates if traffic.car_intersects(p,yaw,c['position'],c['yaw'],own,c)]
+            self.assertEqual(hits,all_hits)
+            q=[rng.uniform(-5.,5.),.085,rng.uniform(-5.,5.)]
+            box=([q[0]-.25,q[1]+.015,q[2]-.25],[.5,1.585,.5])
+            self.assertEqual(sim.walk_blocked(q),
+                any(not c.get('towed') and traffic.intersects(c['position'],c['yaw'],box,c)
+                    for c in sim.cars.values()))
+
+    def test_reused_solid_spans_match_fresh_index_and_preserve_order(self):
+        def row(i,x,hp=100):return {'id':i,'bounds':[[x,0.,0.],[2.,2.,2.]],'hp':hp}
+        original=[row('a',1.),row('b',14.),row('c',1.8)]
+        previous=traffic.SolidIndex(original)
+        # Reorder, delete, move across a cell boundary and add a new object.
+        changed=[row('c',1.8,20),row('b',7.9),row('d',-1.)]
+        fresh=traffic.SolidIndex(changed)
+        with patch.object(traffic.SolidIndex,'_span',wraps=traffic.SolidIndex._span) as span:
+            current=traffic.SolidIndex(changed,previous)
+            self.assertEqual(span.call_count,2)
+        for x in (-5.,0.,5.,8.,14.):
+            self.assertEqual(list(current.nearby(x,-1.,x+3.,3.)),list(fresh.nearby(x,-1.,x+3.,3.)))
+        self.assertEqual(list(previous.nearby(0.,-1.,4.,3.)),[original[0],original[2]])
+        self.assertEqual(current[0]['hp'],20)
+
+    def test_disjoint_native_extents_skip_polygon_sat_but_touching_hulls_still_test(self):
+        c=dict(collisionShape=dict(size=[1.,1.7,8.],base=.12,hull=((-0.5,-4.),(.5,-4.),(.5,4.),(-.5,4.))))
+        p=[0.,0.,0.]
+        # Inside the broad diagonal check, but clearly outside the narrow body.
+        with patch.object(traffic,'planar_manifold',wraps=traffic.planar_manifold) as exact:
+            self.assertFalse(traffic.intersects(p,0.,([1.5,.1,-.25],[.5,1.6,.5]),c))
+            self.assertFalse(traffic.car_intersects(p,0.,[2.,0.,0.],0.,c,c))
+            self.assertEqual(exact.call_count,0)
+            self.assertTrue(traffic.intersects(p,0.,([.25,.1,-.25],[.5,1.6,.5]),c))
+            self.assertTrue(traffic.car_intersects(p,0.,[.8,0.,0.],0.,c,c))
+            self.assertEqual(exact.call_count,2)
+
     def test_warning_corridor_matches_projected_hull_during_a_slide(self):
         sim = flat_world().traffic
         c = make_car(1, -24.23, 18.001)
