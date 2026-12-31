@@ -27,6 +27,10 @@ const models=['surface_radiator','tv_stand'].map(id=>({file:layout[id].asset+'-p
 const textures=Object.fromEntries(['wooden_floor_01','white_plaster_02','oak_veneer_01','rough_linen'].map(id=>[id,Object.fromEntries(['color','normal','roughness','ao'].map(map=>[map,base+'fixture/'+id+'/'+map+'.png']))]));
 const manifest={profiles:{'1k':{textures},'2k':{textures}},lighting:{lebombo:base+'fixture/light.hdr'}};
 const profile={nickname:'ColdStartTester',slot:0,avatar:{}};
+const tacticalFixture=process.env.TACTICAL_TRANSITION==='1';
+const tacticalModel=tacticalFixture?readFileSync(resolve(web,'../bundled-npcs/npc-26.glb')):null;
+const tacticalWorker=tacticalFixture?readFileSync(process.env.TACTICAL_GAIT_WORKER):null;
+let hotelLease=null,hotelRequests=[];
 const state={objects:Object.fromEntries(Object.entries(layout).filter(([,o])=>typeof o.max==='number').map(([id,o])=>[id,o.max])),marks:[],walls:{},decor:{},placements:{},rotations:{},lights_on:true,curtains_closed:false,unlocked:false};
 let assetRequests=0,heldTexture=null,releaseTexture=false,loginRequests=0,failTexture=false;
 const server=createServer(async(req,res)=>{
@@ -34,7 +38,7 @@ const server=createServer(async(req,res)=>{
  res.setHeader('Content-Security-Policy',"default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self'; worker-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' blob: data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
  const send=(status,type,body)=>{res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store'});res.end(body);};
  const json=(status,data)=>send(status,'application/json',JSON.stringify(data));
- if(path==='/api/health')return json(200,{ok:true,graphics_assets:true,accounts:true,personal_world:true,hotel_lobby:false,free_world:false});
+ if(path==='/api/health')return json(200,{ok:true,graphics_assets:true,accounts:true,personal_world:true,hotel_lobby:tacticalFixture,free_world:false});
  if(path==='/api/account'){
   const chunks=[];for await(const chunk of req)chunks.push(chunk);
   const data=JSON.parse(Buffer.concat(chunks).toString()||'{}');
@@ -43,6 +47,17 @@ const server=createServer(async(req,res)=>{
   return req.headers.cookie?.includes('session=fixture')?json(200,profile):json(401,{code:'session_required',error:'Persoenliche Sitzung fehlt'});
  }
  if(path==='/api/game')return json(200,state);
+ if(tacticalFixture&&path==='/api/lobby'){
+  const chunks=[];for await(const chunk of req)chunks.push(chunk);const data=JSON.parse(Buffer.concat(chunks).toString());hotelRequests.push(data);
+  if(data.action==='enter'){hotelLease='fixture-lease-123';return json(200,{slot:0,lease:hotelLease,position:[0,0,64],yaw:Math.PI,online:1,capacity:24,rooms:[],peers:[]});}
+  if(data.lease!==hotelLease)return json(409,{error:'Lease ended'});
+  if(data.action==='leave'){hotelLease=null;return json(200,{left:true});}
+  return json(200,{online:1,capacity:24,rooms:[],peers:[]});
+ }
+ if(tacticalFixture&&path==='/assets/avatars/data/arena-fixture.glb')return send(200,'model/gltf-binary',tacticalModel);
+ if(tacticalFixture&&path==='/engine/npc-gait-worker.bundle.js')return send(200,'text/javascript',tacticalWorker);
+ if(tacticalFixture&&path==='/game.js')return send(200,'text/javascript',readFileSync(resolve(web,'game.js'),'utf8')+
+  '\nwindow.__arenaTest={enterLobby,interact,leaveTactical,status:()=>({inHall:!!lobbyState,inArena:!!tacticalArena,loaded:tacticalArena?.readyCount,pos:[player.x,player.z],team:tacticalArena?.match.team}),fixtureWeapons:()=>{renderer.setLoop(null);renderer.propPaths.pistol=renderer.propPaths.m16="test";}};');
  if(path.startsWith('/api/'))return json(404,{error:'Unneeded test API'});
  if(path==='/engine/renderer.bundle.js')return send(200,'text/javascript',bundle);
  if(path==='/assets/polyhaven/manifest.json'){assetRequests++;return json(200,manifest);}
@@ -93,7 +108,7 @@ try{
   // Simulate the visible tab whose rAF scheduling is suspended (the timer
   // fallback must still start WebGL). Keep continuous rendering suppressed
   // because this tests initialization, not software-GPU frame rates.
-  await page.evaluate(()=>{window.requestAnimationFrame=()=>0;});
+  await page.evaluate(()=>{window.__fixtureRaf=window.requestAnimationFrame;window.requestAnimationFrame=()=>0;});
   await page.locator('#account-submit').click();
   console.log('Login submitted; awaiting held texture');
   await page.waitForFunction(()=>document.getElementById('phone-boot-status').textContent.includes('wooden_floor_01 / color'),null,{timeout:30000,polling:100});
@@ -111,6 +126,22 @@ try{
   await page.locator('#character-save').evaluate(button=>button.click());
   await page.waitForFunction(()=>document.body.classList.contains('playing'),null,{timeout:30000,polling:100});
   assert.equal(await page.locator('#phone').isVisible(),false);
+  if(tacticalFixture){
+   await page.evaluate(async()=>{window.requestAnimationFrame=window.__fixtureRaf;window.__arenaTest.fixtureWeapons();await window.__arenaTest.enterLobby();});
+   assert.equal(await page.evaluate(()=>window.__arenaTest.status().inHall),true);console.log('Hotel lease entered');
+   await page.evaluate(()=>window.__arenaTest.interact({origin:[0,1.65,64],direction:[0,0,1]}));
+   await page.locator('#tactical-select').waitFor({state:'visible'});
+   await page.locator('#tactical-cancel').click();assert.equal(await page.evaluate(()=>window.__arenaTest.status().inHall),true);
+   await page.evaluate(()=>window.__arenaTest.interact({origin:[0,1.65,64],direction:[0,0,1]}));
+   await page.locator('#tactical-blue').click();console.log('Blue selected; preparing arena');
+   await page.waitForFunction(()=>window.__arenaTest.status().inArena,null,{timeout:120000});
+   const entry=await page.evaluate(()=>window.__arenaTest.status());console.log('Arena active',JSON.stringify(entry));assert.equal(entry.team,'blue');assert.equal(entry.loaded,9);assert.equal(entry.inHall,false);assert.equal(hotelLease,null);
+   const requestCount=hotelRequests.length;await page.waitForTimeout(1000);assert.equal(hotelRequests.length,requestCount,'arena does not publish coordinates into the hotel');
+   await page.locator('#tactical-return').click();await page.waitForFunction(()=>window.__arenaTest.status().inHall,null,{timeout:20000});
+   assert.equal(await page.evaluate(()=>window.__arenaTest.status().inArena),false);assert.equal(hotelLease,'fixture-lease-123');
+   assert.ok(hotelRequests.some(r=>r.action==='leave'));console.log('Real hotel entry, portal, cancellation, team selection, original avatar loading, isolated lease and return passed');
+   assert.deepEqual(errors,[]);
+  }else{
   // Open the actual settings UI; the fixture has no cacheable originals.
   // Cache configuration still works through the real service worker.
   await page.locator('#phone-app-settings').evaluate(button=>button.click());
@@ -130,7 +161,8 @@ try{
   assert.equal(await page.locator('#phone-boot').isVisible(),false);
   await page.locator('#world-loading-cancel').click();
   assert.equal(await page.locator('#account-continue').isVisible(),true);
+  }
  }
  assert.deepEqual(errors,[]);
  console.log(kind+': real handset login and resume independent of graphics'+(kind==='chromium'?', suspended rAF recovery, visible texture status, real WebGL room and Rapier entry, explicit missing-texture recovery passed':' passed'));
-}catch(e){if(page)console.error('Browser startup state:',await page.evaluate(()=>({status:document.getElementById('phone-boot-status')?.textContent,error:document.getElementById('error')?.textContent,login:document.getElementById('loginerror')?.textContent,character:document.getElementById('character-error')?.textContent})).catch(()=>null));throw e;}finally{heldTexture?.destroy();await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}
+}catch(e){if(page)console.error('Browser startup state:',await page.evaluate(()=>({status:document.getElementById('phone-boot-status')?.textContent,error:document.getElementById('error')?.textContent,login:document.getElementById('loginerror')?.textContent,notice:document.getElementById('notice')?.textContent,phase:document.getElementById('world-loading-phase')?.textContent,detail:document.getElementById('world-loading-detail')?.textContent,arena:window.__arenaTest?.status(),character:document.getElementById('character-error')?.textContent})).catch(()=>null));throw e;}finally{heldTexture?.destroy();await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}

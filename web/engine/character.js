@@ -139,7 +139,7 @@ function lightCharacter(a,villageNpc,beachOutfit=0){
  body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true,beachOutfit,fallbackMeshes,fallbackMaterials};
  return root;
 }
-export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false,deferredVisual=false}={}){
+export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false,deferredVisual=false,arenaStandard=false}={}){
  // Players and NPCs keep a bounded articulated body while loading,
  // at distance, and if an imported avatar temporarily fails.
  if((visibleDistanceBody||villageNpc)&&!originalOnly&&!deferredVisual){
@@ -161,7 +161,7 @@ export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=
   }
   const height=[.925,1,1.075][a.height];body.scale.y=height;body.visible=false;
   root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,lowDetail,specialEvent:!!specialEvent,originalOnly:!deferredVisual,
-   npcAddon:villageNpc&&value?.npcAddon===26?26:null,
+   arenaStandard:!!arenaStandard,npcAddon:villageNpc&&value?.npcAddon===26?26:null,
    beachOutfit:villageNpc&&Number.isInteger(value?.beachOutfit)&&suits[value.beachOutfit-1]?value.beachOutfit:0};
   if(!legacyOnly)prepareRealistic(root,a,options,studio);
   return root;

@@ -1,3 +1,4 @@
+export {TacticalArena,TACTICAL_WEAPONS} from './tactical_ops.js';
 export {splitSolids} from './structure_fracture.js';
 export {frontierSolids,aircraftBlocks} from './flight.js';
 export {harborSolids,HARBOR_HOTEL} from './harbor.js';
@@ -53,7 +54,7 @@ import { RoomModels, buildRoomMirror } from './room_customization.js';
 import { resetRoomAvatarPose, applyJumpPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps } from './avatar_room_pose.js';
 export { resetRoomAvatarPose, applyRoomAvatarPose, updateRoomAvatarProp, clearRoomAvatarProps, avatarPropGrips, syncAvatarWounds } from './avatar_room_pose.js';
 export { CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, CharacterStudio, createHotelNpc, animateCharacter, disposeCharacter } from './character.js';
-export { LOBBY_LAYOUT, LOBBY_CAPACITY, lobbyDoor, lobbyWalkable, lobbyDoorAt, freeWorldDoorAt } from './lobby_layout.js';
+export { LOBBY_LAYOUT, LOBBY_CAPACITY, lobbyDoor, lobbyWalkable, lobbyDoorAt, freeWorldDoorAt, tacticalDoorAt } from './lobby_layout.js';
 export { PORTAL_SIDES };
 export { DECOR } from './room_decor.js';
 
@@ -352,9 +353,9 @@ export class RoomRenderer {
     const paint=()=>new Promise((resolve,reject)=>{
       let id,timer;const stop=()=>{cancelAnimationFrame(id);clearTimeout(timer);signal?.removeEventListener('abort',cancel);document.removeEventListener('visibilitychange',hidden);};
       const done=()=>{stop();resolve();},cancel=()=>{stop();reject(new DOMException('Laden abgebrochen','AbortError'));};
-      const hidden=()=>{if(document.hidden){cancelAnimationFrame(id);timer=setTimeout(done,0);}};
+      const hidden=()=>{if(document.hidden){cancelAnimationFrame(id);clearTimeout(timer);timer=setTimeout(done,0);}};
       if(signal?.aborted){cancel();return;}signal?.addEventListener('abort',cancel,{once:true});document.addEventListener('visibilitychange',hidden);
-      if(document.hidden)timer=setTimeout(done,0);else id=requestAnimationFrame(()=>{id=requestAnimationFrame(done);});
+      if(document.hidden)timer=setTimeout(done,0);else{timer=setTimeout(done,150);id=requestAnimationFrame(()=>{id=requestAnimationFrame(done);});}
     });
     check();
     await this.waitForWorldPreparation(signal);check();

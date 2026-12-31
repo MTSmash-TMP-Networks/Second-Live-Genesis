@@ -199,8 +199,9 @@ export class HotelLobbyView{
     box(root,[0,2.65,z+.115],[1.60,.25,.055],trim);
     this.plaques.push(plaque(root,'FREE WORLD',[0,2.65,z+.146],0,1.53,.218));
    }else{
-    box(root,[0,1.35,z-Math.sign(z)*.10],[2.8,1.95,.08],wood);
-    this.plaques.push(plaque(root,'HOTEL',[0,1.65,z-Math.sign(z)*.15],Math.PI,1.05,.39));
+    const entry=exitDoorFixture(finishes);entry.position.z=z-.081;entry.rotation.y=Math.PI;root.add(entry);
+    box(root,[0,2.65,z-.115],[1.60,.25,.055],trim);
+    this.plaques.push(plaque(root,'TACTICAL OPS',[0,2.65,z-.146],Math.PI,1.53,.218));
    }
   }
   this.signs=[];this.nameplates=[];this.roomNames=new Map();

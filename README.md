@@ -1,8 +1,18 @@
 # Second Live – World Genesis
 
-**V0.16.23 · Polizeitransporte, Haftzellen, Schwimmen und Fahrzeugtüren**
+**V0.17.0 · Tactical Ops – eigener taktischer NPC-Spielmodus**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.0 – Tactical Ops
+
+Im gemeinsamen Hotelflur befindet sich gegenüber dem Free-World-Ausgang eine neue Tür **TACTICAL OPS**. In Reichweite mit **E** öffnen, Terroristen oder Antiterroreinheit wählen. Die eigenständige 30 × 24 m große Büroarena bietet 5-gegen-5-Runden (ein Mensch, neun NPCs). Die neutrale Kontrollzone kann exklusiv 14 Sekunden gehalten werden; alternativ entscheidet das Ausscheiden des gegnerischen Teams. Jede Runde dauert höchstens 100 Sekunden, fünf Rundensiege entscheiden das Match.
+
+- WASD / Touch-Stick bewegen, Maus / Touch umsehen, Shift sprinten, Strg/C ducken, Leertaste springen.
+- Linksklick / Feuer schießen, 1 Pistole, 2 Gewehr, R oder T nachladen.
+- Nach dem Ausscheiden folgt der Zuschauerblick einem lebenden Teammitglied. Mit **M** oder der Hotelschaltfläche zurück in den Hotelflur.
+- Die Partie ist lokal gegen NPCs; keine echten Mitspieler, kein globaler Rang und keine Änderungen am Free-World-Spielstand. Beim Freigeben des Mauszeigers pausiert das Match.
+- Eigene Arenaarchitektur und Originalfiguren aus dem bestehenden Modellkatalog; keine übernommene Karte aus einem anderen Spiel. Materialbatches, gemeinsame Navigation, begrenzte Effektpools und gemeinsame Avatar-Ressourcen reduzieren die Last. Modelle werden nur beim Betreten vorbereitet.
 
 ## Alternative: Native Debian-13-Installation ohne Docker
 
