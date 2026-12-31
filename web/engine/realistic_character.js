@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {fitBeachOutfit} from './beach_outfit.js';
 import {parseAvatar,releaseAvatarImages} from './avatar_images.js';
 import {prepareImportedWorldModel} from './model_texture_loader.js';
-import {startupFetch} from './startup_assets.js';
+import {avatarDownloadBudget,startupFetch} from './startup_assets.js';
 import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 import {advanceVillageGait,npcStride} from './npc_gait_math.js';
@@ -45,6 +45,11 @@ function worldAvatarWork(task){
  return job;
 }
 let active=0;
+function avatarProgress(job,loaded,attempt=job.attempt){
+ job.attempt=attempt;
+ job.progress={loaded,total:job.size,attempt};
+ for(const u of job.users)if(!u.disposed)u.realisticProgress=job.progress;
+}
 function pump(){
  while(active<3&&queue.length){
   const job=queue.shift();
@@ -55,7 +60,9 @@ function pump(){
    const bytes=await res.arrayBuffer();
    if(bytes.byteLength!==job.size||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige Modelldatei');
    return bytes;
-  },{label:job.file,firstCache:'default',inactivityMs:30000,totalMs:120000,maxBytes:job.size,
+  },{label:job.file,firstCache:'default',...avatarDownloadBudget(job.size),maxBytes:job.size,
+   onProgress:({loaded})=>avatarProgress(job,loaded),
+   onRetry:()=>avatarProgress(job,0,2),
    // First use the existing hash-aware cache. A failed transfer bypasses the
    // optional worker on retry, instead of rejoining a broken cache request.
    fetcher:(path,opts)=>fetch(opts.cache==='no-store'?path+'&sl_boot=1&sl_retry=1':path,opts)})
@@ -66,14 +73,18 @@ function pump(){
  }
 }
 function requestModel(entry,u){
- if(cache.has(entry.file)){const bytes=cache.get(entry.file);cache.delete(entry.file);cache.set(entry.file,bytes);return Promise.resolve(bytes);}
+ if(cache.has(entry.file)){
+  const bytes=cache.get(entry.file);cache.delete(entry.file);cache.set(entry.file,bytes);
+  u.realisticProgress={loaded:bytes.byteLength,total:bytes.byteLength,attempt:1};
+  return Promise.resolve(bytes);
+ }
  let job=pending.get(entry.file);
  if(!job){
-  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set()};
+  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set(),attempt:1,progress:{loaded:0,total:entry.size,attempt:1}};
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
   pending.set(entry.file,job);queue.push(job);
  }
- job.users.add(u);pump();return job.promise.finally(()=>job.users.delete(u));
+ job.users.add(u);u.realisticProgress=job.progress;pump();return job.promise.finally(()=>job.users.delete(u));
 }
 function sceneResources(scene){
  const geometry=new Set(),materials=new Set(),textures=new Set(),skeletons=new Set();
@@ -363,7 +374,7 @@ export function updateRealistic(root,a,options){
 export function prepareRealistic(root,a,options,studio=false){
  if(typeof window==='undefined')return;
  const u=root.userData;if(u.disposed||u.realistic||u.realisticStatus==='loading')return;
- u.realisticStatus='loading';u.realisticError='';u.body.visible=!u.originalOnly&&!!u.lowDetail&&!studio;
+ u.realisticStatus='loading';u.realisticError='';u.realisticProgress=null;u.body.visible=!u.originalOnly&&!!u.lowDetail&&!studio;
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;

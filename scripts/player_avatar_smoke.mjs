@@ -46,6 +46,7 @@ for(const entry of PLAYER_AVATAR_CATALOG.models){
  const profile={...DEFAULT_CHARACTER,model:entry.index};
  const root=createCharacter(profile,{studio:true});await ready(root);
  assert.equal(root.userData.realisticSource,'player-pack');
+ assert.deepEqual(root.userData.realisticProgress,{loaded:entry.size,total:entry.size,attempt:1});
  const r=root.userData.realistic,rig=roomRig(root);
  assert.equal(r.look.model.id,entry.id);
  assert.equal(r.parts.length,1);

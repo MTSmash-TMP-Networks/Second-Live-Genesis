@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {startupAsset,startupFetch,startupHealth,startupError,startupAssetURL,startupProgress} from '../web/engine/startup_assets.js';
+import {startupAsset,startupFetch,startupHealth,startupError,startupAssetURL,startupProgress,avatarDownloadBudget} from '../web/engine/startup_assets.js';
 
 const path='/assets/polyhaven/textures/floor.jpg',original='/assets/polyhaven/1k/textures/floor.jpg';
 const bytes=new Uint8Array([1,2,3]);
@@ -90,8 +90,29 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
  await startupFetch('/api/health',r=>r.arrayBuffer(),{attempts:1,onProgress:p=>progress.push(p),fetcher:()=>new Response(bytes,{headers:{'Content-Encoding':'gzip','Content-Length':'100'}})});
  assert.deepEqual(progress.at(-1),{loaded:3,total:null});
 }
+{
+ // Ryan, the Standardfigur, is 13,017,120 bytes in the original manifest.
+ // Reproduce a transfer slower than the previous 120-second deadline using
+ // a scaled clock: 1 MiB per 45ms represents ~76 KiB/s at 300x speed.
+ const size=13017120, budget=avatarDownloadBudget(size),scale=300;
+ assert.equal(avatarDownloadBudget(744628).totalMs,120000,'Small avatars retain the current deadline');
+ assert.equal(budget.inactivityMs,30000);assert.ok(budget.totalMs>165000&&budget.totalMs<=900000);
+ assert.ok(avatarDownloadBudget(100*1024*1024).totalMs<=900000);
+ let sent=0,attempts=0,retries=0;const progress=[];
+ const begin=performance.now();
+ const result=await startupFetch('/assets/avatars/data/ryan_smart.glb',r=>r.arrayBuffer(),{
+  attempts:2,...budget,totalMs:budget.totalMs/scale,inactivityMs:budget.inactivityMs/scale,delayMs:0,maxBytes:size,
+  onRetry:()=>retries++,onProgress:p=>progress.push(p),
+  fetcher:()=>{attempts++;return new Response(new ReadableStream({async pull(c){
+   await pause(45);const count=Math.min(size-sent,1024*1024);c.enqueue(new Uint8Array(count));sent+=count;if(sent===size)c.close();
+  }}),{headers:{'Content-Length':String(size)}});}
+ });
+ assert.ok(performance.now()-begin>120000/scale,'Fixture must exceed the old total deadline');
+ assert.equal(result.byteLength,size);assert.equal(attempts,1);assert.equal(retries,0);
+ assert.deepEqual(progress.at(-1),{loaded:size,total:size});
+}
 assert.equal(startupError(new Event('error')),'Browser konnte die Datei nicht laden oder dekodieren');
 assert.equal(startupError(new Error('WebGL context creation failed')),'WebGL context creation failed');
 assert.equal(startupAssetURL(path+'?v=abc'),path+'?v=abc&sl_boot=1');
 assert.match(startupProgress('Material',{loaded:1048576,total:2097152}),/1,0 MB \/ 2,0 MB/);
-console.log('Startup recovery: progressive 2 MB stream, cancel-before-retry, byte validation, service worker bypass, temporary 1K fallback, native Event and server restart passed');
+console.log('Startup recovery: progressive 2 MB and slow full-size Standardfigur streams, cancel-before-retry, byte validation, service worker bypass, temporary 1K fallback, native Event and server restart passed');
