@@ -57,7 +57,7 @@ const server=createServer(async(req,res)=>{
  if(tacticalFixture&&path==='/assets/avatars/data/arena-fixture.glb')return send(200,'model/gltf-binary',tacticalModel);
  if(tacticalFixture&&path==='/engine/npc-gait-worker.bundle.js')return send(200,'text/javascript',tacticalWorker);
  if(tacticalFixture&&path==='/game.js')return send(200,'text/javascript',readFileSync(resolve(web,'game.js'),'utf8')+
-  '\nwindow.__arenaTest={enterLobby,interact,leaveTactical,status:()=>({inHall:!!lobbyState,inArena:!!tacticalArena,loaded:tacticalArena?.readyCount,pos:[player.x,player.z],team:tacticalArena?.match.team}),fixtureWeapons:()=>{renderer.setLoop(null);renderer.propPaths.pistol=renderer.propPaths.m16="test";}};');
+  `\nwindow.__arenaTest={enterLobby,interact,leaveTactical,status:()=>({inHall:!!lobbyState,inArena:!!tacticalArena,loading:tacticalLoading,notice:document.getElementById('notice').textContent,phase:document.getElementById('world-loading-phase').textContent,detail:document.getElementById('world-loading-detail').textContent,loaded:tacticalArena?.readyCount,pos:[player.x,player.z],team:tacticalArena?.match.team}),fixtureWeapons:()=>{renderer.setLoop(null);renderer.propPaths.pistol=renderer.propPaths.m16="test";}};`);
  if(path.startsWith('/api/'))return json(404,{error:'Unneeded test API'});
  if(path==='/engine/renderer.bundle.js')return send(200,'text/javascript',bundle);
  if(path==='/assets/polyhaven/manifest.json'){assetRequests++;return json(200,manifest);}
@@ -134,8 +134,8 @@ try{
    await page.locator('#tactical-cancel').click();assert.equal(await page.evaluate(()=>window.__arenaTest.status().inHall),true);
    await page.evaluate(()=>window.__arenaTest.interact({origin:[0,1.65,64],direction:[0,0,1]}));
    await page.locator('#tactical-blue').click();console.log('Blue selected; preparing arena');
-   await page.waitForFunction(()=>window.__arenaTest.status().inArena,null,{timeout:120000});
-   const entry=await page.evaluate(()=>window.__arenaTest.status());console.log('Arena active',JSON.stringify(entry));assert.equal(entry.team,'blue');assert.equal(entry.loaded,9);assert.equal(entry.inHall,false);assert.equal(hotelLease,null);
+   await page.waitForFunction(()=>{const s=window.__arenaTest.status();return s.inArena||!s.loading;},null,{timeout:120000,polling:150});
+   const entry=await page.evaluate(()=>window.__arenaTest.status());console.log('Arena active',JSON.stringify(entry));assert.ok(entry.inArena,JSON.stringify(entry));assert.equal(entry.team,'blue');assert.equal(entry.loaded,9);assert.equal(entry.inHall,false);assert.equal(hotelLease,null);
    const requestCount=hotelRequests.length;await page.waitForTimeout(1000);assert.equal(hotelRequests.length,requestCount,'arena does not publish coordinates into the hotel');
    await page.locator('#tactical-return').click();await page.waitForFunction(()=>window.__arenaTest.status().inHall,null,{timeout:20000});
    assert.equal(await page.evaluate(()=>window.__arenaTest.status().inArena),false);assert.equal(hotelLease,'fixture-lease-123');
@@ -164,5 +164,5 @@ try{
   }
  }
  assert.deepEqual(errors,[]);
- console.log(kind+': real handset login and resume independent of graphics'+(kind==='chromium'?', suspended rAF recovery, visible texture status, real WebGL room and Rapier entry, explicit missing-texture recovery passed':' passed'));
+ console.log(kind+': real handset login and resume independent of graphics'+(kind==='chromium'?', suspended rAF recovery, visible texture status, real WebGL room and Rapier entry, '+(tacticalFixture?'Tactical Ops transition passed':'explicit missing-texture recovery passed'):' passed'));
 }catch(e){if(page)console.error('Browser startup state:',await page.evaluate(()=>({status:document.getElementById('phone-boot-status')?.textContent,error:document.getElementById('error')?.textContent,login:document.getElementById('loginerror')?.textContent,notice:document.getElementById('notice')?.textContent,phase:document.getElementById('world-loading-phase')?.textContent,detail:document.getElementById('world-loading-detail')?.textContent,arena:window.__arenaTest?.status(),character:document.getElementById('character-error')?.textContent})).catch(()=>null));throw e;}finally{heldTexture?.destroy();await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));}

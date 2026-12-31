@@ -14,6 +14,8 @@ Im gemeinsamen Hotelflur befindet sich gegenüber dem Free-World-Ausgang eine ne
 - Die Partie ist lokal gegen NPCs; keine echten Mitspieler, kein globaler Rang und keine Änderungen am Free-World-Spielstand. Beim Freigeben des Mauszeigers pausiert das Match.
 - Eigene Arenaarchitektur und Originalfiguren aus dem bestehenden Modellkatalog; keine übernommene Karte aus einem anderen Spiel. Materialbatches, gemeinsame Navigation, begrenzte Effektpools und gemeinsame Avatar-Ressourcen reduzieren die Last. Modelle werden nur beim Betreten vorbereitet.
 
+Entwicklungstests (mit installierten JS-Abhängigkeiten): `node scripts/tactical_ops_smoke.mjs`, `node scripts/tactical_ops_browser_smoke.mjs` und `node scripts/tactical_ops_browser_smoke.mjs --transition`. Für die Browserproben kann `CHROMIUM_PATH` gesetzt werden. Der Browser-Test verwendet das vorhandene lizenzierte NPC-Modell als Fixture, nicht die ungebündelten Produktions-GLBs.
+
 ## Alternative: Native Debian-13-Installation ohne Docker
 
 Neben `./start.sh` (Docker/Compose) gibt es `./debian-start.sh`: Der
