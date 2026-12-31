@@ -33,6 +33,8 @@ try{
  assert.ok(result.moved>.05,'native walking clip did not articulate the knee');
  assert.ok(result.triangles>=23999);assert.ok(result.visible>0&&result.fallback>0);
  assert.equal(result.error,0);assert.deepEqual(errors,[]);
+ const retained=await page.evaluate(()=>window.npcRetention());
+ assert.deepEqual(retained.changes,[]);assert.ok(retained.original&&retained.visible>0);assert.equal(retained.status,'ready');assert.equal(retained.error,0);
  console.log('Real WebGL NPC rendering, texture decode, gait, visible load/failure and original model:',result,status);
  // Reproduce a dropped NPC transfer during initial world preparation.
  // The existing body must remain visible and the exact licensed GLB must

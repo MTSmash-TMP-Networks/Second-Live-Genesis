@@ -512,19 +512,23 @@ export class WorldPerformance{
 }
 // Resident NPCs have their own bounded, stable asset budget. Graphics
 // performance tiers no longer replace them with procedural distance figures.
+const NPC_MODEL_RETENTION_RADIUS=128; // widest normal NPC visibility (120 m) + margin
+const NPC_MODEL_RELEASE_MS=8000;
+const RESIDENT_MODEL_BUDGET=45,PEER_MODEL_BUDGET=6;
 export function selectDetailedActors(actors,player,profile){
+ const admissionRadius=Math.min(NPC_MODEL_RETENTION_RADIUS,Math.max(65,profile.npcRadius??65)+8);
  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
  const resident=a=>a.target.slot<0;
  const mechanic=a=>resident(a)&&!!a.target.maintenanceRole;
- const retained=a=>a.detail&&distance(a)<=Math.max(65,profile.npcRadius??65)+8&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
+ const retained=a=>a.detail&&distance(a)<=NPC_MODEL_RETENTION_RADIUS&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
  // The two dedicated mechanics must not wait behind 41 retained residents.
  // Keep those original models resident and reserve two bounded crew slots.
- const crew=actors.filter(a=>mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+ const crew=actors.filter(a=>mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=admissionRadius))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
  // Keep a separate bounded pair available while both mechanics are on duty.
- const builders=actors.filter(a=>resident(a)&&a.target.builderRole&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=65))
+ const builders=actors.filter(a=>resident(a)&&a.target.builderRole&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=admissionRadius))
   .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
- const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&!a.target.builderRole&&(retained(a)||!a.target.dead&&distance(a)<=65))
+ const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&!a.target.builderRole&&(retained(a)||!a.target.dead&&distance(a)<=admissionRadius))
   .sort((a,b)=>(distance(a)-(retained(a)?8:0))-(distance(b)-(retained(b)?8:0))).slice(0,41);
  const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=Math.max(65,profile.npcHighRadius)+(a.detail?8:0))
   .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
@@ -1517,16 +1521,28 @@ export class FreeWorldView{
    const demand=wanted.has(a);
    if(a.detailDemand!==demand){a.detailDemand=demand;a.detailDemandAt=now;}
   }
-  // Keep the expensive rig preparation serialized in realistic_character;
-  // allow up to three in-flight people so a slow network transfer cannot
-  // block the closest pedestrians. Preserve the existing resident budget.
-  if(now-this.upgradeAt<450)return;
-  const down=actors.find(a=>a.detail&&!a.detailDemand&&now-a.detailDemandAt>=1800);
-  if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
-  if(actors.filter(a=>a.detail&&a.g.userData.realisticStatus==='loading').length>=3)return;
+  // A loaded original is not an animation-quality setting. Never retire
+  // a visible model just because another actor entered the detail budget
+  // or adaptive FPS dropped. Keep offscreen originals across brief turns,
+  // then release only outside the widest normal visibility band.
   const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
+  for(const a of actors){
+   const outside=!a.detailDemand&&a.g.visible===false&&distance(a)>NPC_MODEL_RETENTION_RADIUS;
+   if(outside)a.detailOutsideAt??=now;else a.detailOutsideAt=null;
+  }
+  if(now-this.upgradeAt<450)return;
+  const down=actors.find(a=>a.detail&&!a.detailDemand&&(
+   !['ready','loading'].includes(a.g.userData.realisticStatus)&&now-a.detailDemandAt>=1800||
+   a.detailOutsideAt!=null&&now-a.detailOutsideAt>=NPC_MODEL_RELEASE_MS));
+  if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
+  // Preserve the bounded GPU/rig budget even if the set of ready models
+  // differs from the current priority list; retry an existing slot freely.
+  if(actors.filter(a=>a.detail&&a.g.userData.realisticStatus==='loading').length>=3)return;
+  const residentCount=actors.filter(a=>a.detail&&a.target.slot<0).length;
+  const peerCount=actors.filter(a=>a.detail&&a.target.slot>=0).length;
   const next=[...wanted].filter(a=>!a.target.dead&&now-a.detailDemandAt>=(distance(a)<20?300:900)&&
-   (!a.detail||a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)))
+   (!a.detail?(a.target.slot<0?residentCount<RESIDENT_MODEL_BUDGET:peerCount<PEER_MODEL_BUDGET):
+    a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)))
    .sort((a,b)=>distance(a)-distance(b))[0];
   if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
  }

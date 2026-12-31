@@ -3722,15 +3722,18 @@ export class TrafficView{
    const driverNear=r.id===own||dist<driverRange+9;
    // Identity is stable across FPS tiers and the transition from NPC to
    // player driving. The actual GLB stays resident after the car moves away.
-   const signature=r.kind!=='tank'&&a.avatarKey&&(driverNear||this.streaming&&a.driver)&&!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
+   const driverModelReady=!a.model.coarse&&(!this.originalOnly||!!a.model.nativeLights)&&(!excavatorRow(r)||!!a.model.driver);
+   // Vehicle LOD swaps temporarily hide the seat but do not change who is
+   // driving. Reuse an existing original rig instead of recreating a fallback.
+   const signature=r.kind!=='tank'&&a.avatarKey&&(this.streaming&&a.driver||driverNear&&driverModelReady)&&(r.id!==own||!first||role==='passenger'||a.driver)?a.avatarKey:'';
    if(signature!==a.signature){
     if(a.driver)disposeCharacter(a.driver);a.driver=null;a.signature=signature;a.driverPoseKey=null;
-    if(signature&&driverNear){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService||(r.police||r.fireEngine)&&r.driverSlot==null)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
+    if(signature&&driverNear&&driverModelReady){a.driver=createCharacter(r.avatar,{...(this.streaming?{lowDetail:true,legacyOnly:true,villageNpc:true}:{villageNpc:!!(r.specialDriver||r.maintenanceService||(r.police||r.fireEngine)&&r.driverSlot==null)}),specialEvent:!!r.specialDriver});a.root.add(a.driver);}
     else if(signature)a.signature='';
    }
    if(a.driver){
-    a.driver.visible=driverVisible&&!(r.id===own&&first&&role!=='passenger');
-    if(driverNear&&!(r.id===own&&first&&role!=='passenger'))promoteDriver(a.driver);
+    a.driver.visible=driverVisible&&driverModelReady&&!(r.id===own&&first&&role!=='passenger');
+    if(driverNear&&driverModelReady&&!(r.id===own&&first&&role!=='passenger'))promoteDriver(a.driver);
     // Fit safety vests on the upright avatar before lowering the hips.
     // Once attached to the spine, the vest follows the seated pose.
     if(r.maintenanceService)applyVillageStaffUniform(a.driver,'maintenance');
