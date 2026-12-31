@@ -8,6 +8,8 @@ import {clone as cloneSkinned} from 'three/addons/utils/SkeletonUtils.js';
 import {resolveRocketboxLook,OUTFIT_PARTS,outfitParts,isGreetingTrack} from './rocketbox_look.js';
 import {advanceVillageGait,npcStride} from './npc_gait_math.js';
 import {buildNpcGaitPlan} from './npc_gait_client.js';
+import {retainUnchangedNpcPalette} from './npc_skin_palette.js';
+import {skipZeroNpcLight} from './npc_pbr_lighting.js';
 export {advanceVillageGait} from './npc_gait_math.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
@@ -137,7 +139,10 @@ export function cloneVillageTemplate(gltf){
  for(let i=0;i<original.length;i++)if(original[i].isSkinnedMesh){
   const source=original[i].skeleton,mesh=cloned[i],shared=skeletons.get(source);
   if(shared){mesh.skeleton.dispose();mesh.skeleton=shared;}
-  else skeletons.set(source,mesh.skeleton);
+  else{
+   skeletons.set(source,mesh.skeleton);
+   retainUnchangedNpcPalette(mesh.skeleton);
+  }
  }
  const uuids=new Map(original.map((o,i)=>[o.uuid,cloned[i].uuid]));
  // GLTFLoader uses UUIDs for unnamed animation targets. A cloned rig has
@@ -261,6 +266,7 @@ function prepareMaterials(model,shared=false){
    originals.add(src);const m=src.clone();
    // Keep the shipped color, normal, roughness, AO and transparency maps.
    if(m.isMeshStandardMaterial){
+    if(shared)m.onBeforeCompile=skipZeroNpcLight;
     m.metalness=0;
     if(/^Hair/.test(label)){m.roughness=.78;if(m.map){m.alphaTest=Math.max(m.alphaTest||0,.3);m.side=THREE.DoubleSide;}}
     else if(/^(Body|Skin)/.test(label)){m.roughness=m.roughnessMap?1:.55;}

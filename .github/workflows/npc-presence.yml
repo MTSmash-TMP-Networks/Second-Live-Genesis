@@ -15,6 +15,9 @@ on:
       - 'scripts/npc_staff_fit_smoke.mjs'
       - 'scripts/npc_crowd_browser_*.mjs'
       - 'scripts/npc_patrol_cache_smoke.mjs'
+      - 'scripts/npc_gpu_smoke.mjs'
+      - 'web/engine/world_gpu_timer.js'
+      - 'web/engine/world_render_pass.js'
       - 'scripts/debian_native_build.py'
       - 'Dockerfile'
       - 'tests/test_npc_addon.py'
@@ -44,6 +47,8 @@ jobs:
           node /tmp/staff-fit.mjs
           node_modules/.bin/esbuild scripts/npc_patrol_cache_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/npc-patrol-cache.mjs
           node /tmp/npc-patrol-cache.mjs
+          node_modules/.bin/esbuild scripts/npc_gpu_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/npc-gpu-smoke.mjs
+          node /tmp/npc-gpu-smoke.mjs
           node_modules/.bin/esbuild scripts/npc_presence_browser_entry.mjs --bundle --platform=browser --format=esm --outfile=/tmp/npc-browser.js
       - run: npx playwright-core install --with-deps chromium
       - run: node scripts/npc_presence_browser_smoke.mjs /tmp/npc-stage /tmp/npc-browser.js
@@ -51,3 +56,4 @@ jobs:
         env:
           CROWD_COUNTS: "1,8,16"
           CROWD_RENDER_FRAMES: "6"
+          CROWD_GPU_CHECK: "8"

@@ -50,6 +50,11 @@ function clientPerformanceSnapshot(kind,frameMs=0,extra={}){
   focused:document.hasFocus(),playing:canPlay(),hidden:document.hidden,
   previousFrameMs:+clientPreviousFrameMs.toFixed(2),previousSubmitMs:+(stats.previousSubmitMs||0).toFixed(2),
   shadowPass:!!stats.shadowPass,previousShadowPass:!!stats.previousShadowPass,
+  gpuStatus:stats.gpu?.status||'not-measured',gpuMs:stats.gpu?.lastMs??null,gpuPeakMs:stats.gpu?.peakMs??null,
+  gpuShadowPeakMs:stats.gpu?.shadowPeakMs??null,gpuMainPeakMs:stats.gpu?.mainPeakMs??null,
+  gpuSamples:stats.gpu?.samples||0,gpuOver50:stats.gpu?.over50||0,gpuDropped:stats.gpu?.dropped||0,
+  gpuAgeMs:stats.gpu?.ageMs??null,gpuDisjoint:stats.gpu?.disjoint||0,gpuPending:stats.gpu?.pending||0,
+  npcPaletteUploads:stats.npcPaletteUploads||0,npcPaletteReuses:stats.npcPaletteReuses||0,npcPaletteBytesAvoided:stats.npcPaletteBytesAvoided||0,
   drawSources:String(stats.drawSources||''),drawSourcesAgeMs:Number(stats.drawSourcesAgeMs||0),offscreenActors:Number(stats.offscreenActors||0),occludedStatic:Number(stats.occludedStatic||0),
   hospitalBatchedDraws:[...(view?.traffic?.medical?.interiorModules?.values()||[])].reduce((n,m)=>n+(m.userData.hospitalBatchedDraws||0),0),
   villageBatchedDraws:[...(view?.village?.buildings?.values()||[])].reduce((n,e)=>n+(e.imported?.userData.villageBatchedDraws||0),0),
@@ -167,6 +172,11 @@ function updatePerformanceHud(now,jsMs){
   'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | komplex übernommen '+(freeView.npcGait?.complexApplied||0)+' | Fehler '+(freeView.npcGait?.poseErrors||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
+  'GPU (asynchron): '+(stats.gpu?.lastMs!=null?stats.gpu.lastMs.toFixed(1)+' ms | Spitze '+stats.gpu.peakMs.toFixed(1)+' ms | ≥50 ms '+stats.gpu.over50+' / '+stats.gpu.samples+' | Alter '+Math.round(stats.gpu.ageMs)+' ms':(stats.gpu?.status==='unsupported'?'Browser unterstützt keine GPU-Zeitabfrage':stats.gpu?.status||'Messung startet'))+
+   ' | Messlücken '+(stats.gpu?.dropped||0),
+  'GPU-Spitzen: mit Sonnen-Schattenpass '+(stats.gpu?.shadowPeakMs?.toFixed(1)??'–')+' ms | ohne '+(stats.gpu?.mainPeakMs?.toFixed(1)??'–')+' ms',
+  'NPC-Knochen-Upload: '+(stats.npcPaletteUploads||0)+' aktualisiert | '+(stats.npcPaletteReuses||0)+' unverändert | '+Math.round((stats.npcPaletteBytesAvoided||0)/1024)+' KiB vermieden',
+
   // Distinguish the expensive physical collider pass from browser/GPU
   // bottlenecks while looking toward the hospital during a shooting test.
   (()=>{

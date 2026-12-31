@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {DEFAULT_CHARACTER,disposeCharacter} from '../web/engine/character.js';
 import {FreeWorldView,WORLD_PERFORMANCE_PROFILES} from '../web/engine/free_world.js';
 import {TrafficView} from '../web/engine/free_traffic.js';
+import {WorldGpuTimer} from '../web/engine/world_gpu_timer.js';
 
 const renderer=new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(800,450);
@@ -70,6 +71,7 @@ window.measureCrowd=async({frames=90,warm=35,weather='rain',render=true}={})=>{
  view.weather.state={rain:weather==='rain'?1:0,snow:weather==='snow'?1:0,temperature:weather==='rain'?4:-3,wind:.5};
  const rows=[...view.peers.values()],ids=rows.map(a=>a.g.userData.realistic.model.uuid);
  const step=[],draw=[],frame=[],poses=[],pending=[],syncMs=[],rendered=[];
+ const gpu=render?new WorldGpuTimer(renderer.getContext()):null;
  let previous=performance.now(),nextPacket=-Infinity,lastShadow=-Infinity;
  for(let i=-warm;i<frames;i++){
   const now=await nextFrame(),dt=Math.max(0,Math.min(.1,(now-previous)/1000));
@@ -79,17 +81,148 @@ window.measureCrowd=async({frames=90,warm=35,weather='rain',render=true}={})=>{
   view.step(dt,{x:0,y:1.55,z:5},null,false);
   const posed=performance.now();
   if(render){
-   if(now-lastShadow>=1000/view.performance.shadowHz){light.shadow.needsUpdate=true;lastShadow=now;}
-   renderer.render(scene,cam);
+   const shadows=now-lastShadow>=1000/view.performance.shadowHz;
+   if(shadows){light.shadow.needsUpdate=true;lastShadow=now;}
+   if(i>=0)gpu.begin(shadows);
+   try{renderer.render(scene,cam);}finally{if(i>=0)gpu.end();}
   }
   const done=performance.now();
   if(i>=0){step.push(posed-synced);syncMs.push(synced-begin);draw.push(done-posed);frame.push(now-previous);poses.push({...view.poseStats});
    pending.push(view.npcGait?.pending?Math.max(0,now-view.npcGait.pending.at):0);rendered.push({calls:renderer.info.render.calls,triangles:renderer.info.render.triangles});}
   previous=now;
  }
+ if(gpu){
+  // Let queued GPU queries complete asynchronously outside the measured
+  // frame window. A timeout is a measurement gap, not a passing fast frame.
+  renderer.getContext().flush(); // test only: submit pending commands, never wait synchronously
+  const deadline=performance.now()+20000;
+  while(gpu.pending.length&&performance.now()<deadline){await wait(30);gpu.poll();}
+ }
+ const gpuStats=gpu?.snapshot()??null;gpu?.clear();
  const status=[...view.peers.values()].map((a,i)=>({ready:a.g.userData.realisticStatus==='ready',retained:a.g.userData.realistic?.model.uuid===ids[i],visible:a.g.visible}));
- return {count:rows.length,weather,render,step:stats(step),snapshot:stats(syncMs),draw:stats(draw),frame:stats(frame),pose:stats(poses.map(p=>p.ms)),
+ return {count:rows.length,weather,render,gpu:gpuStats,step:stats(step),snapshot:stats(syncMs),draw:stats(draw),frame:stats(frame),pose:stats(poses.map(p=>p.ms)),
   deferred:poses.reduce((n,p)=>n+p.deferred,0),updated:poses.reduce((n,p)=>n+p.updated,0),worker:{ready:view.npcGait?.ready,error:view.npcGait?.error,pending:stats(pending),lastMs:view.npcGait?.lastMs,poseErrors:view.npcGait?.poseErrors??0},
   drawCalls:render?Math.max(...rendered.map(r=>r.calls)):0,triangles:render?Math.max(...rendered.map(r=>r.triangles)):0,status,webgl:renderer.getContext().getError()};
+};
+
+// Real GL uploads, not just JavaScript buffer sizes. The only synchronous
+// readbacks are inside this regression, never in the gameplay render loop.
+window.verifyNpcGpu=async()=>{
+ const {withOffscreenShadowCasters}=await import('../web/engine/world_render_pass.js');
+ const {RoomRenderer}=await import('../web/engine/renderer.js');
+ const {npcPaletteCounters}=await import('../web/engine/npc_skin_palette.js');
+ const skeletons=[...new Set([...view.peers.values()].flatMap(a=>a.g.userData.realistic.parts.map(p=>p.mesh.skeleton).filter(Boolean)))];
+ const methods=skeletons.map(s=>s.update),gl=renderer.getContext();
+ const target=new THREE.WebGLRenderTarget(800,450),pixels=new Uint8Array(800*450*4);
+ renderer.setRenderTarget(target);light.shadow.needsUpdate=true;renderer.render(scene,cam);
+ // A texture is allocated by Three on the first draw. Cache the new buffer.
+ light.shadow.needsUpdate=true;renderer.render(scene,cam);
+ const originalTextureHooks=skeletons.map(s=>s.boneTexture.onUpdate);
+ let uploads=0;
+ for(const s of skeletons)s.boneTexture.onUpdate=()=>uploads++;
+ const timer=new WorldGpuTimer(gl);
+ function renderPixels(){
+  light.shadow.needsUpdate=true;
+  const start=performance.now();timer.begin(true);renderer.render(scene,cam);timer.end();
+  const submit=performance.now()-start;
+  renderer.readRenderTargetPixels(target,0,0,800,450,pixels);
+  const completed=performance.now()-start;
+  return {submit,completed,pixels:pixels.slice(),calls:renderer.info.render.calls,triangles:renderer.info.render.triangles};
+ }
+ try{
+  // Compare the identical frozen native pose with and without the optimizer.
+  for(const s of skeletons)s.update=THREE.Skeleton.prototype.update;
+  uploads=0;const baseline=renderPixels();const nativeUploads=uploads;
+  for(let i=0;i<skeletons.length;i++)skeletons[i].update=methods[i];
+  uploads=0;const before={...npcPaletteCounters},cached=renderPixels(),cachedUploads=uploads;
+  const bytesAvoided=npcPaletteCounters.bytesAvoided-before.bytesAvoided;
+  let differences=0;for(let i=0;i<pixels.length;i++)differences+=Number(baseline.pixels[i]!==cached.pixels[i]);
+  // Moving an actual NPC must still upload the changed world-space palette.
+  const moved=[...view.peers.values()][0].g;
+  moved.position.x+=.125;uploads=0;const changed=renderPixels(),changedUploads=uploads;
+  for(const s of skeletons)s.update=THREE.Skeleton.prototype.update;
+  const changedNative=renderPixels();let movingDifferences=0;
+  for(let i=0;i<pixels.length;i++)movingDifferences+=Number(changedNative.pixels[i]!==changed.pixels[i]);
+  moved.position.x-=.125;
+  // A deliberately uncullable accessory belongs to an actor completely
+  // outside the camera, but remains in the exact sunlight shadow map.
+  const off=new THREE.Group(),box=new THREE.Mesh(new THREE.BoxGeometry(1,2,1),new THREE.MeshStandardMaterial({color:0x887766}));
+  off.worldActorCull=true;off.position.set(11,0,9);box.position.y=1;box.castShadow=true;box.frustumCulled=false;off.add(box);scene.add(off);
+  let colorDraws=0,shadowDraws=0;
+  box.onBeforeRender=()=>colorDraws++;box.onBeforeShadow=()=>shadowDraws++;
+  const full=renderPixels(),fullColor=colorDraws,fullShadow=shadowDraws;
+  const shadowA=new Uint8Array(1024*1024*4),shadowB=new Uint8Array(1024*1024*4);
+  renderer.readRenderTargetPixels(light.shadow.map,0,0,1024,1024,shadowA);
+  const ctx={camera:cam},previousShadowPending=scene.userData.worldShadowPending;scene.userData.worldShadowPending=true;
+  const hidden=RoomRenderer.prototype.cullOffscreenWorldActors.call(ctx,scene,true);
+  colorDraws=shadowDraws=0;
+  let culled;
+  try{culled=withOffscreenShadowCasters(renderer,scene,hidden,renderPixels);}
+  finally{for(const root of hidden)root.visible=true;scene.userData.worldShadowPending=previousShadowPending;}
+  renderer.readRenderTargetPixels(light.shadow.map,0,0,1024,1024,shadowB);
+  let shadowDifferences=0,viewDifferences=0;
+  for(let i=0;i<shadowA.length;i++)shadowDifferences+=Number(shadowA[i]!==shadowB[i]);
+  for(let i=0;i<pixels.length;i++)viewDifferences+=Number(full.pixels[i]!==culled.pixels[i]);
+  scene.remove(off);box.geometry.dispose();box.material.dispose();
+  for(let i=0;i<12&&timer.pending.length;i++){await nextFrame();timer.poll();}
+  const debug=gl.getExtension('WEBGL_debug_renderer_info');
+  return {count:skeletons.length,nativeUploads,cachedUploads,changedUploads,differences,movingDifferences,
+   baseline:{submit:baseline.submit,completed:baseline.completed,calls:baseline.calls,triangles:baseline.triangles},
+   cached:{submit:cached.submit,completed:cached.completed,calls:cached.calls,triangles:cached.triangles},
+   bytesAvoided,
+   visibility:{hidden:hidden.length,fullColor,fullShadow,culledColor:colorDraws,culledShadow:shadowDraws,shadowDifferences,viewDifferences,restored:off.visible,fullCalls:full.calls,culledCalls:culled.calls},
+   gpu:timer.snapshot(),renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):'unavailable',error:gl.getError()};
+ }finally{
+  timer.clear();for(let i=0;i<skeletons.length;i++){skeletons[i].update=methods[i];skeletons[i].boneTexture.onUpdate=originalTextureHooks[i];}
+  renderer.setRenderTarget(null);target.dispose();
+ }
+};
+
+
+// Preserve the complete PBR response while skipping only zero RGB light.
+// Use the game's pooled-light pattern (active, switched-off and finite
+// distance lights) with the actual resident models and textures.
+window.verifyNpcLighting=async()=>{
+ const materials=[...new Set([...view.peers.values()].flatMap(a=>a.g.userData.realistic.parts.flatMap(p=>p.materials)))].filter(m=>m.isMeshStandardMaterial);
+ const hooks=materials.map(m=>m.onBeforeCompile),lights=[];
+ for(let i=0;i<6;i++){
+  const l=new THREE.PointLight(i%2?0xaacbfe:0xffe6c2,i===0?18:0,8.5,2);
+  l.position.set(i===0?0:15+i*3,3,i===0?2:-8);scene.add(l);lights.push(l);
+ }
+ for(let i=0;i<4;i++){
+  const l=new THREE.SpotLight(0xffead1,i===0?35:0,58,.345,.62,1.55);
+  l.position.set(i===0?4:20+i*3,4,8);l.target.position.set(0,0,-2);scene.add(l,l.target);lights.push(l);
+ }
+ const target=new THREE.WebGLRenderTarget(800,450),pixels=new Uint8Array(800*450*4),results=[];
+ const gl=renderer.getContext();renderer.setRenderTarget(target);
+ const timer=new WorldGpuTimer(gl);
+ function variant(optimized){
+  materials.forEach((m,i)=>{m.onBeforeCompile=optimized?hooks[i]:THREE.Material.prototype.onBeforeCompile;m.needsUpdate=true;});
+ }
+ async function image(optimized){
+  variant(optimized);renderer.compile(scene,cam);
+  // Warm the exact shader before the measured image; both variants use
+  // identical resolution, shadow map, materials and light uniforms.
+  renderer.render(scene,cam);renderer.readRenderTargetPixels(target,0,0,800,450,pixels);
+  timer.reset();light.shadow.needsUpdate=true;
+  const start=performance.now();timer.begin(true);renderer.render(scene,cam);timer.end();
+  const submit=performance.now()-start;
+  renderer.readRenderTargetPixels(target,0,0,800,450,pixels);
+  for(let i=0;i<10&&timer.pending.length;i++){await wait(20);timer.poll();}
+  return {pixels:pixels.slice(),submit,gpu:timer.snapshot()};
+ }
+ try{
+  for(const phase of ['pooled','mixed']){
+   if(phase==='mixed'){lights[1].intensity=12;lights[1].position.set(-3,2,1);lights[2].intensity=30;lights[7].intensity=22;lights[7].position.set(-5,3,6);}
+   const a=await image(false),b=await image(true);
+   let different=0;for(let i=0;i<pixels.length;i++)different+=Number(a.pixels[i]!==b.pixels[i]);
+   results.push({phase,different,beforeGpu:a.gpu.lastMs,afterGpu:b.gpu.lastMs,beforeSubmit:a.submit,afterSubmit:b.submit});
+  }
+  return {materials:materials.length,lights:lights.length,results,error:gl.getError()};
+ }finally{
+  timer.clear();variant(true);
+  for(const l of lights){scene.remove(l);if(l.target)scene.remove(l.target);l.dispose?.();}
+  renderer.setRenderTarget(null);target.dispose();
+ }
 };
 window.initialized=true;
