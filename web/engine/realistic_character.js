@@ -318,6 +318,18 @@ export function stabilizePatrolClip(source,model){
  return clip;
 }
 
+// Name-bound animations from the same resident template share an identical
+// neutral rig. Bake the in-place clip once; each avatar still gets independent
+// mixer actions, clocks, bones and pose overlays. UUID-remapped tracks belong
+// to their individual clone and must never be reused across two avatars.
+export function residentPatrolClip(source,model,template=null){
+ if(!template||!template.gltf.animations.includes(source))return stabilizePatrolClip(source,model);
+ const cache=template.patrolClips??(template.patrolClips=new WeakMap());
+ let clip=cache.get(source);
+ if(!clip){clip=stabilizePatrolClip(source,model);cache.set(source,clip);}
+ return clip;
+}
+
 // Bake one in-place running stride from the avatar's own idle skeleton.
 // Coordinates are measured after the avatar's facing correction, before
 // world placement. No IK, geometry scans or extra mixer run during play.
@@ -429,9 +441,9 @@ export function prepareRealistic(root,a,options,studio=false){
    if(!idle||!walk)throw Error('Bewegungsanimationen fehlen');
    // All world-driven avatars (including players) use in-place gait.
    // Strip horizontal root motion while preserving vertical gait and bones.
-   idle=stabilizePatrolClip(idle,model);walk=stabilizePatrolClip(walk,model);
+   idle=residentPatrolClip(idle,model,template);walk=residentPatrolClip(walk,model,template);
    const mixer=new THREE.AnimationMixer(model),actions={idle:mixer.clipAction(idle),walk:mixer.clipAction(walk)};
-   for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){clip=stabilizePatrolClip(clip,model);actions[id]=mixer.clipAction(clip);}}
+   for(const id of ['run','crouch','crouchwalk']){let clip=findClip(animations,id);if(clip){clip=residentPatrolClip(clip,model,template);actions[id]=mixer.clipAction(clip);}}
    if(u.hotelNpc){
     const wave=findClip(animations,'wave');
     if(wave){
