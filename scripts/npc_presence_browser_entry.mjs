@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {createCharacter,DEFAULT_CHARACTER,CHARACTER_OPTIONS,animateCharacter} from '../web/engine/character.js';
 import {roomRig} from '../web/engine/avatar_room_pose.js';
 import {prepareRealistic} from '../web/engine/realistic_character.js';
-import {FreeWorldView,WORLD_PERFORMANCE_PROFILES} from '../web/engine/free_world.js';
+import {FreeWorldView,peerAppearance,WORLD_PERFORMANCE_PROFILES} from '../web/engine/free_world.js';
 const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});renderer.setSize(480,480);
 renderer.setClearColor(0x697683);document.body.appendChild(renderer.domElement);
 const scene=new THREE.Scene();
@@ -38,4 +38,30 @@ window.npcRetention=()=>{
  for(const now of [0,450,900,4500,9000]){view.performance=WORLD_PERFORMANCE_PROFILES[now===0?2:0];view.preparePeerDetails({x:0,z:0},now);}
  renderer.render(scene,cam);
  return {changes,original:original===addon.userData.realistic,status:addon.userData.realisticStatus,visible:meshes(addon),error:renderer.getContext().getError()};
+};
+
+// A full snapshot can report a new life or clothing while an original is
+// already decoded. The old ready rig stays on screen until the new one is
+// independently ready, and no second procedural body gets allocated.
+window.npcTransition=async()=>{
+ const view=Object.create(FreeWorldView.prototype);view.scene=scene;view.peers=new Map();
+ view.detailAt=view.upgradeAt=-Infinity;view.performance=WORLD_PERFORMANCE_PROFILES[2];
+ const p={slot:-108,nickname:'Blonde Confidence',avatar:{...DEFAULT_CHARACTER,model:18,npcAddon:26},life:1,position:[-.5,0,0],yaw:0,stance:'walk'};
+ const appearance=peerAppearance(p),original=addon.userData.realistic;
+ view.peers.set(p.slot,{g:addon,detail:true,appearance,signature:JSON.stringify([appearance,p.life]),target:p,poseAt:0,poseElapsed:0});
+ view.sync([{...p,life:2}]);let a=view.peers.get(p.slot);
+ const respawn=a.g===addon&&a.g.userData.realistic===original&&!a.pendingProfile;
+ const changed={...p,life:2,avatar:{...p.avatar,topColor:(p.avatar.topColor+1)%5}};
+ view.sync([changed]);
+ const stillOriginal=a.g===addon&&a.g.userData.realistic===original;
+ view.preparePeerDetails({x:0,z:0},performance.now());
+ const pending=a.pendingAvatar;
+ const noFallback=!!pending&&!pending.userData.fallbackMeshes&&!pending.parent&&!pending.visible;
+ for(let i=0;i<1000&&pending?.userData.realisticStatus==='loading';i++)await new Promise(r=>setTimeout(r,10));
+ view.sync([changed]); // repeating a snapshot must not reallocate the staging rig
+ const samePending=a.pendingAvatar===pending&&a.g===addon;
+ view.detailAt=view.upgradeAt=-Infinity;view.preparePeerDetails({x:0,z:0},performance.now());
+ renderer.render(scene,cam);
+ return {respawn,stillOriginal,noFallback,samePending,swapped:a.g===pending,status:a.g.userData.realisticStatus,
+  oldDisposed:addon.userData.disposed,visible:meshes(a.g),error:renderer.getContext().getError()};
 };
