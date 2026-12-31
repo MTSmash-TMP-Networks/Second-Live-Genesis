@@ -1,0 +1,50 @@
+name: Cold-start graphics recovery
+on:
+  pull_request:
+    paths:
+      - 'web/bootstrap.js'
+      - 'web/game.js'
+      - 'web/engine/renderer.js'
+      - 'web/engine/startup_assets.js'
+      - 'web/world-preload.js'
+      - 'web/asset-cache*.js'
+      - 'Dockerfile'
+      - 'scripts/startup_recovery*.mjs'
+      - 'scripts/asset_cache_smoke.mjs'
+      - '.github/workflows/startup-recovery.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'web/bootstrap.js'
+      - 'web/game.js'
+      - 'web/engine/renderer.js'
+      - 'web/engine/startup_assets.js'
+      - 'web/world-preload.js'
+      - 'web/asset-cache*.js'
+      - 'Dockerfile'
+      - 'scripts/startup_recovery*.mjs'
+      - 'scripts/asset_cache_smoke.mjs'
+      - '.github/workflows/startup-recovery.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 playwright-core@1.58.2 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
+      - run: node scripts/startup_recovery_smoke.mjs && node scripts/asset_cache_smoke.mjs
+      - run: node --check web/game.js && node --check web/bootstrap.js && node --check web/world-preload.js
+      - run: node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/tmp/renderer.bundle.js
+      - run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - run: node scripts/startup_recovery_browser.mjs
+        env:
+          STARTUP_BROWSER: ${{ matrix.browser }}

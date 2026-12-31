@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Recover cold-start server and essential graphics downloads with bounded retries, bypass the optional asset cache on a failed texture/HDR download, bound disk-cache waits, and report the actual startup phase and failed asset instead of a generic WebGL / browser Event error.
+
 - Add a third forest LOD with an offline-baked two-view atlas for all three tree variants, one instanced draw per distant tile, quantized static foliage buffers, hysteresis, and prewarming. Keep full spatial tree geometry at close range and during flight/scope views, and preserve tree falls, stumps and repairs.
 - Conservatively cull fully hidden static batches behind intact opaque harbor walls only for the main camera, with bounded CPU work, immediate invalidation on damage, and restoration before other scene operations. Show the culled count in F3.
 - Reuse a baked architectural trim sheet in the harbor and bake subtle self-occlusion into cached home-furniture vertices; weather, dynamic lights, destruction and collisions remain independent.

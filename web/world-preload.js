@@ -325,7 +325,7 @@ export class WorldLoadingOverlay{
  retry(error,{retryLabel='Erneut versuchen',cancelLabel='Im Hotel bleiben',signal=null}={}){
   if(!this.root)return Promise.resolve(false);
   this.retryFinish?.(false);
-  this.root.setAttribute('aria-busy','false');const message=this.node('world-loading-error');message.textContent=error.message||String(error);message.hidden=false;
+  this.root.setAttribute('aria-busy','false');const message=this.node('world-loading-error');message.textContent=error?.message||(typeof error==='string'?error:error?.type==='error'?'Browser konnte die Datei nicht laden oder dekodieren':'Unbekannter Ladefehler');message.hidden=false;
   const retry=this.node('world-loading-retry');retry.hidden=false;retry.textContent=retryLabel;const cancel=this.node('world-loading-cancel');cancel.textContent=cancelLabel;
   return new Promise(resolve=>{let settled=false;const cancel=()=>finish(false);const finish=value=>{if(settled)return;settled=true;signal?.removeEventListener('abort',cancel);this.retryFinish=null;this.retryAction=null;this.setCancel(null);resolve(value);};this.retryFinish=finish;this.retryAction=()=>finish(true);this.setCancel(cancelLabel===null?null:cancel);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)finish(false);else retry.focus({preventScroll:true});});
  }
