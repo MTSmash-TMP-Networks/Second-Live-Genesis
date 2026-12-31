@@ -427,7 +427,7 @@ export function prepareRealistic(root,a,options,studio=false){
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
-  if(u.villageNpc&&!u.beachOutfit&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
+  if(u.villageNpc&&!u.arenaStandard&&!u.beachOutfit&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
   if(u.disposed)return;
   let model=null,template=null,bytes=null;
   try{

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0
+
+- Tactical Ops: independent original office arena accessible from the opposite hotel corridor door; red/blue team selection, local 5v5 NPC matches, cover and navigation, capture-zone or elimination victory, round score, reloadable weapons, spectator mode and return to the hotel.
+- Allocate arena geometry and actors only for a match, reuse original avatar and weapon assets, batch static materials, pool shot traces and release the arena on exit. Keep hotel and Free World state independent; pause local matches outside active play.
+- Include renderer dependencies explicitly in Docker builds and add focused tactical simulation and browser smoke tests.
+
 ## 0.16.23
 
 - Add device-local 1/2/4 GiB verified disk-cache profiles, quota headroom, optional browser persistence and a storage settings panel with safe asset-only clearing. Preserve existing cache entries, reuse a reconciled LRU index, cache the five newer original player GLBs and verify cached boot assets before using them (direct network retry remains available). Free promoted placeholder meshes and unused materials without removing pose joints, cap raw avatar bytes at 32 MiB, and expire idle resident templates after 30 seconds; retain shared textures and existing near-model/detail budgets.

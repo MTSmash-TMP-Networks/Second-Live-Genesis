@@ -1,3 +1,4 @@
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js';
 import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js';
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
@@ -22,6 +23,7 @@ let renderer=null, physicsWorld=null, graphicsReady=false, graphicsTask=null, lo
 let flashlightOn=false;
 let equipped=null, xrEntering=false, xrReturnFirst=true, posture=null, scopeZoom=false, lastWheel=-Infinity;
 let lobbyEnabled=false,lobbyState=null,lobbyTransition=false;
+let tacticalArena=null,tacticalLoading=false,tacticalTrigger=false,tacticalTap=false,tacticalHudAt=-Infinity,tacticalPreviousRound=0,tacticalPreviousFirst=true;
 let freeEnabled=false,freeState=null,freeView=null,freeHeld=null,freeSize=2,freeShape='cube',freeTexture=null,freeModelSource=null,freeLibrary=[],freeHintUntil=0,freeNoticeUntil=0,freeLastNotice='';
 let roomWorld=null,roomWorldPending=null,roomWorldAt=-Infinity,roomPreview=null,roomWorldDirty=false;
 let roomWindowPending=null,roomWindowAt=-Infinity,roomViewEpoch=0,roomClockError='',roomWindowError='',roomStatusAt=-Infinity;
@@ -263,8 +265,9 @@ const FIRE_INTERVAL={pistol:.24,rifle:.45,m16:.08,shotgun:.72,launcher:1.8,punch
 const MAX_PENDING_SHOTS=8;
 const GAME_IMPULSE={pistol:1,m16:1.4,rifle:1.8};
 let triggerHeld=false,triggerPointer=null,fireCooldown=0;
-function releaseTrigger(){triggerHeld=false;triggerPointer=null;}
+function releaseTrigger(){triggerHeld=false;triggerPointer=null;tacticalTrigger=false;}
 function pressTrigger(){
+ if(tacticalArena){if(canPlay()){tacticalTrigger=true;tacticalTap=true;triggerHeld=true;}return;}
  if(!canPlay()||posture||!equipped||lobbyState||lobbyTransition||reloadId)return;
  triggerHeld=isAutomaticWeapon(equipped);fire();
 }
@@ -280,6 +283,7 @@ function updateAmmo(){
  el.textContent=!equipped?'':reloadId?'Wird nachgeladen …':ammo[equipped]===0?'Leer · Automatisches Nachladen':`${ammo[equipped]} / ${clipSize[equipped]} · T: Nachladen`;
 }
 function startReload(automatic=false){
+ if(tacticalArena){const old=tacticalArena.player.reload;tacticalArena.reload();if(!old&&tacticalArena.player.reload)audio.play('reload');return;}
  if(!canPlay()||posture||!equipped||reloadId||ammo[equipped]===clipSize[equipped]||lobbyState||lobbyTransition)return;
  if(freeState&&(freeState.shotsInFlight||0)>0)return;
  if(automatic!==true||!isAutomaticWeapon(equipped))releaseTrigger();
@@ -383,7 +387,7 @@ function movementStance(crouch,sprint,moving,canStand,blockedSprint){
 function movementSpeed(stance,vr=false){return vr?1.6:stance==='sprint'?5.8:stance==='crouch'?1.65:3.4;}
 function wantsCrouch(){return touchCrouch||keys.has('ControlLeft')||keys.has('ControlRight')||keys.has('KeyC');}
 function wantsSprint(){return touchSprint||keys.has('ShiftLeft')||keys.has('ShiftRight');}
-function clearControls(){if(freeState)freeState.liftUp=freeState.liftDown=freeState.waterPointer=null;clearVehicleHorn(freeState);releaseTrigger();setScopeZoom(false);keys.clear();touchSprint=false;touchCrouch=false;touchMove=[0,0];look=null;$('stick').classList.remove('moving');$('stick').style.removeProperty('--jx');$('stick').style.removeProperty('--jy');}
+function clearControls(){if(freeState)freeState.liftUp=freeState.liftDown=freeState.waterPointer=null;clearVehicleHorn(freeState);releaseTrigger();tacticalTap=false;setScopeZoom(false);keys.clear();touchSprint=false;touchCrouch=false;touchMove=[0,0];look=null;$('stick').classList.remove('moving');$('stick').style.removeProperty('--jx');$('stick').style.removeProperty('--jy');}
 function setMode(v){mobile=v;document.body.classList.toggle('mobile',v);$('mode').textContent=v?'Desktop-Modus':'Touch-Modus';clearControls();if(v)document.exitPointerLock?.();}
 let token=sessionStorage.getItem('second_live_token')||'';let protectedGame=false,personalWorld=false; $('token').value=token;
 const api=async(path,data,signal)=>{
@@ -447,8 +451,9 @@ function setScopeZoom(on){
  $('touchZoom').setAttribute('aria-pressed',String(scopeZoom));
  document.body.classList.toggle('scope-zoom',scopeZoom);
 }
-function toggleScope(){if(equipped!=='rifle'||held||posture||reloadId||!canPlay()||renderer?.xrMode?.active)return;if(!first)first=true;setScopeZoom(!scopeZoom);}
+function toggleScope(){if(tacticalArena)return;if(equipped!=='rifle'||held||posture||reloadId||!canPlay()||renderer?.xrMode?.active)return;if(!first)first=true;setScopeZoom(!scopeZoom);}
 function chooseWeapon(id){
+ if(tacticalArena){tacticalArena.select(id);return;}
  const intent=++weaponSelectionIntent;
  if(id!=='none'&&(freeState?.swimming||freeState?.policeCase?.phase==='arrest'))return false;
  if(freeState?.parachute||freeState?.editing||(!freeState&&!weaponCycle.includes(id)))return false;
@@ -477,7 +482,7 @@ function chooseWeapon(id){
  $('weaponstatus').textContent=equipped==='pistol'?weaponNames[id]+' · Einzelfeuer':equipped==='rifle'?weaponNames[id]+' · Einzelschuss · Rechtsklick: Zoom':isAutomaticWeapon(equipped)?weaponNames[id]+' · Dauerfeuer':weaponNames[id]||'Unbewaffnet';
  return true;
 }
-function arsenal(){if(freeState){phone('inventory');return;}if(!started||studioOpen||lobbyState||lobbyTransition){$('notice').textContent='Das Inventar ist in deinem Hotelzimmer verfügbar.';return;}phone('inventory');}
+function arsenal(){if(tacticalArena){tacticalArena.select(tacticalArena.player.weapon==='m16'?'pistol':'m16');return;}if(freeState){phone('inventory');return;}if(!started||studioOpen||lobbyState||lobbyTransition){$('notice').textContent='Das Inventar ist in deinem Hotelzimmer verfügbar.';return;}phone('inventory');}
 $('closearsenal').onclick=()=>showPhonePage('home');
 for(const id of [...weaponIds,'none'])$('equip-'+id).onclick=()=>{if(!started||studioOpen||lobbyState||lobbyTransition||freeState?.editing)return;if(chooseWeapon(id))$('closephone').onclick();};
 chooseWeapon('none');
@@ -536,10 +541,10 @@ $('hotel-tv-close').onclick=()=>$('hotel-tv').close();
 $('hotel-tv').addEventListener('close',()=>{stopHotelTv();clearControls();if(started&&!studioOpen&&$('phone').hidden&&$('updater').hidden)active=true;});
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if($('hotel-tv').open)$('hotel-tv').close();stopDirectHotelTv();}});
 window.addEventListener('pagehide',()=>{stopHotelTv();stopDirectHotelTv();});
-function phone(page='home'){if(!started||studioOpen)return;if(renderer?.xrMode?.active){renderer.xrMode.end().then(()=>phone(page)).catch(e=>$('notice').textContent=e.message);return;}document.exitPointerLock?.();clearControls();$('phone').hidden=false;active=false;audio.stopAll();audio.play('phone');showPhonePage(page);updatePhone();}
+function phone(page='home'){if(tacticalArena||tacticalLoading)return;if(!started||studioOpen)return;if(renderer?.xrMode?.active){renderer.xrMode.end().then(()=>phone(page)).catch(e=>$('notice').textContent=e.message);return;}document.exitPointerLock?.();clearControls();$('phone').hidden=false;active=false;audio.stopAll();audio.play('phone');showPhonePage(page);updatePhone();}
 const movable=id=>id&&id!=='window'&&Object.hasOwn(spec,id)&&state.objects[id]>0;
 function updateWorldStatus(){
- const message=freeState?'Free World · '+freeState.online+' Spieler':lobbyState?'Hotelflur · '+lobbyState.online+' / '+lobbyState.capacity+' Gäste · Zimmer '+lobbyDoor(lobbyState.slot).number:accountProfile?'Zimmer '+lobbyDoor(accountProfile.slot).number+' · '+accountProfile.nickname:personalWorld?'Privater Startraum':state.unlocked?'Testbereich freigeschaltet':'Startraum';
+ const message=tacticalArena?'Tactical Ops · 5 gegen 5 (NPC)':freeState?'Free World · '+freeState.online+' Spieler':lobbyState?'Hotelflur · '+lobbyState.online+' / '+lobbyState.capacity+' Gäste · Zimmer '+lobbyDoor(lobbyState.slot).number:accountProfile?'Zimmer '+lobbyDoor(accountProfile.slot).number+' · '+accountProfile.nickname:personalWorld?'Privater Startraum':state.unlocked?'Testbereich freigeschaltet':'Startraum';
  $('worldstate').textContent=message;$('phone-worldstate').textContent=message;
 }
 async function lobbyRequest(data,keepalive=false){
@@ -569,6 +574,82 @@ async function enterLobby(){
  }catch(e){$('notice').textContent=e.message||'Hotelflur nicht erreichbar';if(joined)recoverWorldTransition('Die Hotelsitzung wurde bestätigt. Die Ansicht wird neu aufgebaut.');}
  finally{lobbyTransition=worldTransitionRecovery;if(!worldTransitionRecovery)worldLoading.close();clearControls();framePacer.reset();}
 }
+function openTacticalSelection(){
+ if(!lobbyState||lobbyTransition||tacticalLoading||renderer?.xrMode?.active)return;
+ clearControls();document.exitPointerLock?.();$('tactical-select').showModal();
+}
+async function enterTactical(team){
+ if(!lobbyState||tacticalLoading||lobbyTransition)return;
+ const hall=lobbyState,profile=accountProfile,controller=new AbortController();let arena=null,committed=false;
+ $('tactical-select').close();clearControls();tacticalLoading=true;
+ worldBackgroundRequest?.abort();void worldPreloader.stopBackground();
+ worldLoading.open('Tactical Ops betreten',{cancel:()=>controller.abort()});
+ try{
+  worldLoading.update({phase:'Büroarena wird vorbereitet',detail:'Originalmodelle und Spielwaffen werden geladen.'});await nextPaint();
+  arena=new TacticalArena(team,renderer);
+  const weapons=Promise.all(['pistol','m16'].map(async id=>weaponModelReady(id)||await renderer.ensureWeaponModel(id)));
+  let readyWeapons=false,weaponError=null;weapons.then(results=>{readyWeapons=results.every(Boolean);if(!readyWeapons)weaponError=Error('Original-Waffenmodell konnte nicht geladen werden.');},e=>{weaponError=e;});
+  const deadline=performance.now()+180000;
+  while(arena.readyCount<arena.bots.size||!readyWeapons){
+   checkAbort(controller.signal);if(hall!==lobbyState||profile!==accountProfile)throw Error('Die Hotelsitzung hat sich geändert.');
+   if(arena.error)throw Error('NPC-Originalmodell: '+arena.error);if(weaponError)throw weaponError;
+   if(performance.now()>deadline)throw Error('Zeitlimit beim Laden der Originalmodelle erreicht.');
+   worldLoading.update({phase:'Originalmodelle werden geladen',detail:arena.readyCount+' / '+arena.bots.size+' NPCs',ratio:arena.readyCount/arena.bots.size});
+   await new Promise(resolve=>setTimeout(resolve,150));
+  }
+  checkAbort(controller.signal);
+  arena.syncVisuals(0);
+  const c=arena.camera(arena.player.yaw,0);
+  await renderer.prepareWorld(arena.scene,{position:c.eye,target:c.target,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
+  if(hall!==lobbyState||profile!==accountProfile)throw Error('Die Hotelsitzung hat sich geändert.');
+  lobbyTransition=true;worldLoading.setCancel(null);
+  await lobbyRequest({action:'leave',lease:hall.lease});
+  if(lobbyState===hall)returnToRoom('Tactical Ops',false);
+  committed=true;
+  tacticalPreviousFirst=first;first=true;equipped=null;renderer.reload(0);
+  tacticalArena=arena;arena=null;tacticalPreviousRound=0;tacticalHudAt=-Infinity;
+  document.body.classList.add('tactical-playing');
+  for(const id of ['touchFire','touchReload','touchArsenal','touchJump','touchSprint','touchCrouch'])$(id).disabled=false;
+  $('touchArsenal').textContent='Waffe wechseln';$('cross').classList.remove('actionable');
+  $('tactical-hud').hidden=false;$('minimap').hidden=true;$('interaction-prompt').hidden=true;$('notice').textContent='';
+  Object.assign(player,{x:tacticalArena.player.x,y:0,z:tacticalArena.player.z,yaw:tacticalArena.player.yaw,pitch:0,vy:0,eyeHeight:1.6});
+  clearControls();updateWorldStatus();audio.play('door');
+ }catch(e){arena?.dispose();$('notice').textContent=e.name==='AbortError'?'Arenaaufbau abgebrochen.':e.message||'Arena nicht erreichbar.';if(committed&&!tacticalArena)await enterLobby();}
+ finally{tacticalLoading=false;lobbyTransition=false;worldLoading.close();clearControls();framePacer.reset();}
+}
+async function leaveTactical(){
+ if(!tacticalArena||tacticalLoading)return;
+ const old=tacticalArena;tacticalArena=null;clearControls();document.exitPointerLock?.();
+ old.dispose();renderer.equip(null,false);renderer.reload(0);first=tacticalPreviousFirst;
+ document.body.classList.remove('tactical-playing');$('touchArsenal').textContent='Inventar';$('tactical-hud').hidden=true;$('tactical-finished').hidden=true;
+ // Restore a valid room pose even if the server is temporarily unreachable.
+ const s=HOTEL_LAYOUT.spawn;Object.assign(player,{x:s.p[0],y:0,z:s.p[2],yaw:s.yaw,pitch:0,vy:0,eyeHeight:1.65,stance:'walk'});updateWorldStatus();
+ await enterLobby();framePacer.reset();
+}
+function renderTacticalFrame(now,dt,policy){
+ const a=tacticalArena,m=a.match,p=a.player;
+ if(tacticalPreviousRound!==m.round){player.yaw=p.yaw;player.pitch=0;tacticalPreviousRound=m.round;}
+ const playing=canPlay()&&policy.mode==='play'&&(mobile||document.pointerLockElement===canvas);
+ if(playing){a.update(dt,{forward:Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1],side:Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0],yaw:player.yaw,pitch:player.pitch,crouch:wantsCrouch(),sprint:wantsSprint(),jump:keys.has('Space'),fire:tacticalTap||tacticalTrigger&&p.weapon==='m16'},audio);tacticalTap=false;}
+ // Menu, lost focus and pointer unlock pause the local NPC match.
+ if(tacticalPreviousRound!==m.round){player.yaw=a.player.yaw;player.pitch=0;tacticalPreviousRound=m.round;}
+ const {eye,target,spectating}=a.camera(player.yaw,player.pitch);$('tactical-hud').classList.toggle('tactical-hit',a.player.hp>0&&m.time-(a.player.hitTime??-10)<.22);audio.listener(eye,target.map((v,i)=>v-eye[i]));
+ renderer.equip(a.player.weapon,a.player.hp>0&&m.phase!=='finished');renderer.reload(a.player.reload?Math.min(1,1-a.player.reload/(a.player.weapon==='m16'?1.9:1.35)):0);
+ renderer.render(canvas,eye,target,mobile,dt,player,false,false,a.scene,null);
+ if(now-tacticalHudAt>=100){tacticalHudAt=now;const current=a.player,alive=t=>m.actors.filter(b=>b.team===t&&b.hp>0).length;
+  $('tactical-score-red').textContent=m.score.red+' · '+alive('red')+'/5';$('tactical-score-blue').textContent=m.score.blue+' · '+alive('blue')+'/5';
+  const seconds=Math.ceil(m.remaining);$('tactical-time').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+  $('tactical-round').textContent='Runde '+m.round+' · '+(m.team==='red'?'Terroristen':'Antiterroreinheit');
+  $('tactical-condition').textContent=m.phase!=='live'?(m.winner?(m.winner==='red'?'Terroristen':'Antiterroreinheit')+' gewinnt':'Unentschieden'):!current.hp?(spectating?'Zuschauer · Teammitglied':'Ausgeschieden'):'Kontrollzone · '+Math.floor(m.control.red)+' : '+Math.floor(m.control.blue)+' s';
+  $('tactical-health').textContent=current.hp+' HP';$('tactical-ammo').textContent=current.reload?'Nachladen …':(current.weapon==='m16'?'Gewehr':'Pistole')+' · '+current.ammo;
+  $('tactical-finished').hidden=m.phase!=='finished';
+  if(m.phase==='finished'&&document.pointerLockElement===canvas)document.exitPointerLock?.();
+  $('tactical-paused').hidden=playing||m.phase==='finished';$('tactical-paused').textContent=mobile?'Partie pausiert':'Zum Spielen ins Bild klicken';
+ }
+}
+$('tactical-red').onclick=()=>void enterTactical('red');$('tactical-blue').onclick=()=>void enterTactical('blue');
+$('tactical-cancel').onclick=()=>$('tactical-select').close();$('tactical-return').onclick=()=>void leaveTactical();$('tactical-finished').onclick=()=>void leaveTactical();
+
 function returnToRoom(message='Du bist wieder in deinem Zimmer.',notify=true){
  const old=lobbyState;if(!old)return;
  if(worldPreparation?.hall===old){worldPreparation.controller.abort();worldLoading.cancelAction?.();}
@@ -602,7 +683,7 @@ function resetHotelViews(){
  renderer?.setNeighborSnapshot(null);
 }
 async function hotelViews(){
- if(!started||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||studioOpen)return;
+ if(!started||!accountProfile||!renderer||lobbyState||freeState||lobbyTransition||studioOpen||tacticalArena||tacticalLoading)return;
  const opening=hotelOpenings(state.walls||{}),mask=String(opening.hall)+String(opening.neighbor);
  if(mask!==hotelViewMask){
   resetHotelViews();hotelViewMask=mask;
@@ -644,7 +725,7 @@ function updateGreeting(now,eye,direction){
  $('npc-greeting').hidden=now>=greeting.until;
 }
 function lobbyInteraction(ray=null){
- if(!lobbyState)return null;const {origin,direction}=interactionRay(ray);if(freeEnabled&&freeWorldDoorAt(origin,direction))return {free:true};return lobbyDoorAt(origin,direction);
+ if(!lobbyState)return null;const {origin,direction}=interactionRay(ray);if(freeEnabled&&freeWorldDoorAt(origin,direction))return {free:true};if(!renderer?.xrMode?.active&&tacticalDoorAt(origin,direction))return {tactical:true};return lobbyDoorAt(origin,direction);
 }
 const CURTAIN_TARGETS=new Set(['surface_curtain_l','surface_curtain_r','surface_curtainrod']);
 const OBJECT_NAMES={surface_bed:'Bett',surface_wardrobe:'Garderobe',surface_nightstand:'Nachttisch',surface_lamp:'Nachttischleuchte',surface_rug:'Teppich',surface_picture:'Kopfteil und Wandregal',surface_ceilinglamp:'Deckenbeleuchtung',surface_switch:'Lichtschalter',surface_outlet:'Steckdose',surface_doortrim:'Türzarge',surface_windowframe:'Fensterrahmen',surface_curtain_l:'Vorhänge',surface_curtain_r:'Vorhänge',surface_curtainrod:'Vorhangstange',surface_radiator:'Heizkörper',tv_stand:'TV-Lowboard mit Fernseher',crate:'Koffer',table:'Schreibtisch',chair:'Stuhl',sofa:'Sofa',coffee_table:'Couchtisch',window:'Fenster'};
@@ -732,7 +813,7 @@ function resetRoomWindow(preserveView=false){
  for(const k of Object.keys(canvas.dataset))if(/^(window|clock|worldPhase|roomDaylight)/.test(k))delete canvas.dataset[k];
 }
 function inSharedRoom(){
- return started&&freeEnabled&&!!accountProfile&&!!renderer&&!lobbyState&&!freeState&&!lobbyTransition;
+ return started&&freeEnabled&&!!accountProfile&&!!renderer&&!lobbyState&&!freeState&&!lobbyTransition&&!tacticalArena&&!tacticalLoading;
 }
 function currentRoomRequest(epoch,profile){
  return inSharedRoom()&&roomViewEpoch===epoch&&accountProfile===profile;
@@ -933,7 +1014,7 @@ function updateInteractionHint(vr=false){
   }
   let name='',lines=[],short='Aktion',secondary='',canAct=false,canRepair=false;
   if(playing&&lobbyState){
-    const door=lobbyInteraction();if(door?.free){name='Free World';short='Betreten';canAct=true;lines.push(mobile?short:'E · Free World betreten');}else if(door){name='Zimmer '+door.number;if(door.slot===lobbyState.slot){short='Zimmer betreten';canAct=true;lines.push(mobile?short:'E · '+short);}else lines.push('Privates Gästezimmer · kein Zutritt');}
+    const door=lobbyInteraction();if(door?.free){name='Free World';short='Betreten';canAct=true;lines.push(mobile?short:'E · Free World betreten');}else if(door?.tactical){name='Tactical Ops';short='Team wählen';canAct=true;lines.push(mobile?short:'E · Team wählen');}else if(door){name='Zimmer '+door.number;if(door.slot===lobbyState.slot){short='Zimmer betreten';canAct=true;lines.push(mobile?short:'E · '+short);}else lines.push('Privates Gästezimmer · kein Zutritt');}
   }else if(playing&&posture){
     name=posture.kind==='sit'?'Sofa · sitzend':posture.sleeping?'Bett · schlafend':'Bett · liegend';
     short=posture.sleeping?'Aufwachen':'Aufstehen';canAct=true;
@@ -1017,7 +1098,7 @@ function placementPoint(id){
   if(id!=='surface_rug'&&Object.entries(bodies).some(([k,b])=>k!==id&&k!=='surface_rug'&&state.objects[k]>0&&overlap(b.p,boundsSize(spec[k].s,b.q))))return null;
   return p.map(v=>Math.round(v*10000)/10000);
 }
-async function interact(ray=null){if(freeState?.swimming||freeState?.parachute||!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir(),freeState.streetDamage))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction(rideTarget(freeVehicleTarget(freeState))?'vehicle_ride':'vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else{const item=freeFurnitureTarget(freeState);if(item)await freeEdit(freeChairTarget(freeState,item)?'sit':'furniture');else freeGrab();}return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
+async function interact(ray=null){if(tacticalArena)return;if(freeState?.swimming||freeState?.parachute||!canPlay()||busy||lobbyTransition)return;if(freeState){if(freeState.vehicle)await freeVehicleAction('vehicle_exit');else if(freeState.seat)await freeEdit('stand');else if(freeHeld)await freeEdit('place');else if(freeExitAt(playerEye(),dir(),freeState.streetDamage))await leaveFreeWorld();else if(freeVehicleTarget(freeState))await freeVehicleAction(rideTarget(freeVehicleTarget(freeState))?'vehicle_ride':'vehicle_enter');else if(freeSecretDoorAt(playerEye(),dir(),freeObstacles(freeState)))$('notice').textContent='Die Tür ist verschlossen.';else if(freeLightTarget(freeState))await freeEdit('light');else if(freeDoorTarget(freeState))await freeEdit('door');else if(freeWindowTarget(freeState))await freeEdit('window');else{const item=freeFurnitureTarget(freeState);if(item)await freeEdit(freeChairTarget(freeState,item)?'sit':'furniture');else freeGrab();}return;}if(lobbyState){const door=lobbyInteraction(ray);if(door?.free){await enterFreeWorld();return;}if(door?.tactical){openTacticalSelection();return;}if(door?.slot===lobbyState.slot)returnToRoom();else if(door)$('notice').textContent='Dieses Gästezimmer ist privat.';return;}if(posture){if(posture.sleeping)setSleeping(false);else leavePosture();return;}if(held){const id=held,p=placementPoint(id);if(!p){$('notice').textContent='Kein freier Stellplatz – weiter bewegen';return;}const angle=heldAngle;if(await action('place_object',id,null,{position:p,rotation:angle})){held=null;bodies[id]={p:[...p],v:[0,0,0],q:yawQuat(angle)};}return;}
   const hit=interactionTarget(ray),primary=primaryInteraction(hit,ray);
   if(primary?.op==='hotel_tv'){void openHotelTv();return;}
   if(primary?.op==='toggle_light'){audio.play('click');await action(primary.op,primary.id);return;}
@@ -2766,6 +2847,7 @@ function freeSecondary(){
 }
 function vehicleHintVisible(s,now){return !!s?.vehicle&&Number.isFinite(s.vehicleHintUntil)&&now<s.vehicleHintUntil;}
 function changeView(){
+ if(tacticalArena)return;
  if(posture||freeState?.parachute)return;setScopeZoom(false);
  if(freeState?.vehicle){first=!first;freeState.cameraDistance=null;freeState.lookPitch=Math.max(first?-1.25:-.3,Math.min(first?1.25:1,freeState.lookPitch||0));freeState.vehicleHintUntil=performance.now()+4000;}
  else{footCameraMode=first?1:footCameraMode===1?2:0;first=footCameraMode===0;footCameraDistance=null;}
@@ -3407,9 +3489,9 @@ $('closephone').onclick=()=>{if(!started||studioOpen||!$('updater').hidden)retur
 canvas.onclick=()=>{if(!canPlay())return;void audio.unlock();if(mobile)return;if(document.pointerLockElement!==canvas){canvas.requestPointerLock?.()?.catch?.(()=>{});active=true;}};
 canvas.addEventListener('pointerdown',e=>{if(!mobile&&e.button===0&&document.pointerLockElement===canvas&&canPlay()){if(freeState)freePrimary();else pressTrigger();}});
 canvas.addEventListener('contextmenu',e=>{if(canPlay()&&!mobile)e.preventDefault();});
-window.addEventListener('mousedown',e=>{if(e.button===2&&!mobile&&document.pointerLockElement===canvas&&canPlay()){e.preventDefault();if(freeState)freeSecondary();else toggleScope();}});
+window.addEventListener('mousedown',e=>{if(e.button===2&&!tacticalArena&&!mobile&&document.pointerLockElement===canvas&&canPlay()){e.preventDefault();if(freeState)freeSecondary();else toggleScope();}});
 window.addEventListener('wheel',e=>{
- if(!canPlay()||lobbyState||freeState?.editing||freeState?.seat||freeState?.vehicle||lobbyTransition||renderer?.xrMode?.active||mobile||held||posture||!e.deltaY)return;
+ if(!canPlay()||tacticalArena||lobbyState||freeState?.editing||freeState?.seat||freeState?.vehicle||lobbyTransition||renderer?.xrMode?.active||mobile||held||posture||!e.deltaY)return;
  const slot=wheelInventorySlot(equipped,freeHeld,!!freeState,e.deltaY);if(slot===null)return;
  e.preventDefault();
  const now=performance.now();if(now-lastWheel<140)return;lastWheel=now;
@@ -3418,12 +3500,12 @@ window.addEventListener('wheel',e=>{
 window.addEventListener('pointerup',e=>{if(triggerPointer===null||triggerPointer===e.pointerId)releaseTrigger();});
 window.addEventListener('pointercancel',releaseTrigger);
 $('free-performance-toggle').onclick=togglePerformanceHud;
-window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(freeState?.seat)freeSecondary();else if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV')changeView();if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
+window.addEventListener('keydown',e=>{if(e.code==='F3'&&freeState){e.preventDefault();if(!e.repeat)togglePerformanceHud();return;}if(!canPlay())return;if(canPlay()&&(freeHeld||held&&spec[held]?.imported)&&(e.key==='+'||e.key==='-'||e.code==='NumpadAdd'||e.code==='NumpadSubtract')){e.preventDefault();if(!e.repeat)resizeHeld(e.key==='-'||e.code==='NumpadSubtract'?-1:1);return;}if(['Space','KeyW','KeyA','KeyS','KeyD','ShiftLeft','ShiftRight','ControlLeft','ControlRight','KeyC'].includes(e.code))e.preventDefault();keys.add(e.code);if(e.repeat)return;if(tacticalArena){if(e.code==='Digit1')tacticalArena.select('pistol');if(e.code==='Digit2'||e.code==='Digit3')tacticalArena.select('m16');if(e.code==='KeyR'||e.code==='KeyT')startReload();if(e.code==='KeyM')void leaveTactical();return;}if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());if(freeState&&freeKey(e.code))return;if(e.code==='KeyE')interact();if(e.code==='KeyB')void mountHeld();if(e.code==='KeyQ')turnHeld(-90);if(e.code==='KeyF'){if(freeState?.seat)freeSecondary();else if(posture?.kind==='lie')secondaryInteraction();else turnHeld(90);}if(e.code==='KeyG'&&!posture)secondaryInteraction();if(e.code==='KeyV')changeView();if(e.code==='KeyP')phone();if(e.code==='KeyI')arsenal();if(e.code==='Digit1')chooseWeapon('pistol');if(e.code==='Digit2')chooseWeapon('rifle');if(e.code==='Digit3')chooseWeapon('m16');if(e.code==='Digit0')chooseWeapon('none');if(e.code==='KeyT')startReload();if(e.code==='KeyR')repair();});
 for(const [id,delta] of [['held-size-minus',-1],['held-size-plus',1]])$(id).addEventListener('click',e=>{e.stopPropagation();resizeHeld(delta);});
 $('held-mount').addEventListener('click',e=>{e.stopPropagation();void mountHeld();});
-window.addEventListener('keyup',e=>{keys.delete(e.code);if(e.code==='KeyX')releaseVehicleHorn();if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());});window.addEventListener('blur',()=>keys.clear());document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;changeLook(e.movementX,e.movementY,sensitivity);}});
+window.addEventListener('keyup',e=>{keys.delete(e.code);if(e.code==='KeyX')releaseVehicleHorn();if(freeState?.vehicle&&['KeyW','KeyA','KeyS','KeyD','Space','KeyR','KeyF','KeyT','KeyG','KeyY','KeyH','KeyJ','KeyK','KeyL'].includes(e.code))freeControlPoll(freeState,performance.now());});window.addEventListener('blur',()=>{keys.clear();if(tacticalArena)clearControls();});document.addEventListener('pointerlockchange',()=>{if(document.pointerLockElement!==canvas)clearControls();});document.addEventListener('mousemove',e=>{if(document.pointerLockElement===canvas&&canPlay()&&!posture?.sleeping){const sensitivity=scopeZoom ? .0012 : .003;changeLook(e.movementX,e.movementY,sensitivity);}});
 function part(p,s,c,r=0,q=null){draw({p,s,c:rgb(c),r,q,m:mat(c)});}
-function canPlay(viewOnly=false){return started&&active&&!lobbyTransition&&$('phone').hidden&&$('arsenal').hidden&&$('updater').hidden&&(viewOnly||freeState?.policeCase?.phase!=='arrest');}
+function canPlay(viewOnly=false){return started&&active&&!lobbyTransition&&!tacticalLoading&&!$('tactical-select').open&&$('phone').hidden&&$('arsenal').hidden&&$('updater').hidden&&(viewOnly||freeState?.policeCase?.phase!=='arrest');}
 function fire(ray=null){
   if(!canPlay()||lobbyState||lobbyTransition||posture||freeState?.seat||freeState?.vehicle||!equipped||busy||reloadId||fireCooldown>0)return false;
   const weapon=equipped;
@@ -3457,7 +3539,7 @@ function repairTarget(ray=null,surface=null){
   if(surface.id&&surface.dist<3)return {id:surface.id,op:surface.id.startsWith('surface_')?'repair_surface':'repair'};
   return null;
 }
-function repair(ray=null){if(freeState){void freeEdit('repair',null,keys.has('ShiftLeft')||keys.has('ShiftRight')?'whole':'place');return;}
+function repair(ray=null){if(tacticalArena)return;if(freeState){void freeEdit('repair',null,keys.has('ShiftLeft')||keys.has('ShiftRight')?'whole':'place');return;}
   if(!canPlay()||freeState||lobbyState||lobbyTransition||busy||held||posture)return;
   const target=repairTarget(ray);
   if(target&&damaged(target.id))action(target.op,target.id);
@@ -3465,7 +3547,7 @@ function repair(ray=null){if(freeState){void freeEdit('repair',null,keys.has('Sh
 $('mode').onclick=()=>setMode(!mobile);setMode(mobile);
 const stick=$('stick');let stickId=null;function moveStick(e){let r=stick.getBoundingClientRect(),x=(e.clientX-r.left-r.width/2)/(r.width*.36),y=(e.clientY-r.top-r.height/2)/(r.height*.36),l=Math.max(1,Math.hypot(x,y));touchMove=[x/l,-y/l];stick.style.setProperty('--jx',`${x/l*33}px`);stick.style.setProperty('--jy',`${y/l*33}px`);}stick.addEventListener('pointerdown',e=>{if(!canPlay()||stickId!==null)return;e.preventDefault();stickId=e.pointerId;stick.setPointerCapture(e.pointerId);moveStick(e);});stick.addEventListener('pointermove',e=>{if(e.pointerId===stickId&&canPlay())moveStick(e);});for(const n of ['pointerup','pointercancel','lostpointercapture'])stick.addEventListener(n,e=>{if(e.pointerId===stickId){stickId=null;touchMove=[0,0];stick.style.setProperty('--jx','0px');stick.style.setProperty('--jy','0px');}});
 canvas.addEventListener('pointerdown',e=>{if(!canPlay()||posture?.sleeping||(!mobile&&document.pointerLockElement===canvas))return;if(look)return;look={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);});canvas.addEventListener('pointermove',e=>{if(!look||look.id!==e.pointerId||!canPlay()||posture?.sleeping)return;const sensitivity=scopeZoom ? .002 : .005;changeLook(e.clientX-look.x,e.clientY-look.y,sensitivity);look.x=e.clientX;look.y=e.clientY;});for(const n of ['pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(n,e=>{if(look?.id===e.pointerId)look=null;});
-for(const [id,fn] of [['touchInteract',interact],['touchBlueLight',()=>toggleVehicleSignal('light')],['touchSiren',()=>toggleVehicleSignal('siren')],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(!posture&&!freeState?.swimming&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});
+for(const [id,fn] of [['touchInteract',interact],['touchBlueLight',()=>toggleVehicleSignal('light')],['touchSiren',()=>toggleVehicleSignal('siren')],['touchSecondary',()=>{if(ridingTaxi())openTaxiMap();else if(freeState)freeSecondary();else secondaryInteraction();}],['touchZoom',toggleScope],['touchRotateLeft',()=>turnHeld(-90)],['touchRotateRight',()=>turnHeld(90)],['touchReload',startReload],['touchRepair',()=>repair()],['touchView',changeView],['touchPhone',phone],['touchArsenal',arsenal],['touchSprint',()=>{if(!posture&&!held&&!scopeZoom){touchSprint=!touchSprint;if(touchSprint)touchCrouch=false;}}],['touchCrouch',()=>{if(!posture){touchCrouch=!touchCrouch;if(touchCrouch)touchSprint=false;}}],['touchJump',()=>{if(tacticalArena){const p=tacticalArena.player;if(p.hp>0&&p.y===0&&!p.crouch)p.vy=3.5;return;}if(!posture&&!freeState?.swimming&&player.stance!=='crouch'&&!wantsCrouch()&&Math.abs(player.y-groundAt(player.x,player.z))<1e-5)player.vy=4.2;}]])$(id).addEventListener('pointerdown',e=>{e.preventDefault();if(canPlay())fn();});
 for(const [id,key] of [['touchClimb','liftUp'],['touchDescend','liftDown']]){
  const button=$(id);
  button.addEventListener('pointerdown',e=>{
@@ -3876,7 +3958,7 @@ let frameLimit=-1;
 function frame(now,xrFrame){
   // The branded overlay is animated by CSS. Yield WebGL completely while
   // the existing scene uploads/compiles; the corridor heartbeat is separate.
-  if(!started&&!studioOpen||worldTransitionRecovery||worldPreparation?.phase==='graphics'){framePacer.reset();return;}
+  if(!started&&!studioOpen||worldTransitionRecovery||worldPreparation?.phase==='graphics'||tacticalLoading){framePacer.reset();return;}
   const policy=presentationPolicy({hidden:document.hidden,focused:document.hasFocus(),playing:canPlay(true),studio:studioOpen,vr:!!renderer.xrMode?.active,limit:frameLimit});
   const oldMode=framePacer.mode,oldRate=framePacer.limit;
   if(!framePacer.allow(now,policy.mode,policy.rate))return;
@@ -3884,6 +3966,7 @@ function frame(now,xrFrame){
   // Menus still advance local fixed-step room physics. Hidden tabs do not
   // accumulate a giant time step; active walking/collision keeps its cap.
   let dt=Math.max(0,Math.min(policy.mode==='menu'?.10:.035,rawMs/1000));
+  if(tacticalArena){renderTacticalFrame(now,dt,policy);return;}
   if(freeState&&freePerf){
    if(policy.mode==='play'){
     if(oldMode!==policy.mode||oldRate!==policy.rate)freePerf.resetWindow();
@@ -4152,7 +4235,7 @@ function frame(now,xrFrame){
   updateMinimap(now,vr);
   if(performance.now()-lastInteractionHint>=100){lastInteractionHint=performance.now();updateInteractionHint(vr);}
 }
-setInterval(()=>{if(started&&!busy&&!freeState)refresh().catch(()=>{});},3000);
+setInterval(()=>{if(started&&!busy&&!freeState&&!tacticalArena&&!tacticalLoading)refresh().catch(()=>{});},3000);
 
 // WebXR is optional, detected at runtime. Login and desktop/mobile controls remain independent.
 async function setupXR(){
