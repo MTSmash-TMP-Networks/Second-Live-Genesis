@@ -508,11 +508,11 @@ export class RoomRenderer {
   async loadM16(manifest,path,manager){
     this.realismStatus.m16='local';if(!manifest.m16_obj)return;
     try{
-      const raw=await new OBJLoader(manager).loadAsync(path(manifest.m16_obj));
+      const raw=await withAssetDeadline(()=>new OBJLoader(manager).loadAsync(path(manifest.m16_obj)),8000);
       const reference=this.weaponModels.m16.clone(true);reference.visible=true;
       const textures=new THREE.TextureLoader(manager);let color=null,normal=null;
-      if(manifest.m16_color){color=await textures.loadAsync(path(manifest.m16_color));color.colorSpace=THREE.SRGBColorSpace;}
-      if(manifest.m16_normal)normal=await textures.loadAsync(path(manifest.m16_normal));
+      if(manifest.m16_color){color=await withAssetDeadline(()=>textures.loadAsync(path(manifest.m16_color)),8000);color.colorSpace=THREE.SRGBColorSpace;}
+      if(manifest.m16_normal)normal=await withAssetDeadline(()=>textures.loadAsync(path(manifest.m16_normal)),8000);
       raw.traverse(o=>{if(o.isMesh){const uv=!!o.geometry?.attributes?.uv;o.material=new THREE.MeshStandardMaterial({color:color&&uv?0xffffff:0x323638,map:uv?color:null,normalMap:uv?normal:null,metalness:.18,roughness:.66});}});
       const root=isolateDisplayProp(raw,reference);this.weaponRoot.remove(this.weaponModels.m16);this.weaponRoot.add(root);this.weaponModels.m16=root;this.propPaths.m16=manifest.m16_obj;this.realismStatus.m16='ready';this.m16Credit=manifest.m16_credit||'OpenGameArt';
     }catch(e){console.warn('Optionales M16-Spielmodell nicht verfuegbar',e);}
@@ -700,7 +700,7 @@ export class RoomRenderer {
       if(STANDARD_WEAPON_MODELS[id]){this.realismStatus[id]='pending';continue;}
       const url=manifest.prop_models?.[this.quality]?.[id];if(!url){this.realismStatus[id]='local';continue;}
       try{
-        const gltf=await loader.loadAsync(path(url));
+        const gltf=await withAssetDeadline(()=>loader.loadAsync(path(url)),8000);
         const reference=this.weaponModels[id].clone(true);
         reference.visible=true;
         const root=isolateDisplayProp(gltf.scene,reference);
@@ -716,11 +716,11 @@ export class RoomRenderer {
     if(!profile)throw new Error('Grafikprofil fehlt: '+this.quality);
     const path=s=>{if(typeof s!=='string'||!s.startsWith(BASE))throw new Error('Ungültiger lokaler Asset-Pfad');return s;};
     const manager=new THREE.LoadingManager();
-    manager.onProgress=(_url,done,total)=>this.status(`Grafikdateien werden geladen · ${done}/${total}`);
     const textureLoader=new THREE.TextureLoader(manager);
     const anisotropy=Math.min(this.renderer.capabilities.getMaxAnisotropy(),this.quality==='1k'?2:8);
-    for(const id of Object.keys(MATERIAL_SIZE)){
-      this.status('Material: '+id);
+    const materialIds=Object.keys(MATERIAL_SIZE);
+    for(const [index,id] of materialIds.entries()){
+      this.status('Material '+(index+1)+'/'+materialIds.length+': '+id);
       const m=profile.textures?.[id];
       if(!m?.color)throw Error('Material fehlt im Grafikprofil '+this.quality+': '+id);
       // Only one critical download at a time: avoid competing image loads
@@ -728,7 +728,7 @@ export class RoomRenderer {
       const maps=[];
       for(const k of ['color','normal','roughness','ao']){
         if(!m[k]){maps.push(null);continue;}
-        const label='Material '+id+' / '+k,alternative=this.quality==='2k'?manifest.profiles?.['1k']?.textures?.[id]?.[k]:null;
+        const label='Material '+(index+1)+'/'+materialIds.length+' · '+id+' / '+k,alternative=this.quality==='2k'?manifest.profiles?.['1k']?.textures?.[id]?.[k]:null;
         let reduced=false;
         maps.push(await startupAsset(textureLoader,path(m[k]),{
           label,fallbackURL:alternative?path(alternative):null,
@@ -791,7 +791,7 @@ export class RoomRenderer {
     this.ensureInventoryPreviews();
     this.status('Originale WebXR-Handmodelle werden geladen');
     this.handModels={};
-    for(const side of ['left','right']){const url=manifest.hands?.[side];if(!url)continue;try{const gltf=await loader.loadAsync(path(url));inspectHand(gltf.scene);this.handModels[side]=gltf.scene;}catch(e){console.warn('Originalhand nicht verfuegbar',side,e);}}
+    for(const side of ['left','right']){const url=manifest.hands?.[side];if(!url)continue;try{const gltf=await withAssetDeadline(()=>loader.loadAsync(path(url)),8000);inspectHand(gltf.scene);this.handModels[side]=gltf.scene;}catch(e){console.warn('Originalhand nicht verfuegbar',side,e);}}
     this.realismStatus.hands='partial';
     for(const id of Object.keys(this.weaponModels)){try{this.viewHands[id]=this.buildGloves(id);this.viewHands[id].visible=false;this.weaponRoot.add(this.viewHands[id]);}catch(e){console.warn('Optionales Handmesh nicht verfügbar',id,e);}}
     try{this.meleeView=createMeleeView(this.handModels);}
@@ -812,7 +812,7 @@ export class RoomRenderer {
         return bytes;
       },{label:'Hotelmöbel '+id+' ('+url+')',firstCache:'default',bootAsset:true,onProgress:p=>this.status(startupProgress('Hotelmöbel '+id,p)),onRetry:()=>this.status('Hotelmöbel wird erneut geladen: '+id)});
       let gltf;
-      try{gltf=await loader.parseAsync(raw,'');}catch(error){throw Error('Hotelmöbel '+id+' ('+url+'): '+startupError(error),{cause:error});}
+      try{this.status('Hotelmöbel '+id+' wird dekodiert');gltf=await withAssetDeadline(()=>loader.parseAsync(raw,''),45000);}catch(error){throw Error('Hotelmöbel '+id+' ('+url+'): '+(error?.message==='Optional asset load timeout'?'Dekodierung überschreitet 45 s':startupError(error)),{cause:error});}
       const root=fitOriginalHotelFurniture(gltf.scene,id);
       this.realismStatus[id]='original';return root;
     };
