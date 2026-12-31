@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.3
+
+- Tactical Ops: eigener 84 × 64 m großer Bürokomplex mit zwei Etagen, Außenhof, Fenstern, Inneneinrichtung, gemeinsamem Kollisions- und Navigationsprofil sowie zerstörbaren Einbauten.
+- Free World: Standortmigration, Minikartenmarker und automatische Wiederholungen beim Laden des Wohngebiets und Fußballplatzes. Begehbare Treppen mit Originalmodell-Aussparungen, Möbeln und Licht im Obergeschoss der beiden übrigen Häuser.
+- Exakte Sichtlinien werden bei unveränderten NPC-Positionen wiederverwendet; statische Architektur wird räumlich nach Material gebündelt.
+
 ## 0.17.2
 
 - Drei zusätzliche, lizenzierte Häuser mit eigener Einrichtung, Lichtkreisen,

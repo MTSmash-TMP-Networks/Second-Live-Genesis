@@ -35,5 +35,5 @@ try{
  const page=await browser.newPage({viewport:{width:800,height:450}});const errors=[];page.on('pageerror',e=>{errors.push(String(e));console.error('pageerror',e)});page.on('console',m=>{if(m.type()==='error'&&/WebGL|shader|ReferenceError/.test(m.text()))errors.push(m.text());});
  await page.goto('http://127.0.0.1:'+server.address().port+'/');await page.waitForFunction(()=>typeof window.runTactical==='function');
  for(const team of ['red','blue']){const result=await page.evaluate(t=>window.runTactical(t),team);console.log(JSON.stringify(result));
- assert.equal(result.actors,10);assert.equal(result.roots,9);assert.ok(result.status&&result.released&&result.spectator&&result.finiteCamera);assert.ok(result.firstPixels>200000);assert.equal(result.webgl,0);assert.ok(result.triangles>10000);assert.deepEqual(errors,[]);}
+ assert.equal(result.actors,10);assert.equal(result.roots,9);assert.ok(result.status&&result.released&&result.spectator&&result.finiteCamera);assert.ok(result.firstPixels>200000);assert.equal(result.webgl,0);assert.ok(result.triangles>10000);assert.ok(result.places.every(p=>p.error===0&&p.drawCalls<350&&p.triangles>1000));assert.deepEqual(errors,[]);}
 }finally{await browser?.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});}

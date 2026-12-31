@@ -1,5 +1,6 @@
 import copy
 import tempfile
+import sqlite3
 import unittest
 from pathlib import Path
 from free_world import FreeWorld
@@ -58,4 +59,61 @@ class ResidentialExpansionTests(unittest.TestCase):
         self.assertFalse(any(prism_overlap([mid[0]-.2,.15,mid[2]-.2],[.4,1.6,.4],p) for p in field['colliders']))
         self.assertTrue(all(p['id'] in self.world.world_damage.groups for p in field['colliders']))
 
+    def test_upper_storeys_walk_with_normal_collision(self):
+        for row in self.houses:
+            b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side'];profile=row['fit']['nativeWalk']
+            self.assertTrue(any(r['storey']==1 for r in row['rooms']))
+            world=self.world;h=profile['base']
+            for x0,z0,x1,z1,top in profile['steps']:
+                x=cx+side*(z0+z1)/2;z=cz-side*(x0+x1)/2
+                y=world.village.walk_height(x,z,h)
+                self.assertAlmostEqual(y,top,places=3,msg=row['id'])
+                self.assertFalse(world.blocked([x,y,z]),(row['id'],x,y,z))
+                h=y
+            self.assertAlmostEqual(h,profile['upper'])
+            x0,z0,x1,z1,top=profile['steps'][-1]
+            for offset in (.05,.15,.25,.35,.45,.6):
+                x=cx+side*(z0-offset);z=cz-side*(x0+x1)/2
+                self.assertAlmostEqual(world.village.walk_height(x,z,h),profile['upper'],places=3)
+                self.assertFalse(world.blocked([x,h,z]),(row['id'],x,h,z))
+            for x0,z0,x1,z1,top in reversed(profile['steps']):
+                x=cx+side*(z0+z1)/2;z=cz-side*(x0+x1)/2
+                h=world.village.walk_height(x,z,h)
+                self.assertAlmostEqual(h,top,places=3,msg=row['id'])
+                self.assertFalse(world.blocked([x,h,z]),(row['id'],x,h,z))
+
+    def test_regular_server_reads_installed_asset_manifest(self):
+        import server
+        from unittest.mock import patch
+        web=Path(self.temp.name)/'web'
+        asset_root=web/'assets'/'polyhaven';asset_root.mkdir(parents=True)
+        (asset_root/'residential').symlink_to(self.root/'optional-residential',target_is_directory=True)
+        data=Path(self.temp.name)/'server-state';data.mkdir()
+        with patch.object(server,'WEB',web):
+            srv=server.create_server(port=0,data_dir=data,guest_game=True,world_capture=True)
+            try:
+                world=srv.RequestHandlerClass.free_world_simulation
+                self.assertEqual(len([r for r in world.village.rows.values() if r.get('fit',{}).get('expansion')]),3)
+                self.assertIn('football-field',world.village.rows)
+            finally:srv.server_close()
+
+    def test_saved_occupied_sites_get_alternatives(self):
+        from village import Village
+        from residential_expansion import house_rows,available,pitch_row
+        from pathlib import Path
+        import time
+        w=self.world
+        preferred=list(house_rows(self.profiles))
+        blocker=preferred[0]['bounds']
+        path=Path(self.temp.name)/'migration.sqlite'
+        with sqlite3.connect(path) as db:
+            db.execute('CREATE TABLE village_state(id TEXT PRIMARY KEY,hp INTEGER NOT NULL)')
+            db.execute("INSERT INTO village_state VALUES('building-extension-0',-1)")
+        village=Village(path,[blocker],time.monotonic,terrain=w.terrain,native_profiles=self.profiles)
+        new=village.rows['building-extension-0']
+        self.assertEqual(new['hp'],100)
+        self.assertNotEqual(new['bounds'],blocker)
+        self.assertFalse(intersects(new['bounds'],blocker))
+        again=Village(path,[blocker],time.monotonic,terrain=w.terrain,native_profiles=self.profiles)
+        self.assertEqual(again.rows['building-extension-0']['bounds'],new['bounds'])
 if __name__=='__main__':unittest.main()

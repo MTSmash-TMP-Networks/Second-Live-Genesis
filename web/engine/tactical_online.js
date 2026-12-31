@@ -21,7 +21,7 @@ export class TacticalOnline{
  requestReload(){this.reload=true;}
  accept(s,initial=false,sentAt=performance.now()){
   if(this.closed||s.match!==this.matchId||s.player!==this.id||!Array.isArray(s.actors)||s.actors.length!==10)return;
-  const m=this.match,reset=initial||m.round!==s.round;
+  const m=this.match,reset=initial||m.round!==s.round;m.destroyed=new Set(s.destroyed||[]);
   const oldPlayer=m.player,oldActors=new Map(m.actors.map(x=>[x.id,x]));
   if(initial&&oldPlayer.id!==s.player){
    const root=this.arena.bots.get(s.player);
@@ -38,7 +38,7 @@ export class TacticalOnline{
      // Compare against a recent predicted position at the server's sampling
      // time; smooth only small corrections, hard-correct invalid positions.
      const base=sample||old,ex=raw.x-base.x,ey=raw.y-base.y,ez=raw.z-base.z;
-     if(Math.hypot(ex,ey,ez)<1.25&&!blocked(old.x,old.z,.29,old.y,raw.crouch?1.12:1.65)){
+     if(Math.hypot(ex,ey,ez)<1.25&&!blocked(old.x,old.z,.29,old.y,raw.crouch?1.12:1.65,m.destroyed)){
       Object.assign(p,old,{vy:a.vy});this.correction={x:ex,y:ey,z:ez};
      }else this.correction={x:0,y:0,z:0};
     }else{
@@ -71,10 +71,10 @@ export class TacticalOnline{
   this.current={...input,fire:!!input.fire};this.lastFrame=now;this.tap||=!!input.tap;
   delete this.current.tap;
   if(m.phase==='live'&&!this.expired&&p.hp>0){
-   movePlayer(p,Math.min(dt,.05),input,m.actors);
+   movePlayer(p,Math.min(dt,.05),input,m.actors,m.destroyed);
    const c=this.correction,k=1-Math.exp(-dt*12);
    const x=p.x+c.x*k,y=Math.max(0,p.y+c.y*k),z=p.z+c.z*k;
-   if(!blocked(x,z,.29,y,p.crouch?1.12:1.65)){Object.assign(p,{x,y,z});}
+   if(!blocked(x,z,.29,y,p.crouch?1.12:1.65,m.destroyed)){Object.assign(p,{x,y,z});}
    c.x*=1-k;c.y*=1-k;c.z*=1-k;
   }
   this.history.push({...pose(p),at:now});while(this.history.length>45||this.history[0].at<now-900)this.history.shift();

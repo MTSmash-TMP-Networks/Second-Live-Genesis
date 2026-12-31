@@ -156,7 +156,7 @@ def local_solids(solid_rows,x0,z0,x1,z1):
 def overlap(a,s,b,t):
     return all(x<y+v and x+u>y for x,u,y,v in zip(a,s,b,t))
 
-def make_scenery(terrain=None,native_profiles=None):
+def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
     native_profiles=native_profiles or {}
     rows=[]
     for side,x in enumerate((-80,-50)):
@@ -173,7 +173,7 @@ def make_scenery(terrain=None,native_profiles=None):
                          'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
                          'bounds':[[left,0,z-size[2]/2],size],'hp':100})
     from residential_expansion import house_rows, pitch_row, clear_plot
-    additions=[r for r in house_rows(native_profiles) if clear_plot(terrain,r['bounds'])]
+    additions=list(house_rows(native_profiles,terrain,[r['bounds'] for r in rows]+list(blocks),saved_sites))
     rng=random.Random(41927)
     def tree(x,z):
         height=round(rng.uniform(7,12),2);width=round(rng.uniform(.65,1.15),2)
@@ -248,7 +248,9 @@ class Village:
             saved={i:(hp,due) for i,hp,due in db.execute('SELECT id,hp,regrow_at FROM village_state')}
             wall_now=self.wall_clock()
             from free_terrain import clear_road_tree
-            for row in make_scenery(terrain,native_profiles):
+            db.execute('CREATE TABLE IF NOT EXISTS residential_sites(id TEXT PRIMARY KEY,x REAL NOT NULL,z REAL NOT NULL)')
+            sites={i:(x,z) for i,x,z in db.execute('SELECT id,x,z FROM residential_sites')}
+            for row in make_scenery(terrain,native_profiles,blocks,sites):
                 # Roadside clearance is deterministic and does not delete or
                 # reset the saved damage/regrowth data of existing tree IDs.
                 if terrain is not None and clear_road_tree(terrain.doc,row):continue
@@ -267,6 +269,11 @@ class Village:
                     hp=-1 if any(overlap(b,s,*box) for box in blocks) else row['hp']
                     db.execute('INSERT INTO village_state(id,hp) VALUES(?,?)',(key,hp))
                 else:hp=saved[key][0]
+                if row.get('fit',{}).get('expansion'):
+                    # A blocked preferred plot in earlier versions stored -1
+                    # forever. Preserve damage, but activate the new clear plot.
+                    if hp<0:hp=100;db.execute('UPDATE village_state SET hp=100 WHERE id=?',(key,))
+                    db.execute('INSERT OR REPLACE INTO residential_sites VALUES(?,?,?)',(key,b[0],b[2]+s[2]/2))
                 if hp>=0:
                     row['hp']=hp;self.rows[key]=row
                     if row['kind']=='tree' and hp==0:

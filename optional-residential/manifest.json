@@ -10,15 +10,15 @@
     },
     {
       "file": "residence-terrace-png.glb",
-      "sha256": "20b8251685e5ecf68cb9908b7cbbe69240ddcce3b7d1aca3c63e2ccf7b45b2b3",
-      "bytes": 12130660,
+      "sha256": "1119defb7df68124cdaba4394655c3067a4985f9471a16e073f3095eb1353c34",
+      "bytes": 12132276,
       "provider": "local-licensed",
       "fixtures": []
     },
     {
       "file": "residence-concept-png.glb",
-      "sha256": "98c3dcf341b7c8cdcbf5eea7d2435a361acf8fadc6e1230bfea19408e8d71d86",
-      "bytes": 10658748,
+      "sha256": "6ad93b16dab6905cd1b283a2a0036695b7be51496dff4137a34c7f925b263f72",
+      "bytes": 10662744,
       "provider": "local-licensed",
       "fixtures": []
     },

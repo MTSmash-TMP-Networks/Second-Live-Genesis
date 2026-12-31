@@ -617,7 +617,7 @@ async function enterTactical(team){
   for(const id of ['touchFire','touchReload','touchArsenal','touchJump','touchSprint','touchCrouch'])$(id).disabled=false;
   $('touchArsenal').textContent='Waffe wechseln';$('cross').classList.remove('actionable');
   $('tactical-hud').hidden=false;$('minimap').hidden=true;$('interaction-prompt').hidden=true;$('notice').textContent='';
-  Object.assign(player,{x:tacticalArena.player.x,y:0,z:tacticalArena.player.z,yaw:tacticalArena.player.yaw,pitch:0,vy:0,eyeHeight:1.6});
+  Object.assign(player,{x:tacticalArena.player.x,y:tacticalArena.player.y,z:tacticalArena.player.z,yaw:tacticalArena.player.yaw,pitch:0,vy:0,eyeHeight:1.6});
   clearControls();updateWorldStatus();audio.play('door');
  }catch(e){arena?.dispose();$('notice').textContent=e.name==='AbortError'?'Arenaaufbau abgebrochen.':e.message||'Arena nicht erreichbar.';if(committed&&!tacticalArena){if(lobbyState===hall)returnToRoom('Arena nicht erreichbar.',false);lobbyTransition=false;await enterLobby();}}
  finally{tacticalLoading=false;lobbyTransition=false;worldLoading.close();clearControls();framePacer.reset();}
@@ -3834,9 +3834,14 @@ function updateMinimap(now,vr=false){
    }
   if(freeState.towTruck){const p=freeView.traffic.service.renderPose?.position||freeState.towTruck.position;dot(project(p[0],p[2]),'#efa447',4);}
   if(freeState.ambulance){const p=freeView.traffic.medical.renderPose?.position||freeState.ambulance.position;dot(project(p[0],p[2]),'#55b8ff',4);}
-  for(const park of freeState.parkRows||[]){const {p}=freeBounds(park),q=project(p[0],p[2]);if(Math.hypot(...q)>73)continue;
+  for(const park of freeState.parkRows||[]){const {p}=freeBounds(park),q=project(p[0],p[2]);if(park.modelKey==='football-field'||Math.hypot(q[0]-96,q[1]-96)>73)continue;
    ctx.fillStyle='#edf6d7';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.fillStyle='#3c733c';ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(park.kind==='beach'?'S':park.kind==='transit-stop'?'B':'P',...q);
   }
+  // Edge markers remain visible even before the original GLB is streamed.
+  const expansionHouses=(freeState.scenery||[]).filter(r=>r.fit?.expansion);
+  const marker=(row,glyph,tint,radius)=>{const [b,s]=row.bounds,q=minimapEdge(project(b[0]+s[0]/2,b[2]+s[2]/2),radius);ctx.fillStyle=tint;ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#fff';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(glyph,...q);};
+  if(expansionHouses.length){const nearest=expansionHouses.reduce((a,b)=>{const d=r=>Math.hypot(r.bounds[0][0]+r.bounds[1][0]/2-player.x,r.bounds[0][2]+r.bounds[1][2]/2-player.z);return d(a)<d(b)?a:b;});marker(nearest,'W','#98643d',82);}
+  const football=(freeState.parkRows||[]).find(r=>r.modelKey==='football-field');if(football)marker(football,'F','#287a42',73);
   if(freeState.hospital){const p=freeState.hospital.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#f8f8f3';ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#c52932';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('H',...q);}
   if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}
   if(freeState.vehicle&&freeState.vehicles.some(v=>v.id===freeState.vehicle&&v.fireEngine)){
@@ -3890,7 +3895,8 @@ function updateMinimap(now,vr=false){
   player.x>124?(terrainWater(freeState.terrain,player.x,player.z)?'Küste · Meer':'Küste'):
   player.z< -40&&terrainWater(freeState.terrain,player.x,player.z)?(player.x< -138?'Wasserfall':'Fluss'):null);
  const atHotel=freeState&&freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0&&Math.hypot(player.x-HARBOR_HOTEL.x,player.z-HARBOR_HOTEL.doorZ)<9;
- const label=atHotel?'Hotel Hafenblick':region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
+ const namedSite=(freeState?.scenery||[]).find(r=>(r.fit?.expansion||r.modelKey==='football-field')&&inside(r.bounds));
+ const label=atHotel?'Hotel Hafenblick':namedSite?.label||region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
  if($('minimap-location').textContent!==label)$('minimap-location').textContent=label;
  if(freeState)freePhasePeak('map',mapStart);
 }

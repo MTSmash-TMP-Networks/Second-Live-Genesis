@@ -21,10 +21,17 @@ window.runTactical=async(team)=>{
    totals.push({cpu,elapsed,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles});
    if(i===2){const gl=renderer.getContext(),pixels=new Uint8Array(4*800*450);gl.readPixels(0,0,800,450,gl.RGBA,gl.UNSIGNED_BYTE,pixels);for(let n=0;n<pixels.length;n+=4)if(pixels[n]+pixels[n+1]+pixels[n+2]>90)firstPixels++;}
   }
+  // Render the actual outdoor plaza, ground-floor foyer and upper control
+  // room, not merely the spawn building. Each uses the production renderer.
+  const places=[];
+  for(const [eye,target] of [[[0,1.6,11],[0,2.4,-9]],[[0,1.6,-10],[0,1.3,-20]],[[0,5.2,-17.5],[7,4.9,-23]]]){
+   camera.position.set(...eye);camera.lookAt(...target);arena.syncVisuals(0,{eye,target});renderer.render(arena.scene,camera);
+   places.push({drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,error:renderer.getContext().getError()});
+  }
   const status=roots.every((r,i)=>r.userData.realistic?.model===models[i]&&r.userData.realisticStatus==='ready'&&r.userData.body.visible===false);
   const cameraResult=arena.camera(arena.player.yaw,0);
   arena.player.hp=0;const spec=arena.camera(0,0);
-  const result={team,actors:arena.match.actors.length,roots:roots.length,status,firstPixels,drawCalls:Math.max(...totals.map(x=>x.drawCalls)),triangles:Math.max(...totals.map(x=>x.triangles)),cpuMax:Math.max(...totals.slice(3).map(x=>x.cpu)),submitMax:Math.max(...totals.slice(3).map(x=>x.elapsed)),spectator:!!spec.spectating,finiteCamera:cameraResult.eye.every(Number.isFinite),webgl:renderer.getContext().getError()};
+  const result={team,places,actors:arena.match.actors.length,roots:roots.length,status,firstPixels,drawCalls:Math.max(...totals.map(x=>x.drawCalls)),triangles:Math.max(...totals.map(x=>x.triangles)),cpuMax:Math.max(...totals.slice(3).map(x=>x.cpu)),submitMax:Math.max(...totals.slice(3).map(x=>x.elapsed)),spectator:!!spec.spectating,finiteCamera:cameraResult.eye.every(Number.isFinite),webgl:renderer.getContext().getError()};
   arena.dispose();result.released=arena.bots.size===0&&arena.scene.children.length===0&&rig.parent===room;return result;
  }finally{if(arena.bots.size)arena.dispose();}
 };

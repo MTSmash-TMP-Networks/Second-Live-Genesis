@@ -7,6 +7,12 @@ window.runResidential=async(rows)=>{
  view.set(rows,[]);
  const houses=rows.filter(r=>r.kind==='house');
  const result=[];
+ // Cold download failure must not permanently hide the three houses.
+ const fetchOriginal=window.fetch;let manifestFailures=0;
+ window.fetch=(url,...args)=>String(url).endsWith('/residential/manifest.json')&&manifestFailures++===0?Promise.reject(Error('simulated restart')):fetchOriginal(url,...args);
+ try{await view.loadModels(houses.map(r=>r.modelKey));}finally{window.fetch=fetchOriginal;}
+ check(houses.every(r=>view.modelRetries.has(r.modelKey)&&!view.buildings.get(r.id).imported),'Failed model stuck without retry');
+ for(const item of view.modelRetries.values())item.at=0;
  await view.loadModels(houses.map(r=>r.modelKey));
  const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(480,270);renderer.setPixelRatio(1);
  scene.add(new THREE.HemisphereLight(0xfff5e5,0x646e79,3));
@@ -26,9 +32,24 @@ window.runResidential=async(rows)=>{
   const hits=ray.intersectObject(entry.imported,true).filter(h=>h.object.visible);
   check(!hits.length,'Open entrance is visually blocked '+row.modelKey);
   for(const [id,p] of entry.roomDoorRigs){row.roomDoors[id].open=true;view.syncDoors(rows,[row.id]);view.step(1);check(Math.abs(p.rotation.y)>.9,'Interior door stays closed');}
+  const stair=row.fit.nativeWalk;
+  if(stair?.generated){
+   const [min,size]=row.bounds,cx=min[0]+size[0]/2,cz=min[2]+size[2]/2,side=row.door.side;
+   entry.imported.updateMatrixWorld(true);
+   for(const [x0,z0,x1,z1,top] of stair.steps){
+    const x=cx+side*(z0+z1)/2,z=cz-side*(x0+x1)/2;
+    const above=new THREE.Raycaster(new THREE.Vector3(x,top+.035,z),new THREE.Vector3(0,1,0),0,1.58);
+    const obstruction=above.intersectObject(entry.imported,true).filter(h=>h.object.visible);
+    check(!obstruction.length,'Stair headroom blocked '+row.modelKey+' '+top+' '+obstruction[0]?.object.name);
+   }
+  }
   result.push({key:row.modelKey,triangles:renderer.info.render.triangles,doorAngle:pivot.rotation.y,entryHit:hits[0]?.distance??null});
  }
  const field=rows.find(r=>r.modelKey==='football-field');
+ window.fetch=(url,...args)=>String(url).endsWith('/residential/manifest.json')?Promise.reject(Error('simulated pitch restart')):fetchOriginal(url,...args);
+ try{view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);await view.parks.footballAsset.catch(()=>{});await new Promise(r=>setTimeout(r,10));}finally{window.fetch=fetchOriginal;}
+ check(!view.parks.footballGroup.loading&&view.parks.footballGroup.retryAt>performance.now(),'Pitch failed without retry');
+ view.parks.footballGroup.retryAt=0;
  view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);
  await view.parks.footballAsset;
  await new Promise(r=>setTimeout(r,50));

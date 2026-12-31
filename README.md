@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**V0.17.2 · Free World – neue Wohnhäuser und Fußballplatz**
+**V0.17.3 · Tactical Ops Bürokomplex und Free-World-Wohngebiet**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.3 – Bürokomplex und Wohngebiet
+
+- Eigenständiger, zweigeschossiger Tactical-Ops-Bürokomplex (84 × 64 m), Hof, getrennte Eingänge, reale Glas-/Tür-/Möbelkollisionen und zerstörbare Einbauten; Kontrollzone im Obergeschoss.
+- Gemeinsame serverseitige Navigation über Treppen, Stockwerke und Räume; statisch gebündelte Oberflächen und Leuchten, keine zusätzlichen dynamischen Schattenkarten.
+- Free World: **W** auf der Minikarte führt zum nächsten neuen Wohnhaus, **F** zum Fußballplatz. Modelle werden bei Bedarf wiederholt geladen; bei belegten Grundstücken wird ein freier Standort gewählt und gespeichert.
+- Die beiden übrigen Wohnhäuser erhalten begehbare Treppen und nutzbare Bereiche im Obergeschoss mit Möbeln und Lichtschaltern.
 
 ## Neu in 0.17.2 – Wohngebiet und Fußballplatz
 
@@ -16,7 +23,7 @@ unter `optional-residential/README.md`.
 
 ## Neu in 0.17.1 – Tactical Ops Multiplayer
 
-Im gemeinsamen Hotelflur befindet sich gegenüber dem Free-World-Ausgang eine neue Tür **TACTICAL OPS**. In Reichweite mit **E** öffnen, Terroristen oder Antiterroreinheit wählen. Der eigenständige 72 × 48 m große Campus (3.456 m², getrennte Startbereiche, Büros, Empfang und Lagerflure) bietet eine gemeinsame 5-gegen-5-Partie pro Spielserver. Bis zu fünf echte Spieler pro Team können teilnehmen; jeder freie Platz wird durch einen NPC besetzt. Ein- und Ausstieg übernehmen den bestehenden Platz, inklusive Leben und Munition, ohne Duplikate oder Neustart. Ein volles Team kann nicht weiter belegt werden. Die neutrale Kontrollzone kann exklusiv 14 Sekunden gehalten werden; alternativ entscheidet das Ausscheiden des gegnerischen Teams. Jede Runde dauert höchstens 150 Sekunden, fünf Rundensiege entscheiden das Match.
+Im gemeinsamen Hotelflur befindet sich gegenüber dem Free-World-Ausgang eine neue Tür **TACTICAL OPS**. In Reichweite mit **E** öffnen, Terroristen oder Antiterroreinheit wählen. Der eigenständige Bürokomplex (5.376 m², getrennte Startbereiche, Büros, Empfang und Außenhof) bietet eine gemeinsame 5-gegen-5-Partie pro Spielserver. Bis zu fünf echte Spieler pro Team können teilnehmen; jeder freie Platz wird durch einen NPC besetzt. Ein- und Ausstieg übernehmen den bestehenden Platz, inklusive Leben und Munition, ohne Duplikate oder Neustart. Ein volles Team kann nicht weiter belegt werden. Die neutrale Kontrollzone kann exklusiv 14 Sekunden gehalten werden; alternativ entscheidet das Ausscheiden des gegnerischen Teams. Jede Runde dauert höchstens 150 Sekunden, fünf Rundensiege entscheiden das Match.
 
 - WASD / Touch-Stick bewegen, Maus / Touch umsehen, Shift sprinten, Strg/C ducken, Leertaste springen.
 - Linksklick / Feuer schießen, 1 Pistole, 2 Gewehr, R oder T nachladen.

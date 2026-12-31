@@ -252,7 +252,7 @@ export class VillageView{
 
   this.windowGlass=new Set();
   this.buildings=new Map();this.assetBank=new Map();this.modelStatus={};this.modelErrors={};this.roadKey='';this.treeKey='';
-  this.rubble=new VillageRubble(scene);this.modelQueue=Promise.resolve();this.modelRequested=new Set();this.assetReady=deferModels?Promise.resolve():this.loadModels();
+  this.rubble=new VillageRubble(scene);this.modelQueue=Promise.resolve();this.modelRequested=new Set();this.modelRetries=new Map();this.assetReady=deferModels?Promise.resolve():this.loadModels();
  }
  box(parent,p,s,mat){
   const m=new THREE.Mesh(this.cube,mat);m.position.set(...p);m.scale.set(...s);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;
@@ -404,7 +404,7 @@ export class VillageView{
   // The new real buildings are streamed only on approach, never loaded
   // with the initial hotel scene or duplicated per NPC.
   this.parks.updateFootballRange(player,radius);
-  const local=[...this.buildings.values()].filter(e=>RESIDENTIAL_KEYS.includes(e.key)&&!this.modelRequested.has(e.key)&&villageBoundsDistance(e.row.bounds,player)<Math.min(90,radius+20))
+  const local=[...this.buildings.values()].filter(e=>RESIDENTIAL_KEYS.includes(e.key)&&!this.modelRequested.has(e.key)&&(this.modelRetries.get(e.key)?.at||0)<=performance.now()&&villageBoundsDistance(e.row.bounds,player)<Math.min(90,radius+20))
    .sort((a,b)=>villageBoundsDistance(a.row.bounds,player)-villageBoundsDistance(b.row.bounds,player));
   if(local.length)this.loadModels(local.map(e=>e.key));
   // Cull entire distant buildings, including hidden damage fragments and
@@ -445,7 +445,7 @@ export class VillageView{
   }
  }
  loadModels(requested=['house-a','house-b','shop-a','shop-b']){
-  const keys=requested.filter(key=>['house-a','house-b','shop-a','shop-b',...RESIDENTIAL_KEYS].includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key));
+  const keys=requested.filter(key=>['house-a','house-b','shop-a','shop-b',...RESIDENTIAL_KEYS].includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key)&&(this.modelRetries.get(key)?.at||0)<=performance.now());
   for(const key of keys)this.modelRequested.add(key);
   if(!keys.length)return this.modelQueue;
   // One decoder queue per existing model bank. Foreground preparation can
@@ -489,10 +489,14 @@ export class VillageView{
      this.assetBank.set(key,{model,box,size,city:isCity,measured,hash:isCity?record.sha256:null});this.modelStatus[key]=isCity?'ready'+(record.provider==='local-licensed'?' (lokal)':''):'legacy';
      if(isCity)delete this.modelErrors[key];else if(error)this.modelErrors[key]=error;
      for(const entry of this.buildings.values())if(entry.key===key)this.installModel(entry);
+     if(isExpansion&&this.modelStatus[key]==='profile-mismatch')throw Error('Modellprofil stimmt nicht mit Server überein');
+     this.modelRetries.delete(key);
      break;
-    }catch(e){error=String(e.message||e).slice(0,160);console.warn('Optional village model',key,error);}
+    }catch(e){if(isExpansion)this.assetBank.delete(key);error=String(e.message||e).slice(0,160);console.warn('Optional village model',key,error);}
    }
-   if(!this.assetBank.has(key)){this.modelStatus[key]='fallback';this.modelErrors[key]=error||'Kein Stadtmodell im Build';}
+   if(!this.assetBank.has(key)){this.modelStatus[key]='fallback';this.modelErrors[key]=error||'Kein Stadtmodell im Build';
+    if(isExpansion){const n=(this.modelRetries.get(key)?.n||0)+1;this.modelRetries.set(key,{n,at:performance.now()+Math.min(60000,3000*2**Math.min(n-1,5))});this.modelRequested.delete(key);}
+   }
   }
  }
  installModel(entry){
@@ -524,6 +528,14 @@ export class VillageView{
    const geo=new THREE.BoxGeometry(...s);geo.translate(b[0]+s[0]/2-hx,s[1]/2,b[2]+s[2]/2-hz);
    const leaf=new THREE.Mesh(geo,this.entryWood);leaf.name=item.node;leaf.position.set(hx,b[1],hz);
    leaf.castShadow=true;leaf.receiveShadow=true;fitted.add(leaf);apertureGeometry.push(geo);
+  }
+  if(row.fit?.nativeWalk?.generated){
+   const stair=row.fit.nativeWalk;let previous=stair.base;
+   for(const [x0,z0,x1,z1,top] of stair.steps){
+    const g=new THREE.BoxGeometry(x1-x0,top-previous,z1-z0);
+    const mesh=new THREE.Mesh(g,this.entryWood);mesh.position.set((x0+x1)/2,(previous+top)/2,(z0+z1)/2);
+    mesh.castShadow=mesh.receiveShadow=true;fitted.add(mesh);apertureGeometry.push(g);previous=top;
+   }
   }
   if(row.kind==='house'&&row.fit?.nativeWalk&&!row.fit?.expansion)fitHouseEntrance(fitted,floor);
   wrapper.add(fitted);placed.add(wrapper);placed.userData.buildingFit=fitted.userData.buildingFit;
