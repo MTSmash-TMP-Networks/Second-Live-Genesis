@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {loadVerifiedModel} from './model_texture_loader.js';
+import {startupError} from './startup_assets.js';
 
 const MODELS=[
  {file:'titan-lod0.glb',bytes:3716704,sha256:'60eea077963e399c2043ed076b9119da549010a2056769209273e80d71f78748'},
@@ -50,8 +51,20 @@ function runningGear(mesh,radius){
  };
 }
 
-export async function createTitan(lod=0){
- const {scene:root}=await loadVerifiedModel('/assets/polyhaven/vehicles/',MODELS[lod>0?1:0]);
+export async function createTitan(lod=0,{residentLod=-1}={}){
+ const preferred=lod>0?1:0;
+ let level=preferred,gltf,warning='';
+ for(const candidate of [preferred,1-preferred]){
+  // If the other original is already displayed, keep it rather than
+  // reparsing and uploading the very same geometry after a failed swap.
+  if(candidate===residentLod)break;
+  try{
+   gltf=await loadVerifiedModel('/assets/polyhaven/vehicles/',MODELS[candidate],[],{reliable:true});
+   level=candidate;break;
+  }catch(error){warning+=(warning?'; ':'')+startupError(error);}
+ }
+ if(!gltf)throw Error('TITAN X01: '+warning);
+ const {scene:root}=gltf;
  const owned=new Set(),images=new Set(),motion=[];
  const radii={Road:.331,Drive:.359,Idler:.290};
  root.traverse(node=>{
@@ -73,7 +86,7 @@ export async function createTitan(lod=0){
   }
  });
  return {
-  root,
+  root,lod:level,warning,
   // Inputs are signed metres travelled this frame, including turns in place.
   update(leftDistance,rightDistance,dt){
    if((!leftDistance&&!rightDistance)||!Number.isFinite(leftDistance)||!Number.isFinite(rightDistance))return;

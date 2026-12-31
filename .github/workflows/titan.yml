@@ -1,0 +1,41 @@
+name: TITAN original model recovery
+on:
+  pull_request:
+    paths:
+      - 'web/engine/titan.js'
+      - 'web/engine/model_texture_loader.js'
+      - 'web/engine/startup_assets.js'
+      - 'web/engine/free_traffic.js'
+      - 'web/engine/free_world.js'
+      - 'web/world-preload.js'
+      - 'free_traffic.py'
+      - 'free_world.py'
+      - 'optional-vehicles/titan/**'
+      - 'scripts/titan_browser_smoke.mjs'
+      - 'tests/test_titan.py'
+      - '.github/workflows/titan.yml'
+      - 'Dockerfile'
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s tests -p test_titan.py -v
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 playwright-core@1.58.2 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
+      - run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - run: node scripts/titan_browser_smoke.mjs
+        env:
+          TITAN_BROWSER: ${{ matrix.browser }}

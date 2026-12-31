@@ -845,10 +845,13 @@ export class FreeWorldView{
   const distance=a=>Math.hypot(a.row.position[0]-player.x,a.row.position[2]-player.z);
   const carNames=new Set((needs?.cars||[]).map(c=>c.model));
   const publicRadius=needs?.publicRadius??radius;
-  const cars=[...this.traffic.cars.values()].filter(a=>distance(a)<=publicRadius&&
-   (carNames.has(a.row.assetModel||a.row.kind)||(fullWorld&&['excavator','tank'].includes(a.row.kind))))
+  const cars=[...this.traffic.cars.values()].filter(a=>a.row.kind!=='tank'&&distance(a)<=publicRadius&&
+   (carNames.has(a.row.assetModel||a.row.kind)||(fullWorld&&a.row.kind==='excavator')))
    .sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld?Infinity:3);
   // Normal traffic uses LOD1. Keep a better original when it is resident.
+  // The separately delivered TITAN must never hold up world entry.
+  // The live distance scheduler loads its real model on approach, including
+  // when a saved player position is inside the military base.
   const carReady=a=>a.loadStatus==='ready'&&a.lod>=0&&a.lod<=1;
   for(const a of cars){
    const wanted=(a.row.assetModel||a.row.kind)+':1';
@@ -884,15 +887,17 @@ export class FreeWorldView{
    aborted();const now=performance.now();
    const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
    if(failed){const error=Error(failed.label+': '+(failed.error()||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable;throw error;}
-   const ready=tasks.filter(t=>String(t.status()).startsWith('ready')||t.status()==='legacy').length;
-   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld?' Komponenten in der Welt':' Komponenten im Startbereich'),ratio:tasks.length?ready/tasks.length:1});
+   const isReady=t=>String(t.status()).startsWith('ready')||t.status()==='legacy';
+   const pending=tasks.filter(t=>!isReady(t)),ready=tasks.length-pending.length;
+   const waiting=pending.find(t=>!t.streamable)||pending[0];
+   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld?' Komponenten in der Welt':' Komponenten im Startbereich')+(waiting?' · '+waiting.label:''),ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
    // Continue after a bounded grace period once the actual world is safe.
    // Slow avatars keep their existing distance bodies and retry on demand.
    const essentialReady=tasks.every(t=>t.streamable||String(t.status()).startsWith('ready')||t.status()==='legacy');
    if(essentialReady){
     essentialReadyAt??=now;
-    if(now-essentialReadyAt>=12000){
+    if(now-essentialReadyAt>=(fullWorld?12000:3000)){
      onProgress({phase:'Welt bereit',detail:'Personenmodelle werden im Spiel weiter geladen',ratio:1});break;
     }
    }else essentialReadyAt=null;

@@ -3,6 +3,7 @@
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
+import {startupFetch} from './startup_assets.js';
 
 let decoder=null,rendererRef=null,disabled=false,decodeQueue=Promise.resolve();
 const failures=new Map(),loaded=new Map();
@@ -72,7 +73,29 @@ function prepareStreetGlass(scene){
   }
  });
 }
-export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalThis.fetch,loader=null,compressedLoader=null,timeout=12000}={}){
+// Opt-in for the standalone original tank, which is not part of the
+// manifest-backed vehicle cache. Verify the complete download before parsing
+// and use the same service-worker bypass as mandatory startup assets.
+async function reliableOriginal(base,record,fetcher,loader){
+ const url=base+record.file+'?v='+encodeURIComponent(record.sha256.slice(0,12));
+ return startupFetch(url,async response=>{
+  const bytes=await response.arrayBuffer();
+  if(bytes.byteLength!==record.bytes||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige GLB-Dateigröße oder Dateikennung');
+  if(globalThis.crypto?.subtle){
+   const hash=await crypto.subtle.digest('SHA-256',bytes);
+   const hex=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+   if(hex!==record.sha256)throw Error('GLB-Prüfsumme stimmt nicht überein');
+  }
+  let expired=false;
+  const job=(loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'').then(parsed=>{
+   if(expired){disposeLateModel(parsed);throw Error('Verspätetes GLB-Modell');}
+   return parsed;
+  });
+  try{return await deadline(job,30000,'Zeitlimit beim GLB-Dekodieren erreicht',true);}
+  catch(error){expired=true;throw error;}
+ },{label:record.file,bootAsset:true,fetcher,firstCache:'default',inactivityMs:30000,totalMs:120000,maxBytes:record.bytes});
+}
+export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalThis.fetch,loader=null,compressedLoader=null,timeout=12000,reliable=false}={}){
  const variant=compressedModelVariant(record,variants),key=base+record.file;
  let gltf=null,textureMode='PNG';
  const active=compressedLoader||(!disabled&&decoder);
@@ -106,8 +129,11 @@ export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalT
   }
  }
  if(!gltf){
-  const bytes=await verifiedBytes(base,record,fetcher);
-  gltf=await (loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'');
+  if(reliable)gltf=await reliableOriginal(base,record,fetcher,loader);
+  else{
+   const bytes=await verifiedBytes(base,record,fetcher);
+   gltf=await (loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'');
+  }
  }
  if(/^\/assets\/polyhaven\/(?:premium-vehicles|vehicles|service-models|world-models)\/$/.test(base))prepareStreetGlass(gltf.scene);
  if(gltf.scene)gltf.scene.userData.textureMode=textureMode;
