@@ -1,6 +1,7 @@
 import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js';
 import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
 import { GameAudio } from './audio.js';
+import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
 import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js';
@@ -1233,6 +1234,50 @@ function allowedPhonePage(page,playing,editing){
  if(!playing)return 'welcome';
  return ['home','world','settings','models','inventory','free','flashlight','sms'].includes(page)?page:'home';
 }
+let assetCacheBusy=false,assetCacheReady=false,assetPersistence=null;
+const formatAssetBytes=n=>Number.isFinite(n)?(n>=1024**3?(n/1024**3).toLocaleString('de-DE',{maximumFractionDigits:2})+' GiB':(n/1024**2).toLocaleString('de-DE',{maximumFractionDigits:1})+' MiB'):'–';
+function renderAssetCacheControls(){
+ $('asset-cache-size').disabled=assetCacheBusy||!assetCacheReady;
+ $('asset-cache-clear').disabled=assetCacheBusy||!assetCacheReady;
+ $('asset-storage-persist').disabled=assetCacheBusy||!assetCacheReady||assetPersistence===true||assetPersistence===null;
+}
+function renderAssetCacheStatus(status){
+ assetCacheReady=!!status?.available;
+ if(assetCacheReady){
+  const limit=status.requestedBytes/1024**3;
+  if([1,2,4].includes(limit))$('asset-cache-size').value=String(limit);
+  $('asset-cache-status').textContent=formatAssetBytes(status.cachedBytes)+' von '+formatAssetBytes(status.budgetBytes)+' · '+status.cachedFiles+' Dateien'+(status.settingsSaved===false?' · Limit nur für diese Sitzung':'')+(status.budgetBytes<status.requestedBytes?' · Browserlimit aktiv':'');
+ }else $('asset-cache-status').textContent='Lokaler Dateicache derzeit nicht verfügbar. Das Spiel nutzt weiterhin den normalen HTTP-Cache.';
+ renderAssetCacheControls();
+}
+function renderAssetPersistence(state){
+ assetPersistence=state;
+ $('asset-storage-persistence').textContent=state===true?'Dauerhafte Speicherung aktiv':state===false?'Der Browser kann gespeicherte Dateien bei Speicherknappheit entfernen.':'Dauerhafte Speicherung wird vom Browser nicht unterstützt.';
+ renderAssetCacheControls();
+}
+async function refreshAssetStorage(){
+ if(assetCacheBusy)return;
+ assetCacheBusy=true;renderAssetCacheControls();
+ try{const [status,persistent]=await Promise.all([assetCacheMessage(),assetStorageState()]);renderAssetCacheStatus(status);renderAssetPersistence(persistent);}
+ finally{assetCacheBusy=false;renderAssetCacheControls();}
+}
+async function changeAssetStorage(action,gib){
+ if(assetCacheBusy)return;
+ assetCacheBusy=true;renderAssetCacheControls();
+ try{
+  const result=await assetCacheMessage(action,gib);
+  if(result)renderAssetCacheStatus(result);
+  else{$('asset-cache-status').textContent='Speicheraktion konnte nicht bestätigt werden. Bitte Einstellungen erneut öffnen.';assetCacheReady=false;}
+ }finally{assetCacheBusy=false;renderAssetCacheControls();}
+}
+$('asset-cache-size').onchange=()=>void changeAssetStorage('configure',Number($('asset-cache-size').value));
+$('asset-cache-clear').onclick=()=>{if(confirm('Nur die lokalen Spieldateien löschen? Beim nächsten Bedarf werden sie erneut geladen. Spielstände und Konten bleiben erhalten.'))void changeAssetStorage('clear');};
+$('asset-storage-persist').onclick=async()=>{
+ if(assetCacheBusy)return;
+ assetCacheBusy=true;renderAssetCacheControls();
+ try{renderAssetPersistence(await requestPersistentAssetStorage());}
+ finally{assetCacheBusy=false;renderAssetCacheControls();}
+};
 function showPhonePage(page){
  page=allowedPhonePage(page,started,studioOpen);
  if(page==='inventory'){
@@ -1250,6 +1295,7 @@ function showPhonePage(page){
  $('phone').hidden=false;$('phone').dataset.page=page;$('phone-nav-title').textContent=({welcome:'',character:'',home:'',world:'Welt',settings:'Einstellungen',models:'3D-Modelle',inventory:'Inventar',free:'Free World',flashlight:'Licht',sms:'SMS'})[page]||'';
  $('closephone').hidden=!started||studioOpen;$('phone-home').hidden=!started||studioOpen;
  if(page==='settings'||page==='welcome')$(page==='settings'?'settings-graphics':'login-graphics').append($('phone-graphics'));
+ if(page==='settings')void refreshAssetStorage();
  $('free-inventory-items').hidden=!freeState;if(page==='free'){updateFreeUI();if(freeState)void freeRefreshModelLibrary();}
  updateFlashlightUI();if(page==='sms')void smsPoll();$('phone').querySelector('.sl-phone-content').scrollTop=0;
 }

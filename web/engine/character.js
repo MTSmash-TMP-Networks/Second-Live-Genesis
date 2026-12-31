@@ -112,7 +112,8 @@ function lightCharacter(a,villageNpc,beachOutfit=0){
  const top=new THREE.MeshLambertMaterial({color:suit?.[1]??color(a,'topColor')});
  const pants=new THREE.MeshLambertMaterial({color:suit?.[2]??color(a,'trousersColor')});
  const shoes=suit?skin:new THREE.MeshLambertMaterial({color:a.shoes===0?0xe2e1dc:a.shoes===1?0x323b45:0x4c382d});
- const shape=(parent,p,s,m)=>{const mesh=new THREE.Mesh(liteSphere,m);mesh.position.set(...p);mesh.scale.set(...s);mesh.raycast=()=>{};parent.add(mesh);return mesh;};
+ const fallbackMeshes=[],fallbackMaterials=new Set([skin,hair,top,pants,shoes]);
+ const shape=(parent,p,s,m)=>{const mesh=new THREE.Mesh(liteSphere,m);mesh.position.set(...p);mesh.scale.set(...s);mesh.raycast=()=>{};parent.add(mesh);fallbackMeshes.push(mesh);return mesh;};
  shape(body,[0,1.26,0],[.205*bw,.30,.125*bw],top);
  shape(body,[0,.99,0],[.175*bw,.14,.115],pants);
  shape(body,[0,1.55,0],[.067,.10,.065],skin);
@@ -135,7 +136,7 @@ function lightCharacter(a,villageNpc,beachOutfit=0){
   shape(knee,[0,-.20,0],[.058*bw,.23,.06],suit?skin:pants);
   shape(knee,[0,-.435,-.055],suit?[.052,.049,.119]:[.077,.057,.137],shoes);
  }
- body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true,beachOutfit};
+ body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true,beachOutfit,fallbackMeshes,fallbackMaterials};
  return root;
 }
 export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false}={}){

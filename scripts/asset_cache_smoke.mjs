@@ -14,11 +14,11 @@ const origin='https://game.second-live.test',folder='/assets/polyhaven/world-mod
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const payload=Uint8Array.of(1,2,3,4),record=bytes=>({file:'house-a-png.glb',bytes:bytes.length,sha256:sha(bytes)});
 class MemoryCache{
- constructor(){this.rows=new Map();}
+ constructor(){this.rows=new Map();this.keyCalls=0;this.matchCalls=0;}
  key(request){return typeof request==='string'?request:request.url;}
- async match(request){const row=this.rows.get(this.key(request));return row?new Response(row.bytes,{status:row.status,headers:row.headers}):undefined;}
+ async match(request){this.matchCalls++;const row=this.rows.get(this.key(request));return row?new Response(row.bytes,{status:row.status,headers:row.headers}):undefined;}
  async put(request,response){this.rows.set(this.key(request),{bytes:await response.arrayBuffer(),status:response.status,headers:[...response.headers]});}
- async keys(){return [...this.rows.keys()].map(url=>new Request(url));}
+ async keys(){this.keyCalls++;return [...this.rows.keys()].map(url=>new Request(url));}
  async delete(request){return this.rows.delete(this.key(request));}
 }
 function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),limits={},storage=null,status=200,cacheStorage={open:async()=>cache}}={}){
@@ -34,11 +34,13 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
 }
 {
  const f=fixture();
- for(const path of ['/api/free-world','/api/account','/game.js','/index.html','/assets/polyhaven/manifest.json/','/assets/polyhaven/world-models/house.glb?token=secret','/assets/polyhaven/2k/textures/wooden_floor_01/color.jpg?sl_boot=1','/assets/polyhaven/world-models/house.glb?v=abc&sl_boot=1&sl_retry=1'])assert.equal(f.runtime.accepts(f.request(path)),false,path);
+ for(const path of ['/api/free-world','/api/account','/game.js','/index.html','/assets/polyhaven/manifest.json/','/assets/polyhaven/world-models/house.glb?token=secret','/assets/polyhaven/2k/textures/wooden_floor_01/color.jpg?sl_boot=0','/assets/polyhaven/world-models/house.glb?v=abc&sl_boot=1&sl_retry=1'])assert.equal(f.runtime.accepts(f.request(path)),false,path);
  assert.equal(f.runtime.accepts(new Request('https://outside.test'+url)),false);
  assert.equal(f.runtime.accepts(f.request(url,{method:'POST'})),false);
  assert.equal(f.runtime.accepts(f.request(url,{headers:{Range:'bytes=0-8'}})),false);
  assert.equal(f.runtime.accepts(f.request()),true);
+ assert.equal(f.runtime.accepts(f.request(url+'?sl_boot=1')),true);
+ assert.equal(f.runtime.accepts(f.request('/engine/player_avatar_manifest.json')),true);
  assert.equal(f.runtime.accepts(f.request(folder+'manifest.json')),true);
 }
 {
@@ -156,4 +158,85 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
  assert.equal(f.calls.filter(r=>r.path===url).length,2);
  resume();await f.drain();
 }
-console.log('Asset cache: exact byte/hash reuse, restart/update safety, bounded storage, joined transfers, corruption/error/denial fallbacks, and nonblocking boot passed');
+{
+ // Mandatory startup now reuses exact originals from disk, except a direct
+ // retry. Corrupted cached data with apparently valid headers is rejected.
+ const f=fixture(),boot=url+'?sl_boot=1';
+ await(await f.fetch(f.runtime,boot)).arrayBuffer();await f.drain();
+ const reused=await f.fetch(f.make(),boot,{cache:'reload'});
+ assert.equal(reused.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.deepEqual(new Uint8Array(await reused.arrayBuffer()),payload);
+ const key=f.runtime.key({hash:sha(payload),algorithm:'sha256'});
+ await f.cache.put(key,new Response(new Uint8Array(payload.length),{headers:{'Content-Length':String(payload.length),'X-SecondLive-Asset-Hash':sha(payload)}}));
+ const recovered=await f.fetch(f.make(),boot);
+ assert.equal(recovered.headers.get('X-SecondLive-Asset-Cache'),null);assert.deepEqual(new Uint8Array(await recovered.arrayBuffer()),payload);await f.drain();
+ assert.equal(f.calls.filter(r=>r.path===url).length,2);
+}
+{
+ const player=assetManifestEntries('/engine/player_avatar_manifest.json',{models:[{file:'player-jason.glb',size:4,sha256:sha(payload)}]});
+ assert.deepEqual(player.get('/assets/avatars/data/player-jason.glb'),{bytes:4,hash:sha(payload),algorithm:'sha256'});
+}
+{
+ const assets=new MemoryCache(),meta=new MemoryCache(),cacheStorage={open:async name=>name==='second-live-assets-v1'?assets:meta};
+ const f=fixture({cache:assets,cacheStorage,storage:{estimate:async()=>({quota:10*1024**3,usage:0})}});
+ await(await f.fetch()).arrayBuffer();await f.drain();
+ let state=await f.runtime.configure(4);
+ assert.equal(state.requestedBytes,4*1024**3);assert.equal(state.budgetBytes,Math.floor(10*1024**3*.15));assert.equal(state.cachedFiles,1);assert.equal(state.cachedBytes,4);
+ assert.equal((await f.make().status()).requestedBytes,4*1024**3,'profile survives worker restart');
+ assert.equal((await f.runtime.configure(1)).budgetBytes,1024**3);
+ await assert.rejects(f.runtime.configure(99),/Ungültiges/);
+ // Unrelated storage in the same origin and the chosen profile must survive.
+ await assets.put(origin+'/unrelated',new Response('keep'));
+ await meta.put(origin+'/other-setting',new Response('keep'));
+ state=await f.runtime.clear();assert.equal(state.cachedFiles,0);assert.equal(state.cachedBytes,0);
+ assert.ok(await assets.match(origin+'/unrelated'));assert.ok(await meta.match(origin+'/other-setting'));
+ assert.equal((await f.make().status()).requestedBytes,1024**3);
+}
+{
+ // More than the old 192 files, no per-insert scan or quadratic header work.
+ const assets=new MemoryCache(),meta=new MemoryCache(),rows=new Map();
+ for(let i=0;i<240;i++){const bytes=Uint8Array.of(i,255-i,0,1);rows.set(folder+'tile-'+i+'.glb',bytes);}
+ const manifest={files:[...rows].map(([path,bytes])=>({file:path.split('/').pop(),bytes:bytes.length,sha256:sha(bytes)}))};
+ const make=(limits={})=>new AssetCacheRuntime({origin,subtle:webcrypto.subtle,cacheStorage:{open:async n=>n==='second-live-assets-v1'?assets:meta},limits:{...ASSET_CACHE_LIMITS,...limits},fetcher:async req=>{
+  const path=new URL(req.url).pathname;return path.endsWith('manifest.json')?Response.json(manifest):new Response(rows.get(path));
+ }});
+ const runtime=make();
+ async function load(r,path){const jobs=[];await(await r.respond(new Request(origin+path),job=>jobs.push(job))).arrayBuffer();await Promise.all(jobs);}
+ for(const path of rows.keys())await load(runtime,path);
+ const info=await runtime.status();assert.equal(info.cachedFiles,240);assert.equal(info.cachedBytes,960);assert.equal(info.requestedBytes,2*1024**3);
+ assert.equal(assets.keyCalls,1,'single index scan, not one full scan per file');
+ assert.ok(assets.matchCalls<250,'no quadratic match() work');
+ const previousMatches=assets.matchCalls,restarted=make();assert.equal((await restarted.status()).cachedFiles,240);
+ assert.ok(assets.matchCalls-previousMatches<32,'checkpoint reconciles only the small uncheckpointed tail');
+}
+{
+ const assets=new MemoryCache(),meta=new MemoryCache(),paths=['a.glb','b.glb','c.glb'],bytes=paths.map((_,i)=>Uint8Array.of(i,12,13,14));
+ const runtime=new AssetCacheRuntime({origin,subtle:webcrypto.subtle,limits:{...ASSET_CACHE_LIMITS,bytes:8,files:2},cacheStorage:{open:async n=>n==='second-live-assets-v1'?assets:meta},
+  fetcher:async req=>{const name=new URL(req.url).pathname.split('/').pop();return name==='manifest.json'?Response.json({files:paths.map((file,i)=>({file,bytes:4,sha256:sha(bytes[i])}))}):new Response(bytes[paths.indexOf(name)]);}
+ });
+ async function load(name){const jobs=[];await(await runtime.respond(new Request(origin+folder+name),job=>jobs.push(job))).arrayBuffer();await Promise.all(jobs);}
+ await load('a.glb');await load('b.glb');await load('a.glb');await load('c.glb');
+ assert.equal((await runtime.status()).cachedFiles,2);
+ const key=i=>runtime.key({hash:sha(bytes[i]),algorithm:'sha256'});
+ assert.ok(await assets.match(key(0)));assert.equal(await assets.match(key(1)),undefined);assert.ok(await assets.match(key(2)));
+}
+{
+ // A denied new write must not shut off existing healthy cache hits.
+ const assets=new MemoryCache(),meta=new MemoryCache();
+ const f=fixture({cache:assets,cacheStorage:{open:async n=>n==='second-live-assets-v1'?assets:meta}});
+ await(await f.fetch()).arrayBuffer();await f.drain();
+ f.update(Uint8Array.of(7,6,5,4));f.runtime.beginNavigation();
+ assets.put=async()=>{throw new DOMException('Full','QuotaExceededError');};
+ await(await f.fetch()).arrayBuffer();await f.drain();
+ f.update(payload);f.runtime.beginNavigation();
+ const old=await f.fetch();assert.equal(old.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.deepEqual(new Uint8Array(await old.arrayBuffer()),payload);
+}
+{
+ const api=await import(moduleURL('asset-cache.js')+'#settings');
+ let asked=0;
+ const navigator={storage:{persisted:async()=>false,persist:async()=>{asked++;return true;}},serviceWorker:{controller:{scriptURL:origin+'/asset-cache-worker.js',postMessage:(data,ports)=>{assert.equal(data.type,'second-live-asset-cache-configure');assert.equal(data.gib,2);ports[0].postMessage({ok:true,available:true});ports[0].close();}}}};
+ assert.equal(await api.assetStorageState(navigator),false);assert.equal(asked,0);
+ assert.equal(await api.requestPersistentAssetStorage(navigator),true);assert.equal(asked,1);
+ assert.equal((await api.assetCacheMessage('configure',2,{navigator})).available,true);
+ assert.equal(await api.assetStorageState({}),null);assert.equal(await api.assetCacheMessage('status',undefined,{navigator:{}}),null);
+}
+console.log('Asset cache: exact byte/hash reuse, restart/update safety, configurable storage, LRU index, persistent settings, verified boot reuse, safe clearing, joined transfers, corruption/error/denial fallbacks passed');

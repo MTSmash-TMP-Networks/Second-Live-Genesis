@@ -10,9 +10,12 @@ import {chromium,firefox} from 'playwright-core';
 const engine=readFileSync(new URL('../node_modules/three/build/three.module.js',import.meta.url));
 const recovery=readFileSync(new URL('../web/engine/startup_assets.js',import.meta.url));
 const worker=readFileSync(new URL('../web/asset-cache-worker.js',import.meta.url));
+const cacheClient=readFileSync(new URL('../web/asset-cache.js',import.meta.url));
 // Real, decodable 1x1 PNG (not a mock TextureLoader).
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4r6DwHwAFoAI/bCDQEQAAAABJRU5ErkJggg==','base64');
 const imagePath='/assets/polyhaven/textures/floor.png';
+const cachedPath='/assets/polyhaven/textures/verified-floor.png',cachedHash=createHash('sha256').update(png).digest('hex');
+let cachedRequests=0;
 // Deterministic noisy RGB image: >2 MiB of real decodable data, matching
 // the size and 4096×4096 dimensions of the user's failing floor textures.
 function chunk(kind,data){
@@ -41,8 +44,10 @@ const server=createServer((req,res)=>{
  if(path==='/three.module.js')return send(200,'text/javascript',engine);
  if(path==='/startup_assets.js')return send(200,'text/javascript',recovery);
  if(path==='/asset-cache-worker.js')return send(200,'text/javascript',worker);
+ if(path==='/asset-cache.js')return send(200,'text/javascript',cacheClient);
  if(path==='/api/health')return ++health===1?send(503,'text/plain','Restarting'):send(200,'application/json','{"ok":true,"graphics_assets":true}');
- if(path==='/assets/polyhaven/manifest.json')return send(200,'application/json',JSON.stringify({files:[{file:largePath.replace('/assets/polyhaven/',''),sha256:largeHash,bytes:large.length}]}));
+ if(path==='/assets/polyhaven/manifest.json')return send(200,'application/json',JSON.stringify({files:[{file:largePath.replace('/assets/polyhaven/',''),sha256:largeHash,bytes:large.length},{file:cachedPath.replace('/assets/polyhaven/',''),sha256:cachedHash,bytes:png.length}]}));
+ if(path===cachedPath){cachedRequests++;res.writeHead(200,{'Content-Type':'image/png','Content-Length':png.length,'Cache-Control':'public,max-age=3600'});res.end(png);return;}
  if(path===largePath){
   largeRequests.push(parsed.search);
   res.writeHead(200,{'Content-Type':'image/png','Content-Length':large.length,'Cache-Control':'no-store'});
@@ -84,10 +89,30 @@ try{
  },imagePath);
  assert.deepEqual(actual,{health:true,retries:1,width:1,height:1,controlled:true});
  assert.equal(health,2);assert.equal(images,2);
+ // This healthy boot texture must become a persistent, validated cache hit.
+ const chosen=await page.evaluate(async path=>{
+  const {assetCacheMessage}=await import('/asset-cache.js');
+  const response=await fetch(path+'?sl_boot=1');await response.arrayBuffer();
+  const state=await assetCacheMessage('configure',1);return state;
+ },cachedPath);
+ assert.equal(chosen?.requestedBytes,1024**3);
+ await page.waitForFunction(async hash=>{
+  const cache=await caches.open('second-live-assets-v1');
+  return !!await cache.match(location.origin+'/.__second_live_asset__/sha256-'+hash);
+ },cachedHash);
+ assert.equal(cachedRequests,1);
  // A full browser process restart with the same on-disk profile, not just
  // a soft reload. Keep the previously registered worker and original cache.
  await browser.close();browser=await type.launchPersistentContext(profile,options);
  page=browser.pages()[0]||await browser.newPage();await page.goto(base);
+ await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+ const reused=await page.evaluate(async path=>{
+  const {assetCacheMessage}=await import('/asset-cache.js');
+  const response=await fetch(path+'?sl_boot=1',{cache:'reload'});const length=(await response.arrayBuffer()).byteLength;
+  const state=await assetCacheMessage();return {cache:response.headers.get('X-SecondLive-Asset-Cache'),length,profile:state?.requestedBytes,files:state?.cachedFiles};
+ },cachedPath);
+ assert.equal(reused.cache,'hit');assert.equal(reused.length,png.length);assert.equal(reused.profile,1024**3);assert.ok(reused.files>=1);assert.equal(cachedRequests,1);
+
  const second=await page.evaluate(async path=>{
   const THREE=await import('/three.module.js'),{startupAsset}=await import('/startup_assets.js');let retries=0;
   const t=await startupAsset(new THREE.TextureLoader(),path,{onRetry:()=>retries++});
@@ -104,7 +129,7 @@ try{
   const THREE=await import('/three.module.js'),{startupAsset}=await import('/startup_assets.js');
   const storage=await caches.open('second-live-assets-v1');
   // Simulate an old persistent cache entry that looks valid by metadata but
-  // whose image bytes cannot be decoded. Start requests must bypass it.
+  // whose bytes do not match the pinned hash. Startup must reject it.
   await storage.put(location.origin+'/.__second_live_asset__/sha256-'+hash,new Response(new Uint8Array(size),{headers:{'Content-Type':'image/png','Content-Length':String(size),'X-SecondLive-Asset-Hash':hash}}));
   let retries=0;const progress=[];
   const texture=await startupAsset(new THREE.TextureLoader(),path,{inactivityMs:600,totalMs:10000,delayMs:5,onRetry:()=>retries++,onProgress:p=>progress.push(p)});
@@ -113,5 +138,10 @@ try{
  },{path:largePath,size:large.length,hash:largeHash});
  assert.deepEqual(largeResult,{width,height,retries:1,last:{loaded:large.length,total:large.length},controlled:true});
  assert.deepEqual(largeRequests,['?sl_boot=1','?sl_boot=1&sl_retry=1']);
- console.log(kind+': real browser restart, old cache bypass, interrupted and progressive >2 MiB transfer, decode and permanent error passed');
+ const cleared=await page.evaluate(async()=>{
+  const {assetCacheMessage}=await import('/asset-cache.js');localStorage.setItem('test-account-state','keep');
+  const state=await assetCacheMessage('clear');return {files:state?.cachedFiles,profile:state?.requestedBytes,account:localStorage.getItem('test-account-state')};
+ });
+ assert.deepEqual(cleared,{files:0,profile:1024**3,account:'keep'});
+ console.log(kind+': verified boot cache and profile survive real browser restart, corruption bypass, asset-only clear, interrupted/progressive >2 MiB transfer and decode passed');
 }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));rmSync(profile,{recursive:true,force:true});}

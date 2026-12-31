@@ -11,6 +11,16 @@ import {buildNpcGaitPlan} from './npc_gait_client.js';
 export {advanceVillageGait} from './npc_gait_math.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
+const avatarByteBudget=32*1024*1024;
+let cachedAvatarBytes=0;
+function retainAvatarBytes(file,bytes){
+ const previous=cache.get(file);if(previous){cachedAvatarBytes-=previous.byteLength;cache.delete(file);}
+ if(bytes.byteLength>avatarByteBudget)return;
+ cache.set(file,bytes);cachedAvatarBytes+=bytes.byteLength;
+ while(cache.size>4||cachedAvatarBytes>avatarByteBudget){
+  const key=cache.keys().next().value;cachedAvatarBytes-=cache.get(key).byteLength;cache.delete(key);
+ }
+}
 let npcOverrides,npcOverrideRetryAt=0;
 // A local event model and the built-in extra resident are never applied to
 // ordinary NPC identities or player profiles.
@@ -36,7 +46,8 @@ async function villageNpcOverrides(){
 // Exact idle-pose bounds are model-invariant for village NPCs; avoid repeating
 // the CPU skinning of every vertex when the same avatar asset is promoted.
 const villageBounds=new Map(),villageTemplates=new Map();
-let templateClock=0,worldAvatarQueue=Promise.resolve();
+let templateClock=0,templateIdleTimer=null,worldAvatarQueue=Promise.resolve();
+const templateIdleMs=30000;
 // Network transfers have their own bounded pool. Only parsing, rig fitting
 // and GPU preparation occupy this serialized, frame-friendly work queue.
 function worldAvatarWork(task){
@@ -67,7 +78,7 @@ function pump(){
    // optional worker on retry, instead of rejoining a broken cache request.
    fetcher:(path,opts)=>fetch(opts.cache==='no-store'?path+'&sl_boot=1&sl_retry=1':path,opts)})
    .then(bytes=>{
-    cache.set(job.file,bytes);while(cache.size>4)cache.delete(cache.keys().next().value);
+    retainAvatarBytes(job.file,bytes);
     job.resolve(bytes);
    }).catch(job.reject).finally(()=>{pending.delete(job.file);active--;pump();});
  }
@@ -85,6 +96,15 @@ function requestModel(entry,u){
   pending.set(entry.file,job);queue.push(job);
  }
  job.users.add(u);u.realisticProgress=job.progress;pump();return job.promise.finally(()=>job.users.delete(u));
+}
+// Preserve the articulated transform carrier for pose/hit helpers. Only
+// remove the lightweight body's actual visual meshes and its own materials;
+// the shared sphere geometry remains available to other distant figures.
+export function releaseFallbackVisuals(root){
+ const u=root.userData;
+ if(u.fallbackMeshes){for(const mesh of u.fallbackMeshes)mesh.removeFromParent();u.fallbackMeshes=null;}
+ if(u.fallbackMaterials){for(const m of u.fallbackMaterials)m.dispose();u.fallbackMaterials=null;}
+ if(u.staffApronFallback){releaseAvatarScene(u.staffApronFallback);u.staffApronFallback=null;}
 }
 function sceneResources(scene){
  const geometry=new Set(),materials=new Set(),textures=new Set(),skeletons=new Set();
@@ -154,11 +174,22 @@ export async function measureAvatarBounds(model,{cancelled=()=>false,maxSliceMs=
  }
  return bounds;
 }
+function pruneVillageTemplates(){
+ clearTimeout(templateIdleTimer);templateIdleTimer=null;
+ const now=performance.now(),idle=[...villageTemplates.values()].filter(e=>e.users===0&&e.gltf).sort((a,b)=>a.used-b.used);
+ while(idle.length>2||idle.length&&now-idle[0].idleSince>=templateIdleMs){
+  const e=idle.shift();villageTemplates.delete(e.file);releaseAvatarScene(e.gltf.scene);
+ }
+ if(idle.length){
+  templateIdleTimer=setTimeout(pruneVillageTemplates,Math.max(1,templateIdleMs-(now-idle[0].idleSince)));
+  templateIdleTimer?.unref?.(); // Node tests must not be held open by an idle resource.
+ }
+}
 function releaseVillageTemplate(item){
  if(!item)return;
  item.users=Math.max(0,item.users-1);item.used=++templateClock;
- const idle=[...villageTemplates.values()].filter(e=>e.users===0&&e.gltf).sort((a,b)=>a.used-b.used);
- while(idle.length>2){const e=idle.shift();villageTemplates.delete(e.file);releaseAvatarScene(e.gltf.scene);}
+ if(!item.users)item.idleSince=performance.now();
+ pruneVillageTemplates();
 }
 async function parseResidentAvatar(bytes,entry){
  let timer,expired=false;
@@ -467,7 +498,7 @@ export function prepareRealistic(root,a,options,studio=false){
     }
    }
    model=null;template=null;
-   u.body.visible=false;u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
+   u.body.visible=false;releaseFallbackVisuals(root);u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
    u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':look.model.customPlayer?'player-pack':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
    };
    if(u.villageNpc)await worldAvatarWork(attach);else await attach();
@@ -528,7 +559,7 @@ export function animateRealistic(root,dt,moving,stance){
  return true;
 }
 export function disposeRealistic(root){
- const u=root.userData;u.disposed=true;clearTimeout(u.realisticTimer);
+ const u=root.userData;u.disposed=true;clearTimeout(u.realisticTimer);releaseFallbackVisuals(root);
  const r=u.realistic;if(!r)return;
  r.mixer.stopAllAction();r.mixer.uncacheRoot(r.model);
  releaseAvatarScene(r.model,r.template?.resources);releaseVillageTemplate(r.template);r.pivot.removeFromParent();u.realistic=null;

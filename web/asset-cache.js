@@ -22,3 +22,23 @@ export function prepareAssetCache({navigator=globalThis.navigator,secure=globalT
   }catch{return false;}finally{clearTimeout(timer);sw.removeEventListener('controllerchange',changed);}
  })().catch(()=>false);return job;
 }
+
+// Storage settings are device-local. Browser permission is requested only
+// by an explicit click, never during boot or a background cache write.
+export async function assetStorageState(navigator=globalThis.navigator){
+ try{return typeof navigator?.storage?.persisted==='function'?await navigator.storage.persisted():null;}catch{return null;}
+}
+export async function requestPersistentAssetStorage(navigator=globalThis.navigator){
+ try{return typeof navigator?.storage?.persist==='function'?await navigator.storage.persist():null;}catch{return null;}
+}
+export function assetCacheMessage(action='status',gib,{navigator=globalThis.navigator,timeoutMs=8000,Channel=globalThis.MessageChannel}={}){
+ const controller=navigator?.serviceWorker?.controller;
+ if(!controller?.scriptURL?.endsWith('/asset-cache-worker.js')||!Channel)return Promise.resolve(null);
+ return new Promise(resolve=>{
+  const channel=new Channel();let timer;
+  const done=value=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+  channel.port1.onmessage=event=>done(event.data?.ok?event.data:null);
+  timer=setTimeout(()=>done(null),timeoutMs);
+  try{controller.postMessage({type:'second-live-asset-cache-'+action,gib},[channel.port2]);}catch{channel.port2.close();done(null);}
+ });
+}
