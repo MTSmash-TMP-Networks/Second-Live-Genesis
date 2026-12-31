@@ -1,3 +1,4 @@
+import {loadVerifiedModel} from './model_texture_loader.js';
 import {CurvedImpacts} from './curved_impact.js';
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
@@ -110,7 +111,7 @@ export class PublicParks {
   const state=this.fixtures.get(part.id);
   if(!state)return;
   state.labels.push(mesh);
-  mesh.visible=state.hp>0;mesh.material.color.setScalar(.23+.0077*state.hp);
+  mesh.visible=state.hp>0;mesh.material.color.copy(mesh.userData.baseTint||new THREE.Color(1,1,1)).multiplyScalar(.23+.0077*state.hp);
  }
  applyBarCuts(){
   const meshes=[];
@@ -155,7 +156,7 @@ export class PublicParks {
    state.hp=hp;
    (changed??=new Set()).add(id);
    for(const mesh of state.labels){
-    mesh.visible=hp>0;mesh.material.color.setScalar(.23+.0077*hp);
+    mesh.visible=hp>0;mesh.material.color.copy(mesh.userData.baseTint||new THREE.Color(1,1,1)).multiplyScalar(.23+.0077*hp);
    }
   }
   if(changed)for(const [mesh,batch] of this.batches){
@@ -209,7 +210,8 @@ export class PublicParks {
   this.key=key;
   this.impacts.clear();restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
-  this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
+  this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();if(o.userData.footballMaterial)o.material.dispose();});
+  this.footballGroup=null;
   this.batches.clear();this.fixtures.clear();this.debris=null;
   this.lines=null;this.signs=[];this.root.clear();
   if(!rows.some(row=>row.kind==='beach')){
@@ -223,7 +225,9 @@ export class PublicParks {
     this.fixtures.set(part.id,{part,hp,labels:[]});
    }
    const group=new THREE.Group();group.name=row.label;this.root.add(group);
-   if(row.kind==='beach'&&typeof window!=='undefined'){
+   if(row.modelKey==='football-field'){
+    this.footballGroup={group,row,installed:false};
+   }else if(row.kind==='beach'&&typeof window!=='undefined'){
     for(const type of Object.keys(beachFiles)){
      const parts=row.colliders.filter(part=>part.type===type);
      if(parts.length)pending.push(this.beach(group,type,parts));
@@ -237,6 +241,41 @@ export class PublicParks {
   if(this.barFracture)this.applyBarCuts();
   this.applyImpacts();
   this.beachReady=Promise.all(pending);
+ }
+ updateFootballRange(player,radius){
+  const entry=this.footballGroup;
+  if(!entry||typeof window==='undefined')return;
+  const [b,s]=entry.row.bounds;
+  const distance=Math.hypot(Math.max(b[0]-player.x,0,player.x-b[0]-s[0]),Math.max(b[2]-player.z,0,player.z-b[2]-s[2]));
+  entry.group.visible=distance<radius;
+  if(entry.installed||entry.loading||distance>Math.min(radius+20,100))return;
+  entry.loading=true;
+  this.footballAsset??=(async()=>{
+   const base='/assets/polyhaven/residential/';
+   const response=await fetch(base+'manifest.json');
+   if(!response.ok)throw Error('Football manifest '+response.status);
+   const manifest=await response.json(),record=manifest.files?.find(f=>f.file==='football-field-png.glb'&&f.sha256===entry.row.modelHash);
+   if(!record)throw Error('Football model identity mismatch');
+   return (await loadVerifiedModel(base,record,[],{reliable:true})).scene;
+  })();
+  this.footballAsset.then(template=>{
+   if(this.footballGroup!==entry||entry.group.parent!==this.root)return;
+   const model=template.clone(true);model.position.set(...entry.row.position);
+   const parts=new Map(entry.row.colliders.map(p=>[p.node,p]));
+   model.traverse(o=>{
+    if(!o.isMesh)return;
+    o.receiveShadow=true;o.castShadow=o.name!=='pitch';
+    const part=parts.get(o.name);
+    if(!part)return;
+    o.material=o.material.clone();o.userData.footballMaterial=true;o.userData.baseTint=o.material.color.clone();
+    this.label(o,part);
+   });
+   entry.group.add(model);entry.installed=true;
+  }).catch(error=>{
+   console.warn('Football field could not load',error);
+   // Do not issue another download from every render frame.
+   entry.loading=true;this.footballAsset=null;
+  });
  }
  barSign(group,bar){
   if(typeof document==='undefined')return;

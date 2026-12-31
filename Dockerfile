@@ -128,7 +128,7 @@ RUN python scripts/build_server_geometry.py --output /build/server-geometry \
 FROM python:3.13-slim-bookworm
 WORKDIR /app
 COPY --from=server-geometry /build/server-geometry/ /app/
-COPY round_hit.py world_damage.py harbor_fracture.py world_rubble.py police_duty.py police_reserve.py police_transport.py gunfire_evasion.py construction_work.py town_growth.py residential_parking.py public_parking.py frontier.py flight.py server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py police_station.py fire_station.py fire_service.py house_fire.py fire_sites.py service_fire.py world_weather.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py house_furnishings.py house_routes.py house_routines.py city_life.py park_life.py public_life.py beach_bar.py beach_volley.py beach_match.py public_transit.py village_assets.py /app/
+COPY round_hit.py world_damage.py harbor_fracture.py world_rubble.py police_duty.py police_reserve.py police_transport.py gunfire_evasion.py construction_work.py town_growth.py residential_parking.py public_parking.py frontier.py flight.py server.py updater_api.py wall_damage.py world_capture.py hotel_lobby.py game_accounts.py room_models.py free_world.py police_station.py fire_station.py fire_service.py house_fire.py fire_sites.py service_fire.py world_weather.py free_terrain.py free_traffic.py traffic_flow.py vehicle_handling.py vehicle_dynamics.py vehicle-handling.json vehicle_service.py medical_service.py hospital_damage.py service_damage.py village_maintenance.py village.py village_event.py village_structure.py residential_expansion.py house_furnishings.py house_routes.py house_routines.py city_life.py park_life.py public_life.py beach_bar.py beach_volley.py beach_match.py public_transit.py village_assets.py /app/
 COPY tactical_ops.py world_socket.py world_sync.py drive_input.py free_combat.py vehicle_prediction.py world_impact_store.py /app/
 COPY web/ /app/web/
 COPY --from=vehicle-audio /build/vehicle-audio /app/web/assets/vehicle-audio
@@ -148,6 +148,8 @@ COPY optional-player-avatars/ /tmp/optional-player-avatars/
 COPY scripts/bundle_player_avatars.py /tmp/bundle_player_avatars.py
 RUN python -u /tmp/bundle_player_avatars.py /tmp/optional-player-avatars /app/web/assets/avatars/data /app/web/engine/player_avatar_manifest.json && rm -rf /tmp/optional-player-avatars /tmp/bundle_player_avatars.py
 COPY --from=door-converted /build/polyhaven /app/web/assets/polyhaven/
+COPY optional-residential/ /app/web/assets/polyhaven/residential/
+RUN python -c "from residential_expansion import load_profiles; assert len(load_profiles('/app/web/assets/polyhaven')) == 4"
 # Local detail models overlay the prepared assets without rebuilding them.
 COPY optional-vehicles/school-bus/school-bus.glb /app/web/assets/polyhaven/vehicles/
 COPY optional-vehicles/titan/titan-lod0.glb optional-vehicles/titan/titan-lod1.glb /app/web/assets/polyhaven/vehicles/

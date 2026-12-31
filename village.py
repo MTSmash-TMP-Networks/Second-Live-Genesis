@@ -172,6 +172,8 @@ def make_scenery(terrain=None,native_profiles=None):
             rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':variant,'modelKey':key,'fit':dict(fit),
                          'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
                          'bounds':[[left,0,z-size[2]/2],size],'hp':100})
+    from residential_expansion import house_rows, pitch_row, clear_plot
+    additions=[r for r in house_rows(native_profiles) if clear_plot(terrain,r['bounds'])]
     rng=random.Random(41927)
     def tree(x,z):
         height=round(rng.uniform(7,12),2);width=round(rng.uniform(.65,1.15),2)
@@ -220,8 +222,11 @@ def make_scenery(terrain=None,native_profiles=None):
             b,s=row['bounds'];b[1]=round(terrain.height(b[0]+s[0]/2,b[2]+s[2]/2),4)
     # Do not renumber any trees when a native building has a deeper plot.
     # Only suppress scenery intersecting the actual native parcel.
+    rows.extend(additions)
     if native_profiles:
         occupied=[r['bounds'] for r in rows if r['kind']!='tree']
+        pitch=pitch_row(native_profiles)
+        if pitch and clear_plot(terrain,pitch['bounds']):occupied.append([pitch['bounds'][0],[pitch['bounds'][1][0],20.,pitch['bounds'][1][2]]])
         rows=[r for r in rows if r['kind']!='tree' or not any(overlap(*r['bounds'],*box) for box in occupied)]
     return rows
 
@@ -248,7 +253,7 @@ class Village:
                 # reset the saved damage/regrowth data of existing tree IDs.
                 if terrain is not None and clear_road_tree(terrain.doc,row):continue
                 key=row['id'];b,s=row['bounds']
-                if row.get('fit',{}).get('nativeOnly'):
+                if row.get('fit',{}).get('nativeOnly') and not row['fit'].get('expansion'):
                     # Do not put an enlarged original building through an
                     # existing user construction outside the previous parcel.
                     side=int(key.split('-')[1]);center_z=b[2]+s[2]/2

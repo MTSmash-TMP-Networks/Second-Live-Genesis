@@ -18,6 +18,7 @@ import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNative
 // Vertex ranges in the four prepared CC0 assemblies. Verify the source bounds
 // and exact triangle counts before separating a leaf; arbitrary custom models
 // are left intact and use the fitted procedural door instead.
+const RESIDENTIAL_KEYS=['residence-deck','residence-terrace','residence-concept'];
 const DOOR_RANGES={
  'house-a':{'MI_Trim_MetalConcrete':[0,980,980,676]},
  'house-b':{'MI_Trim_MetalConcrete':[0,980,980,676]},
@@ -400,6 +401,12 @@ export class VillageView{
  }
  updateRange(player,radius){
   this.constructionRoot.visible=!!this.constructionRow&&villageBoundsDistance(this.constructionRow.bounds,player)<radius;
+  // The new real buildings are streamed only on approach, never loaded
+  // with the initial hotel scene or duplicated per NPC.
+  this.parks.updateFootballRange(player,radius);
+  const local=[...this.buildings.values()].filter(e=>RESIDENTIAL_KEYS.includes(e.key)&&!this.modelRequested.has(e.key)&&villageBoundsDistance(e.row.bounds,player)<Math.min(90,radius+20))
+   .sort((a,b)=>villageBoundsDistance(a.row.bounds,player)-villageBoundsDistance(b.row.bounds,player));
+  if(local.length)this.loadModels(local.map(e=>e.key));
   // Cull entire distant buildings, including hidden damage fragments and
   // door leaves, without touching authoritative colliders or damage state.
   for(const e of this.buildings.values()){
@@ -438,7 +445,7 @@ export class VillageView{
   }
  }
  loadModels(requested=['house-a','house-b','shop-a','shop-b']){
-  const keys=requested.filter(key=>['house-a','house-b','shop-a','shop-b'].includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key));
+  const keys=requested.filter(key=>['house-a','house-b','shop-a','shop-b',...RESIDENTIAL_KEYS].includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key));
   for(const key of keys)this.modelRequested.add(key);
   if(!keys.length)return this.modelQueue;
   // One decoder queue per existing model bank. Foreground preparation can
@@ -451,12 +458,13 @@ export class VillageView{
   const json=async url=>{try{const r=await fetch(url,{cache:'no-store'});return r.ok?await r.json():null;}catch{return null;}};
   const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),this.originalOnly?Promise.resolve(null):json('/assets/village/manifest.json')]);
   const files=new Map((city?.format==='world-models-v1'&&Array.isArray(city.files)?city.files:[]).filter(f=>/^(house-a|house-b|shop-a|shop-b)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
+  const expansion=keys.some(k=>RESIDENTIAL_KEYS.includes(k))?await json('/assets/polyhaven/residential/manifest.json'):null;
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   // Sequential decoding caps texture memory and avoids four simultaneous
   // expensive browser loads. Existing facades stay visible until ready.
   for(const key of keys){
    this.modelStatus[key]='loading';
-   const file=key+'-png.glb',record=files.get(file);
+   const file=key+'-png.glb',isExpansion=RESIDENTIAL_KEYS.includes(key),record=isExpansion?expansion?.files?.find(f=>f.file===file):files.get(file);
    const attempts=this.originalOnly?(record?[true]:[]):record?[true,false]:[false];
    let error='';
    for(const isCity of attempts){
@@ -464,9 +472,9 @@ export class VillageView{
     try{
      let gltf;
      if(isCity){
-      gltf=await loadVerifiedModel('/assets/polyhaven/world-models/',record,city.compressed_files,{loader});
+      gltf=await loadVerifiedModel(isExpansion?'/assets/polyhaven/residential/':'/assets/polyhaven/world-models/',record,isExpansion?[]:city.compressed_files,{loader,reliable:isExpansion});
      }else gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
-     const model=isCity?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
+     const model=isCity&&!isExpansion?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
      if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
      // Only native architectural glazing shares the vehicle probe.
@@ -477,7 +485,7 @@ export class VillageView{
       m.envMap=streetReflection();m.envMapIntensity=.54;
       this.windowGlass.add(m);
      });
-     const measured=measureBuildingEnvelope(model);
+     const measured=isExpansion?null:measureBuildingEnvelope(model);
      this.assetBank.set(key,{model,box,size,city:isCity,measured,hash:isCity?record.sha256:null});this.modelStatus[key]=isCity?'ready'+(record.provider==='local-licensed'?' (lokal)':''):'legacy';
      if(isCity)delete this.modelErrors[key];else if(error)this.modelErrors[key]=error;
      for(const entry of this.buildings.values())if(entry.key===key)this.installModel(entry);
@@ -497,13 +505,27 @@ export class VillageView{
   const clone=asset.model.clone(true),placed=new THREE.Group(),wrapper=new THREE.Group();
   placed.name='Original GLB '+entry.key;placed.position.set(min[0]+s[0]/2,min[1],min[2]+s[2]/2);wrapper.rotation.y=front*Math.PI/2;
   const floor=row.fit?.entrance?.floor??s[1]*.025;
-  const fitted=Number.isFinite(row.fit?.nativeScale)
+  const fitted=row.fit?.expansion?clone:Number.isFinite(row.fit?.nativeScale)
     ?fitOriginalBuilding(clone,row.fit.nativeScale,[0,0,0],floor,asset.measured)
     :fitBuildingShell(clone,[s[2],s[1],s[0]],[0,0,0],floor,asset.measured);
   // The cut is performed in the fitted canonical coordinate system,
   // before the entire building is rotated and placed on its street plot.
   const apertureGeometry=applyNativeAperture(fitted,row.fit?.apertureRepair);
-  if(row.kind==='house'&&row.fit?.nativeWalk)fitHouseEntrance(fitted,floor);
+  if(row.fit?.generatedDoor){
+   const d=row.fit.entrance,leaf=new THREE.Group();
+   leaf.name='front_door';leaf.position.set(d.x-d.width/2,d.floor,d.z);
+   this.box(leaf,[d.width/2,(d.height-d.floor)/2,0],[d.width,d.height-d.floor,.075],this.entryWood);
+   this.box(leaf,[d.width*.85,(d.height-d.floor)*.48,.065],[.12,.06,.10],this.entryMetal);
+   fitted.add(leaf);
+  }
+  for(const item of row.fit?.nativeObstacles||[]){
+   if(!item.generated)continue;
+   const [b,s]=item.bounds,[hx,hz]=item.hinge;
+   const geo=new THREE.BoxGeometry(...s);geo.translate(b[0]+s[0]/2-hx,s[1]/2,b[2]+s[2]/2-hz);
+   const leaf=new THREE.Mesh(geo,this.entryWood);leaf.name=item.node;leaf.position.set(hx,b[1],hz);
+   leaf.castShadow=true;leaf.receiveShadow=true;fitted.add(leaf);apertureGeometry.push(geo);
+  }
+  if(row.kind==='house'&&row.fit?.nativeWalk&&!row.fit?.expansion)fitHouseEntrance(fitted,floor);
   wrapper.add(fitted);placed.add(wrapper);placed.userData.buildingFit=fitted.userData.buildingFit;
   // No floor, facade, sign, window, furniture or replacement door meshes.
   // Keep the entire downloaded scene and the source material assignments.
@@ -515,7 +537,7 @@ export class VillageView{
   this.buildingRoot.add(entry.mask.cuts);
   entry.mask.cuts.visible=!!entry.mask.rim||!!entry.mask.cuts.geometry?.attributes.position?.count;
   this.buildingRoot.add(placed);entry.imported=placed;
-  entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1});
+  entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1,names:row.fit?.expansion?['front_door']:null,surveyed:!!row.fit?.expansion});
   // The GLB leaf origin sits on the hinge pin. Keep its child handle
   // attached and the jamb static when partitioning the batch.
   entry.roomDoorRigs=new Map();

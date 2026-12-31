@@ -96,7 +96,7 @@ const source=readFileSync('web/game.js','utf8');
 const selector=source.slice(source.indexOf('function chooseWeapon(id){'),source.indexOf('function arsenal()'));
 const elements=new Map(),$=id=>{if(!elements.has(id))elements.set(id,{textContent:'',hidden:true,dataset:{},onclick(){}});return elements.get(id);};
 let complete;
-const context={$,weaponSelectionIntent:0,freeState:{life:1},weaponCycle:['none','pistol'],weaponIds:['pistol','launcher'],
+const context={$,tacticalArena:null,weaponSelectionIntent:0,freeState:{life:1},weaponCycle:['none','pistol'],weaponIds:['pistol','launcher'],
  weaponNames:{pistol:'M9',launcher:'Panzerfaust'},renderer:{ensureWeaponModel:()=>new Promise(r=>complete=r)},started:true,studioOpen:false,
  held:null,posture:null,lobbyState:null,lobbyTransition:false,freeHeld:null,equipped:null,reloadId:null,reloadLeft:0,
  weaponModelReady:id=>id!=='pistol'||context.ready,isAutomaticWeapon:()=>false,ready:false,
@@ -113,3 +113,5 @@ context.ready=false;context.chooseWeapon('pistol');context.freeState={life:2};co
 assert.equal(context.equipped,'launcher','late download crossed world/session boundary');
 assert.ok(!source.includes("button.disabled=id!=='none'&&(!weaponModelReady(id)"),'inventory must not disable retry');
 console.log('Actual inventory selection retries and respects later choice / new world');
+
+const selected=[];context.tacticalArena={select:id=>selected.push(id)};context.chooseWeapon('pistol');assert.deepEqual(selected,['pistol']);assert.equal(context.equipped,'launcher','Tactical selection changed Free World equipment');

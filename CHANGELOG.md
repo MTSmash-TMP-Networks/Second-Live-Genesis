@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.2
+
+- Drei zusätzliche, lizenzierte Häuser mit eigener Einrichtung, Lichtkreisen,
+  animierten Eingängen und bestehendem persistentem Villageschadenssystem.
+- Fußballplatz mit einzeln reparierbaren Segmenten, ohne duplizierte Straßen.
+- Originaltexturen, vorbereitete Geometriebatches und bedarfsgesteuertes Laden.
+- Überprüfte Modellidentitäten sowie neue Server- und WebGL-Regressionstests.
+
 ## 0.17.1
 
 - Tactical Ops: shared server-authoritative 5v5 match with human slots, NPC replacement on entry/exit, authenticated portal lease, round synchronization, validated input sequences, shot events, local movement prediction and remote interpolation. No persistent arena state or extra Free World actors.

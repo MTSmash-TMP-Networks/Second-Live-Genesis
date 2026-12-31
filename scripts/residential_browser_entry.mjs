@@ -1,0 +1,43 @@
+import * as THREE from 'three';
+import {VillageView} from '../web/engine/village.js';
+const check=(condition,message)=>{if(!condition)throw Error(message);};
+window.runResidential=async(rows)=>{
+ const scene=new THREE.Scene();
+ const view=new VillageView(scene,{deferModels:true});
+ view.set(rows,[]);
+ const houses=rows.filter(r=>r.kind==='house');
+ const result=[];
+ await view.loadModels(houses.map(r=>r.modelKey));
+ const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(480,270);renderer.setPixelRatio(1);
+ scene.add(new THREE.HemisphereLight(0xfff5e5,0x646e79,3));
+ const sun=new THREE.DirectionalLight(0xffffff,3);sun.position.set(-80,50,-40);scene.add(sun);
+ const camera=new THREE.PerspectiveCamera(54,480/270,.1,220);
+ for(const row of houses){
+  const entry=view.buildings.get(row.id);check(entry.imported,'Original not loaded: '+row.modelKey+' '+view.modelErrors[row.modelKey]);
+  check(entry.nativeDoors?.length===1,'Missing animated entrance '+row.modelKey+' '+entry.nativeDoors?.length);
+  check(row.rooms.length&&row.interior.length,'Missing interior');
+  const pivot=entry.nativeDoors[0].pivot;
+  row.door.open=true;view.syncDoors(rows,[row.id]);view.step(1);
+  check(Math.abs(pivot.rotation.y)>.9,'Door does not move '+row.modelKey);
+  const [b,s]=row.bounds;view.updateRange({x:b[0]-7,z:b[2]+s[2]/2},42);
+  camera.position.set(b[0]-12,4,b[2]+s[2]*.8);camera.lookAt(b[0]+s[0]/2,2.1,b[2]+s[2]/2);
+  renderer.render(scene,camera);check(renderer.getContext().getError()===0,'WebGL error '+row.modelKey);
+  const ray=new THREE.Raycaster(new THREE.Vector3(row.door.front-2,row.door.floor+1,row.door.z),new THREE.Vector3(1,0,0),0,Math.abs(row.door.bounds[0][0]-row.door.front)+2.5);
+  const hits=ray.intersectObject(entry.imported,true).filter(h=>h.object.visible);
+  check(!hits.length,'Open entrance is visually blocked '+row.modelKey);
+  for(const [id,p] of entry.roomDoorRigs){row.roomDoors[id].open=true;view.syncDoors(rows,[row.id]);view.step(1);check(Math.abs(p.rotation.y)>.9,'Interior door stays closed');}
+  result.push({key:row.modelKey,triangles:renderer.info.render.triangles,doorAngle:pivot.rotation.y,entryHit:hits[0]?.distance??null});
+ }
+ const field=rows.find(r=>r.modelKey==='football-field');
+ view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);
+ await view.parks.footballAsset;
+ await new Promise(r=>setTimeout(r,50));
+ const entry=view.parks.footballGroup;check(entry.installed,'Pitch not installed');
+ const fixture=field.colliders.find(p=>view.parks.fixtures.get(p.id)?.labels.length);
+ check(fixture,'No damage-bound fixture');
+ const mesh=view.parks.fixtures.get(fixture.id).labels[0];
+ view.parks.setDamage({[fixture.id]:0},{});check(!mesh.visible,'Destroyed field fixture stays visible');
+ view.parks.setDamage({},{});check(mesh.visible,'Repaired field fixture did not return');
+ result.push({key:'football-field',fixtures:field.colliders.length});
+ renderer.dispose();return result;
+};

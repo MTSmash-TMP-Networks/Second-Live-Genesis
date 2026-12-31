@@ -95,6 +95,12 @@ class ParkLife:
                 fixed.append(b)
                 self.add_lamp(row,fixed[:-1]+trees+roads+swept)
                 break
+        from residential_expansion import pitch_row, clear_plot
+        pitch=pitch_row(world.native_buildings.get('village',{}))
+        if pitch and clear_plot(world.terrain,pitch['bounds']) and not any(intersects(pitch['bounds'],o,.2) for o in fixed+roads+swept):
+            self.parks[pitch['id']]=pitch
+            v.rows[pitch['id']]=pitch
+            v.park_parts.update((p['id'],p) for p in pitch['colliders'])
 
     def add_lamp(self,row,obstacles):
         # Use the already pooled street lights, collision and damage system.
