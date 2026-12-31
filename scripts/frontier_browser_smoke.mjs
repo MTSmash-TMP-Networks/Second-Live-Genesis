@@ -43,6 +43,23 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   const view=new FreeWorldView({deferModels:true});
   view.setTerrain(doc,visual);
   const {coast}=view,airport=coast.sites.getObjectByName('Flugplatz').geometry;
+  const hangar=coast.sites.getObjectByName('Flugplatz'),base=coast.sites.getObjectByName('Militärbasis');
+  check(hangar.material.map?.isDataTexture && hangar.material.map===base.material.map,'shared facade tile');
+  for(const [mesh,limit] of [[hangar,6800],[base,13500]]){
+   const g=mesh.geometry;
+   check(!Array.isArray(mesh.material)&&!g.groups.length&&(g.index?.count??g.attributes.position.count)<=limit*3,'one bounded batch per site');
+   for(const name of ['position','normal','color','uv']){
+    const attr=g.attributes[name];
+    check(attr.count===g.attributes.position.count&&attr.array.every(Number.isFinite),'invalid '+name+' on '+mesh.name);
+   }
+  }
+  coast.sites.updateWorldMatrix(true,true);
+  for(const [mesh,x,z,dir,span,depth] of [[base,31,gate[3],1,4,8],[hangar,-30,-117,-1,6,12]]){
+   for(const height of [.25,1.66,4.35])for(const offset of [-span,0,span]){
+    const ray=new THREE.Raycaster(new THREE.Vector3(x,height,z+offset),new THREE.Vector3(dir,0,0),0,depth);
+    check(!ray.intersectObject(mesh,false).length,'obstructed entrance '+mesh.name);
+   }
+  }
   const bridge=coast.water.getObjectByName('Airfield bridge');
   const radar=coast.sites.getObjectByName('Radar'),sock=coast.sites.getObjectByName('Windsack');
   const bridgeBefore=bridge.instanceMatrix.array.slice(),colorBefore=airport.attributes.color.array.slice();
@@ -199,6 +216,8 @@ try{
  for(const [name,...args] of [
   ['airport',[8,18,-84],[-19,2,-120]],['helicopter',[4,3.8,-111],[12,1.1,-117]],
   ['plane',[-58,3.4,-130],[-66,1.4,-136]],['base',[23,4,121],[48,2,122]],
+  ['hangar',[-17,4,-111],[-42,3,-117]],['barracks',[48,2,127],[55,2.4,113]],
+  ['tower',[-19,6,-122],[-9,7,-110]],
   ['turnoff',[.3,2.1,136],[8,1.64,122]],
   ['waterfall',[-124,3,-80],[-148,11,-82]],['bridge',[-14,4,-78],[1,.35,-90]],
   ['estuary',[161,18,-31],[130,1,-65]],['sea',[184,2,25],[269,3,14]],
@@ -211,6 +230,6 @@ try{
  await page.evaluate(()=>window.drawHotelPreview());
  await page.evaluate(()=>window.finish());
  assert.deepEqual(errors,[]);
- console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 14 views / hotel window before and after the atlas / both pilots / cleanup');
+ console.log('FreeWorldView verified in Chromium. Matching surface samples',count,'/ 17 views / hotel window before and after the atlas / both pilots / cleanup');
 }finally{await browser.close();}
 

@@ -6,11 +6,13 @@ on:
       - 'optional-npcs/**'
       - 'village.py'
       - 'web/engine/character.js'
+      - 'web/engine/avatar_room_pose.js'
       - 'web/engine/realistic_character.js'
       - 'web/engine/free_world.js'
       - 'web/engine/npc*'
       - 'scripts/*npc*.py'
       - 'scripts/npc_presence*.mjs'
+      - 'scripts/npc_staff_fit_smoke.mjs'
       - 'scripts/debian_native_build.py'
       - 'Dockerfile'
       - 'tests/test_npc_addon.py'
@@ -36,6 +38,8 @@ jobs:
       - run: |
           node_modules/.bin/esbuild scripts/npc_presence_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/npc-presence.mjs
           node /tmp/npc-presence.mjs /tmp/npc-stage
+          node_modules/.bin/esbuild scripts/npc_staff_fit_smoke.mjs --bundle --platform=node --format=esm --outfile=/tmp/staff-fit.mjs
+          node /tmp/staff-fit.mjs
           node_modules/.bin/esbuild scripts/npc_presence_browser_entry.mjs --bundle --platform=browser --format=esm --outfile=/tmp/npc-browser.js
       - run: npx playwright-core install --with-deps chromium
       - run: node scripts/npc_presence_browser_smoke.mjs /tmp/npc-stage /tmp/npc-browser.js

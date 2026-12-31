@@ -168,7 +168,27 @@ console.log('Start and stop transition:',{transitionLow,transitionHigh});
 // Run a real skinned NPC through a shot reaction and back to idle. The
 // transform-only worker must match the synchronous mixer on every frame.
 const runtime=new NpcGaitRuntime();
-runtime.register('resident',serializeNpcGaitPlan(r.gaitPlan));
+// Exercise the structured-clone boundary used by postMessage. Every original
+// key must survive on both sides, including the locally generated sprint.
+const residentPlan=structuredClone(serializeNpcGaitPlan(r.gaitPlan));
+assert.equal(residentPlan.clips.length,r.gaitPlan.clips.length);
+for(const [i,clip] of r.gaitPlan.clips.entries()){
+ const packet=residentPlan.clips[i];
+ assert.equal(packet.tracks.length,clip.tracks.length);
+ const decoded=THREE.AnimationClip.parse(packet);
+ for(const [j,track] of clip.tracks.entries()){
+  const parsed=decoded.tracks[j],wire=packet.tracks[j];
+  assert.equal(parsed.ValueTypeName,track.ValueTypeName);
+  assert.equal(parsed.getInterpolation(),track.getInterpolation());
+  for(const key of ['times','values']){
+   assert.ok(ArrayBuffer.isView(wire[key]));
+   assert.notEqual(wire[key].buffer,track[key].buffer);
+   assert.equal(wire[key].byteLength,wire[key].buffer.byteLength);
+   assert.deepEqual(parsed[key],track[key]);
+  }
+ }
+}
+runtime.register('resident',residentPlan);
 for(const lag of [0,.07]){
  const motion=new VillageNpcMotion();
  for(let i=0;i<30;i++){
