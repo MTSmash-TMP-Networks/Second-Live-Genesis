@@ -29,9 +29,10 @@ def main():
                            damaged_round=True,late_every=20,complex_hulls=complex_hulls,runtime_gc=True,
                            nearby_npcs=args.nearby_npcs)
                 result['trial']=trial
+                # At least two full seconds with four or more NPCs inside 10 m.
                 success=(result['tick']['maxMs']<50 and result['cpuTick']['maxMs']<50
                          and result['ticksOver50Ms']==0 and result['cpuTicksOver50Ms']==0
-                         and (not args.nearby_npcs or result['fixture']['ticksWithFourNearby']>0))
+                         and (not args.nearby_npcs or result['fixture']['ticksWithFourNearby']>=40))
                 result['budgetPassed']=success
                 print(f"Trial {trial} {weather} | frames {result['fixture']['frames']} | "
                       f"p99 {result['tick']['p99Ms']} ms | max {result['tick']['maxMs']} ms | "

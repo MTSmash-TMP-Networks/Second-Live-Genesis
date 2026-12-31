@@ -186,6 +186,8 @@ class Terrain(HeightField):
                 -H<=z<=self.doc.get('south',H) and frontier.wet_area(x,z) and self.height(x,z)<frontier.COAST['level']-.025):
             return frontier.COAST['level']
         for lake in self.doc['lakes']:
+            # Exact rejection outside the ellipse, including the dry edge.
+            if abs(x-lake['x'])>=abs(lake['rx']) or abs(z-lake['z'])>=abs(lake['rz']):continue
             if lake_radius(x,z,lake)<1 and self.height(x,z)<lake['level']-.025:return lake['level']
         return 0.
     def max_height(self,b,s):

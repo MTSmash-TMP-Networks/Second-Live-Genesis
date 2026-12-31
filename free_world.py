@@ -1368,10 +1368,16 @@ class FreeWorld:
         return self._solid_index
     def solid_boxes(self):
         for b in self.solid_rows():yield b['bounds']
+    def placement_actors(self):
+        # Same order and live-resident rule as the network snapshot. Under
+        # the world lock, placement only reads positions and stances.
+        yield from self.players.values()
+        for npc in self.village.npcs:
+            if npc['hp']>0:yield npc
     def regrow_village(self):
         def occupied():
             for b in self.blocks.values():yield block_bounds(b)
-            for r in [*self.players.values(),*self.village.snapshot()]:
+            for r in self.placement_actors():
                 yield self.body_box(r['position'])
             yield from self.growth.clearance
             for b in self.village.structure.solids():yield b['bounds']
@@ -2210,7 +2216,7 @@ class FreeWorld:
         need(not self.park_life.reserved(b,s),'Öffentlicher Freizeitbereich oder Fußweg bleibt frei',409)
         need(not any(overlap(b,s,*area) for area in self.public_transit.reserved),'Bushaltestelle und Zufahrt bleiben frei',409)
         need(not self.traffic.build_blocked(b,s),'Fahrzeug im Stellplatz',409)
-        for other in [*self.players.values(),*self.village.snapshot()]:
+        for other in self.placement_actors():
             need(not overlap(b,s,*self.body_box(other['position'],1.6)),'Spieler im Stellplatz',409)
 
     def build(self,player,row,data,now):
@@ -2528,7 +2534,7 @@ class FreeWorld:
             repairs=structure.by_building[key] if whole else [part]
             need(any(p['stage']>0 for p in repairs),'Gebaeudeteil bereits intakt',409)
             occupied=[block_bounds(b) for b in self.blocks.values()]
-            occupied += [self.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6) for r in [*self.players.values(),*self.village.snapshot()]]
+            occupied += [self.body_box(r['position'],1.12 if r.get('stance')=='crouch' else 1.6) for r in self.placement_actors()]
             need(not any(prism_overlap(*box,p) for p in repairs if p['stage']>=4 for box in occupied),'Wiederaufbau blockiert: Spieler oder Bauobjekt im Gebaeudeteil',409)
             need(not any(self.traffic.build_blocked(*p['bounds']) for p in repairs if p['stage']>=4),'Wiederaufbau blockiert: Fahrzeug im Gebaeudeteil',409)
             notice=structure.repair(part,whole)
@@ -2569,7 +2575,7 @@ class FreeWorld:
                         if o['id']==b['id'] or o['hp']<=0:continue
                         op,os=block_bounds(o)
                         if abs(op[1]+os[1]-pos[1])<.0001 and all(pos[j]<op[j]+os[j] and pos[j]+size[j]>op[j] for j in (0,2)):supported=True
-                    if not occupied and supported and pos[1]+.002>=terrain_top and not any(prism_overlap(pos,size,o) for o in self.village.solids()) and not any(overlap(pos,size,*self.body_box(r['position'])) for r in [*self.players.values(),*self.village.snapshot()]):cell,dims,pose=tc,td,tp
+                    if not occupied and supported and pos[1]+.002>=terrain_top and not any(prism_overlap(pos,size,o) for o in self.village.solids()) and not any(overlap(pos,size,*self.body_box(r['position'])) for r in self.placement_actors()):cell,dims,pose=tc,td,tp
                 except CaptureError:pass
         with closing(sqlite3.connect(self.path)) as db,db:db.execute('UPDATE blocks SET hp=?,cell=?,dims=?,pose=?,version=version+1 WHERE id=?',(hp,json.dumps(cell),json.dumps(dims),json.dumps(pose) if pose else None,b['id']))
         previous=block_bounds(b)

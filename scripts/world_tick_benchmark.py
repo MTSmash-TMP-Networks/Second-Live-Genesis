@@ -199,6 +199,9 @@ def run(frames=120, fresh_solids=False, profile=False, clustered=False, assets=N
             ticks.append((time.perf_counter() - started) * 1000)
             phases.append({'frame':index+1, 'ms':round(ticks[-1],3),
                            'threadMs':round(cpu_ticks[-1],3), **world.simulation_timing})
+            if ticks[-1]>=50 or cpu_ticks[-1]>=50:
+                phases[-1].update(npcCount=len(world.village.npcs),
+                                  maintenanceCrew=sum(bool(n.get('maintenanceRole')) for n in world.village.npcs))
             if nearby_npcs:
                 count=sum(n['hp']>0 and not n.get('medicalInCar') and
                           math.dist(n['position'],car['position'])<=10. for n in world.village.npcs)

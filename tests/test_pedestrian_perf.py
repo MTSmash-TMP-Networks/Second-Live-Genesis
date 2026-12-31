@@ -15,6 +15,15 @@ class Crowd(list):
 
 
 class PedestrianProbeTests(unittest.TestCase):
+    def test_placement_needs_no_motion_snapshot(self):
+        from free_world import FreeWorld
+        player={'position':[1.,0.,1.],'hp':0}
+        self.world.players['test']=player
+        self.crowd.append({'hp':0})
+        self.assertEqual(list(FreeWorld.placement_actors(self.world)),[player,self.walker])
+        self.walker['hp']=0
+        self.assertEqual(list(FreeWorld.placement_actors(self.world)),[player])
+
     def test_evade_uses_one_live_crowd_per_segment_and_checks_midpoints(self):
         from tests.test_traffic_performance import flat_world
         world=flat_world()

@@ -36,9 +36,9 @@ jobs:
       - name: Check physical and behavioural parity
         run: |
           python -m unittest tests.test_server_geometry tests.test_traffic_performance tests.test_maintenance_search_budget tests.test_suspension_parity tests.test_ground_profile tests.test_pedestrian_perf tests.test_realtime_npc_traffic
-      - name: Measure every tick in three rain and snow runs
+      - name: Measure every tick in five rain and snow runs
         shell: bash
         run: |
           args=()
           if [[ '${{ matrix.scenario }}' == 'pedestrians' ]]; then args+=(--nearby-npcs); fi
-          python scripts/check_server_tick_budget.py --repeat 3 "${args[@]}"
+          python scripts/check_server_tick_budget.py --repeat 5 "${args[@]}"
