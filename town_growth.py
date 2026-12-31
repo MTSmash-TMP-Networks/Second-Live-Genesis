@@ -43,10 +43,13 @@ def roads_for(key):
 
 
 def house(world, key):
+    return house_from_profiles(world.native_buildings.get('village',{}),key)
+
+def house_from_profiles(profiles,key):
     front, z, *_ = LOTS[key]
     east = front > -65
     model = 'house-b' if east else 'house-a'
-    profile = world.native_buildings.get('village', {}).get(model, BUILDING_LAYOUT['village'][model])
+    profile = profiles.get(model, BUILDING_LAYOUT['village'][model])
     size = list(profile['size'])
     return dict(id=key, kind='house', modelKey=model, variant=3 if east else 0,
                 fit=dict(profile), hp=100, label='', bounds=[
@@ -65,6 +68,16 @@ def footprints(row):
     yield growth_bay(row['id'])['bounds']
     for r in row['roads']:
         yield road_box(r)
+
+
+def reserved_lots(profiles):
+    # The village is initialized BEFORE saved NPC projects are restored.
+    # Reserve completed, active and prospective plots, including their
+    # actual shell footprints and access roads. No NPC save is moved/reset.
+    for key in LOTS:
+        row=house_from_profiles(profiles,key)
+        yield row['bounds']
+        yield from footprints({**row,'roads':roads_for(key)})
 
 
 def intersects_area(box, other, margin=0.):
@@ -254,6 +267,9 @@ class TownGrowth:
         w = self.world
         fixed = [self.block_bounds(b) for b in w.blocks.values()]
         fixed.extend(b['bounds'] for b in w.village.structure.rows.values())
+        fixed.extend(b['visualBounds'] for b in w.village.structure.rows.values() if b.get('visualBounds'))
+        from residential_expansion import path_segments
+        fixed.extend(box for b in w.village.rows.values() for p in b.get('estatePaths',[]) for box in path_segments(p))
         fixed.extend(b['bounds'] for b in [w.medical.station, w.village.construction, w.police_station,
                     w.fire_station, w.traffic.service.station if w.traffic.service else None] if b)
         for key, spec in LOTS.items():

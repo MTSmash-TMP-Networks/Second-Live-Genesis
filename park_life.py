@@ -49,10 +49,13 @@ class ParkLife:
         self.by_side={}
         v=world.village
         v.park_parts={}
+        from residential_expansion import path_segments
+        self.estate_paths=[box for row in v.rows.values() for path in row.get('estatePaths',[]) for box in path_segments(path)]
         # Check the larger building footprints and existing player blocks,
         # not only currently intact collision faces.
         from free_world import block_bounds
-        fixed=[r['bounds'] for r in v.rows.values() if r['kind']!='tree']
+        fixed=[r['bounds'] for r in v.rows.values() if r['kind']!='tree']+[r['visualBounds'] for r in v.rows.values() if r.get('visualBounds')]
+        fixed.extend(b for r in v.rows.values() for b in r.get('estateClearance',[]))
         fixed += [block_bounds(b) for b in world.blocks.values()]
         fixed += [p['bounds'] for p in world.street_furniture.values()]
         fixed += [p['bounds'] for p in world.terrain.doc['frontier']['sites'].values()]
@@ -95,12 +98,27 @@ class ParkLife:
                 fixed.append(b)
                 self.add_lamp(row,fixed[:-1]+trees+roads+swept)
                 break
-        from residential_expansion import pitch_row, clear_plot
-        pitch=pitch_row(world.native_buildings.get('village',{}))
-        if pitch and clear_plot(world.terrain,pitch['bounds']) and not any(intersects(pitch['bounds'],o,.2) for o in fixed+roads+swept):
-            self.parks[pitch['id']]=pitch
-            v.rows[pitch['id']]=pitch
-            v.park_parts.update((p['id'],p) for p in pitch['colliders'])
+        from residential_expansion import pitch_row, available, nearby_sites, PITCH_CENTER, padded
+        profiles=world.native_buildings.get('village',{})
+        if 'football-field' in profiles:
+            from itertools import chain
+            with closing(sqlite3.connect(v.path)) as db:
+                saved=db.execute("SELECT x,z FROM residential_sites WHERE id='football-field'").fetchone()
+            for center in chain([saved] if saved else [],nearby_sites(*PITCH_CENTER,spacing=5,radius=12)):
+                pitch=pitch_row(profiles,center)
+                if not available(world.terrain,pitch['bounds'],fixed+roads+swept,.2):continue
+                self.parks[pitch['id']]=pitch;v.rows[pitch['id']]=pitch
+                v.park_parts.update((p['id'],p) for p in pitch['colliders'])
+                # Clear trees inside the actual selected field, including
+                # alternate placement for an existing occupied world.
+                parcel=padded(pitch['bounds'],2.0)
+                pitch['estateClearance']=[parcel]
+                for key in [k for k,r in v.rows.items() if r['kind']=='tree' and intersects(r['bounds'],parcel)]:
+                    v.rows.pop(key,None)
+                with closing(sqlite3.connect(v.path)) as db,db:
+                    db.execute('INSERT OR REPLACE INTO residential_sites VALUES(?,?,?)',('football-field',*center))
+                break
+            else:print('Kein freier Fußballplatz-Bauplatz',flush=True)
 
     def add_lamp(self,row,obstacles):
         # Use the already pooled street lights, collision and damage system.
@@ -160,7 +178,7 @@ class ParkLife:
                     paths=paths,colliders=parts,lane=lane,side=side,aisle=aisle,center=z)
 
     def reserved(self,b,s):
-        return any(intersects((b,s),area) for p in self.parks.values()
+        return any(intersects((b,s),area) for area in self.estate_paths) or any(intersects((b,s),area) for p in self.parks.values()
                                  for area in (p['bounds'],*p['paths']))
 
     def visit(self,npc,j,agenda):

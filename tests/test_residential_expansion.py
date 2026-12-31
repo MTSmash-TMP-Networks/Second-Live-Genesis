@@ -1,5 +1,6 @@
 import copy
 import tempfile
+import sqlite3
 import unittest
 from pathlib import Path
 from free_world import FreeWorld
@@ -58,4 +59,112 @@ class ResidentialExpansionTests(unittest.TestCase):
         self.assertFalse(any(prism_overlap([mid[0]-.2,.15,mid[2]-.2],[.4,1.6,.4],p) for p in field['colliders']))
         self.assertTrue(all(p['id'] in self.world.world_damage.groups for p in field['colliders']))
 
+    def test_upper_storeys_walk_with_normal_collision(self):
+        for row in self.houses:
+            b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side'];profile=row['fit']['nativeWalk']
+            self.assertTrue(any(r['storey']==1 for r in row['rooms']))
+            world=self.world;h=profile['base']
+            for x0,z0,x1,z1,top in profile['steps']:
+                x=cx+side*(z0+z1)/2;z=cz-side*(x0+x1)/2
+                y=world.village.walk_height(x,z,h)
+                self.assertAlmostEqual(y,top,places=3,msg=row['id'])
+                self.assertFalse(world.blocked([x,y,z]),(row['id'],x,y,z))
+                h=y
+            self.assertAlmostEqual(h,profile['upper'])
+            x0,z0,x1,z1,top=profile['steps'][-1]
+            for offset in (.05,.15,.25,.35,.45,.6):
+                x=cx+side*(z0-offset);z=cz-side*(x0+x1)/2
+                self.assertAlmostEqual(world.village.walk_height(x,z,h),profile['upper'],places=3)
+                self.assertFalse(world.blocked([x,h,z]),(row['id'],x,h,z))
+            for x0,z0,x1,z1,top in reversed(profile['steps']):
+                x=cx+side*(z0+z1)/2;z=cz-side*(x0+x1)/2
+                h=world.village.walk_height(x,z,h)
+                self.assertAlmostEqual(h,top,places=3,msg=row['id'])
+                self.assertFalse(world.blocked([x,h,z]),(row['id'],x,h,z))
+
+    def test_visual_footprints_tree_clearance_and_paths(self):
+        from residential_expansion import path_bounds,closest_point
+        from town_growth import reserved_lots,intersects_area
+        reserved=list(reserved_lots(self.profiles))
+        trees=[r['bounds'] for r in self.world.village.rows.values() if r['kind']=='tree']
+        walks=[p for r in self.houses for p in r['estatePaths'] if p['kind']=='sidewalk']
+        self.assertEqual(len(walks),1)
+        self.assertGreater(len(walks[0]['points']),3)
+        for row in self.houses:
+            visual=row['visualBounds']
+            self.assertTrue(all(not intersects_area(visual,b,1.49) for b in reserved))
+            self.assertFalse(any(intersects_area(b,t) for b in row['estateClearance'] for t in trees))
+            other=[r['visualBounds'] for r in self.houses if r is not row]
+            self.assertFalse(any(intersects_area(visual,b,1.49) for b in other))
+            path=next(p for p in row['estatePaths'] if p['kind']=='entrance')
+            self.assertFalse(any(intersects_area(path_bounds(path),b) for b in reserved+other))
+            self.assertAlmostEqual(path['points'][-1][1],row['door']['z'],places=4)
+            self.assertLess(__import__('math').dist(path['points'][0],closest_point(path['points'][0],walks[0]['points'])),.01)
+            self.assertGreaterEqual(path['width'],1.6)
+            # A normal walking avatar can traverse the outdoor connector.
+            for a,b in zip(path['points'],path['points'][1:]):
+                for i in range(10):
+                    x,z=(a[j]+(b[j]-a[j])*i/10 for j in range(2))
+                    self.assertLess(abs(self.world.terrain.height(x,z)),.08)
+        field=self.world.village.rows['football-field']
+        self.assertFalse(any(intersects_area(b,t) for b in field['estateClearance'] for t in trees))
+
+    def test_existing_npc_neighbourhood_preserved(self):
+        import json
+        from town_growth import LOTS,house,intersects_area
+        # Reproduce a legacy save: all houses already built and one newly
+        # imported residence was placed through the third NPC building.
+        prior={k:house(self.world,k)['bounds'] for k in LOTS}
+        conflict=prior['building-0-4']
+        with sqlite3.connect(self.world.path) as db:
+            for k in LOTS:
+                project=self.world.growth.plan(k)
+                state={'phase':'done','roadCount':len(project['roads']),'wood':2,'cargo':{},'work':0.}
+                db.execute('INSERT OR REPLACE INTO town_projects VALUES(?,?)',(k,json.dumps(state)))
+            db.execute("INSERT OR REPLACE INTO residential_sites VALUES('building-extension-1',?,?)",
+                       (conflict[0][0],conflict[0][2]+conflict[1][2]/2))
+        self.load()
+        self.assertEqual(len(self.houses),3)
+        for k,b in prior.items():
+            self.assertEqual(self.world.growth.projects[k]['phase'],'done')
+            self.assertEqual(self.world.village.rows[k]['bounds'],b)
+            self.assertFalse(any(intersects_area(r['visualBounds'],b,1.49) for r in self.houses))
+        relocated={r['id']:r['bounds'] for r in self.houses}
+        self.load()
+        self.assertEqual(relocated,{r['id']:r['bounds'] for r in self.houses})
+
+    def test_regular_server_reads_installed_asset_manifest(self):
+        import server
+        from unittest.mock import patch
+        web=Path(self.temp.name)/'web'
+        asset_root=web/'assets'/'polyhaven';asset_root.mkdir(parents=True)
+        (asset_root/'residential').symlink_to(self.root/'optional-residential',target_is_directory=True)
+        data=Path(self.temp.name)/'server-state';data.mkdir()
+        with patch.object(server,'WEB',web):
+            srv=server.create_server(port=0,data_dir=data,guest_game=True,world_capture=True)
+            try:
+                world=srv.RequestHandlerClass.free_world_simulation
+                self.assertEqual(len([r for r in world.village.rows.values() if r.get('fit',{}).get('expansion')]),3)
+                self.assertIn('football-field',world.village.rows)
+            finally:srv.server_close()
+
+    def test_saved_occupied_sites_get_alternatives(self):
+        from village import Village
+        from residential_expansion import house_rows,available,pitch_row
+        from pathlib import Path
+        import time
+        w=self.world
+        preferred=list(house_rows(self.profiles))
+        blocker=preferred[0]['bounds']
+        path=Path(self.temp.name)/'migration.sqlite'
+        with sqlite3.connect(path) as db:
+            db.execute('CREATE TABLE village_state(id TEXT PRIMARY KEY,hp INTEGER NOT NULL)')
+            db.execute("INSERT INTO village_state VALUES('building-extension-0',-1)")
+        village=Village(path,[blocker],time.monotonic,terrain=w.terrain,native_profiles=self.profiles)
+        new=village.rows['building-extension-0']
+        self.assertEqual(new['hp'],100)
+        self.assertNotEqual(new['bounds'],blocker)
+        self.assertFalse(intersects(new['bounds'],blocker))
+        again=Village(path,[blocker],time.monotonic,terrain=w.terrain,native_profiles=self.profiles)
+        self.assertEqual(again.rows['building-extension-0']['bounds'],new['bounds'])
 if __name__=='__main__':unittest.main()

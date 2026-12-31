@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import server
 from hotel_lobby import HotelLobby, LAYOUT as HALL
-from tactical_ops import TacticalOps, Match, STEP, LEASE, NAV, WIDTH, DEPTH, LAYOUT, SOLIDS, TEAMS, WEAPONS, blocked, visible, ray_box, solid_distance
+from tactical_ops import TacticalOps, Match, STEP, LEASE, NAV, WIDTH, DEPTH, LAYOUT, SOLIDS, SHOT_SOLIDS, TEAMS, WEAPONS, blocked, visible, ray_box, solid_distance
 from world_capture import CaptureError
 
 class TacticalTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class TacticalTests(unittest.TestCase):
     def request(self,key,s,seq=0,**input):
         return self.ops.request(key,dict(action='update',lease=s['lease'],seq=seq,round=self.ops.match.round,input=input,since=0))
     def test_map_navigation_and_ray_parity(self):
-        self.assertEqual(WIDTH*DEPTH,3456)
+        self.assertEqual(WIDTH*DEPTH,5376)
         for t in TEAMS:
             for x,z in LAYOUT['spawns'][t]:
                 self.assertFalse(blocked(x,z))
@@ -39,12 +39,10 @@ class TacticalTests(unittest.TestCase):
         # Spatial candidate pruning must not alter exact collision or hit distances.
         rng=random.Random(44)
         for _ in range(600):
-            origin=(rng.uniform(-35,35),rng.uniform(.1,3.2),rng.uniform(-23,23))
+            origin=(rng.uniform(-35,35),rng.uniform(.1,7.2),rng.uniform(-23,23))
             v=[rng.uniform(-1,1) for _ in range(3)];n=math.hypot(*v);d=[x/n for x in v]
             best=80.
-            if d[1]<-1e-8:best=min(best,-origin[1]/d[1])
-            elif d[1]>1e-8:best=min(best,(3.25-origin[1])/d[1])
-            for box in SOLIDS:best=min(best,ray_box(origin,d,box,best))
+            for box in SHOT_SOLIDS:best=min(best,ray_box(origin,d,box,best))
             self.assertAlmostEqual(solid_distance(origin,d),best,places=7)
     def test_membership_team_limits_and_slot_continuity(self):
         lobby_taken=[]
@@ -113,14 +111,14 @@ class TacticalTests(unittest.TestCase):
     def test_active_npc_tick_budget_and_complete_match(self):
         s=self.join('one','red');self.join('two','blue');g=self.ops.match;g.rng=random.Random(42)
         peaks=[];shots=0;last=0
-        for i in range(27000):
+        for i in range(45000):
             self.now+=STEP
             for m in g.members.values():m['seen']=self.now
             started=time.perf_counter();g.tick(STEP,self.now);peaks.append((time.perf_counter()-started)*1000)
             shots+=g.event_seq-last;last=g.event_seq
             if i%10==0:
                 for a in g.actors:
-                    if a['hp']:self.assertFalse(blocked(a['x'],a['z'],.25,a['y'],1.12 if a['crouch'] else 1.6))
+                    if a['hp']:self.assertFalse(blocked(a['x'],a['z'],.25,a['y'],1.12 if a['crouch'] else 1.6,g.destroyed))
             if g.phase=='finished':break
         self.assertEqual(g.phase,'finished');self.assertGreater(shots,10)
         peaks.sort()

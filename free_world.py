@@ -1165,6 +1165,8 @@ class FreeWorld:
             return math.hypot(x-a[0]-t*dx,z-a[1]-t*dz)
         # Entire reserved lots and yards, including unfinished future houses.
         reserved=[p['bounds'] for p in self.village.rows.values() if 'bounds' in p]
+        from residential_expansion import path_segments
+        reserved.extend(box for row in self.village.rows.values() for path in row.get('estatePaths',[]) for box in path_segments(path))
         reserved.extend(block_bounds(b) for b in self.blocks.values())
         reserved.extend(p['bounds'] for p in self.harbor_parts)
         reserved.extend(p['bounds'] for p in self.street_furniture.values())

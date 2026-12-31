@@ -1141,6 +1141,7 @@ export class FreeWorldView{
   // Stumps keep the same planting clearance as live trees. Do not start
   // a new vegetation pass over the entire map for a fallen trunk.
   const boxes=rows.filter(r=>r.kind==='tree'||(r.hp??100)>0).map(freeBox);
+  for(const row of rows)for(const bounds of row.estateClearance||[])boxes.push(bounds);
   for(const lot of rows)if(lot.roads&&lot.side&&lot.bounds){
    const [[x,y,z],[w,h,d]]=lot.bounds;
    boxes.push([[lot.side>0?x+w:x-5.4,y,z],[5.4,h,d]]);

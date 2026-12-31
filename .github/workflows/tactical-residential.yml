@@ -1,0 +1,45 @@
+name: Tactical Ops and residential expansion
+on:
+  pull_request:
+    paths:
+      - 'tactical_ops.py'
+      - 'residential_expansion.py'
+      - 'village.py'
+      - 'park_life.py'
+      - 'village_structure.py'
+      - 'optional-residential/**'
+      - 'web/engine/tactical*'
+      - 'web/engine/village.js'
+      - 'web/engine/public_parks.js'
+      - 'web/game.js'
+      - 'web/index.html'
+      - 'server.py'
+      - 'scripts/*tactical*'
+      - 'scripts/*residential*'
+      - 'tests/test_tactical_ops.py'
+      - 'tests/test_residential_expansion.py'
+      - '.github/workflows/tactical-residential.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          python -m unittest discover -s tests -p test_tactical_ops.py -v
+          python -m unittest discover -s tests -p test_residential_expansion.py -v
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.58.2
+      - run: node scripts/tactical_ops_smoke.mjs
+      - run: npx playwright-core install --with-deps chromium
+      - run: node scripts/tactical_ops_browser_smoke.mjs
+      - run: |
+          node_modules/.bin/esbuild scripts/residential_browser_entry.mjs --bundle --platform=browser --format=esm --outfile=/tmp/residential-browser.js
+          node scripts/residential_browser_smoke.mjs /tmp/residential-browser.js

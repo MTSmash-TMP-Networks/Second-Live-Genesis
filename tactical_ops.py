@@ -19,7 +19,17 @@ LAYOUT = json.loads((Path(__file__).parent / 'web/engine/tactical_layout.json').
 WIDTH, DEPTH = LAYOUT['width'], LAYOUT['depth']
 TEAMS = ('red', 'blue')
 WEAPONS = LAYOUT['weapons']
-SOLIDS = LAYOUT['walls'] + LAYOUT['furniture']
+SOLIDS = LAYOUT['walls'] + LAYOUT['furniture'] + LAYOUT['slabs']
+UPPER = LAYOUT['upper']
+STAIRS = LAYOUT['stairs']
+BREAKABLES = {b['id']:b['hp'] for b in SOLIDS if 'id' in b}
+# Stair solids affect rays; movement follows the measured tread support.
+STAIR_SOLIDS = []
+for stair in STAIRS:
+    for i in range(stair['steps']):
+        a=stair['z0']+(stair['z1']-stair['z0'])*i/stair['steps']; b=stair['z0']+(stair['z1']-stair['z0'])*(i+1)/stair['steps']; h=stair['height']*(i+1)/stair['steps']
+        STAIR_SOLIDS.append(dict(x=stair['x'],z=(a+b)/2,w=stair['w'],d=abs(b-a),y=h/2,h=h,kind='stair'))
+SHOT_SOLIDS=SOLIDS+STAIR_SOLIDS
 ZONE = LAYOUT['zone']
 STEP = 1 / 30
 LEASE = 12.
@@ -36,17 +46,39 @@ def cell(x,z):
     return math.floor(x/SIZE), math.floor(z/SIZE)
 
 GRID = defaultdict(list)
-for i,b in enumerate(SOLIDS):
+for i,b in enumerate(SHOT_SOLIDS):
     x,z = cell(b['x']-b['w']/2-.42,b['z']-b['d']/2-.42)
     X,Z = cell(b['x']+b['w']/2+.42,b['z']+b['d']/2+.42)
     for u in range(x,X+1):
         for v in range(z,Z+1):
             GRID[u,v].append(i)
 
-def blocked(x,z,r=.29,y=0,h=1.65):
+def in_rect(x,z,b):
+    return abs(x-b['x'])<=b['w']/2+1e-7 and abs(z-b['z'])<=b['d']/2+1e-7
+
+def stair_height(x,z):
+    for s in STAIRS:
+        if abs(x-s['x'])<=s['w']/2+1e-7 and min(s['z0'],s['z1'])-1e-7<=z<=max(s['z0'],s['z1'])+1e-7:
+            t=clamp((z-s['z0'])/(s['z1']-s['z0']),0,1)
+            return max(0.,math.ceil(t*s['steps']-1e-8)*s['height']/s['steps'])
+    return None
+
+def floors(x,z):
+    stair=stair_height(x,z)
+    if stair is not None:return [stair]
+    return [0.,UPPER['y']] if in_rect(x,z,UPPER) else [0.]
+
+def support(x,z,limit):
+    return max((y for y in floors(x,z) if y<=limit+1e-6),default=0.)
+
+def blocked(x,z,r=.29,y=0,h=1.65,destroyed=()):
     if abs(x)>WIDTH/2-r or abs(z)>DEPTH/2-r:return True
+    stair=stair_height(x,z)
+    if stair is not None and y<stair-.035:return True
     for i in GRID.get(cell(x,z),()):
+        if i>=len(SOLIDS):continue
         b=SOLIDS[i]
+        if b.get('id') in destroyed:continue
         if (abs(x-b['x'])<b['w']/2+r and abs(z-b['z'])<b['d']/2+r
                 and y<b['y']+b['h']/2-.015 and y+h>b['y']-b['h']/2):return True
     return False
@@ -74,54 +106,75 @@ def ray_cells(o,d,length):
     for _ in range(64):
         for i in GRID.get((x,z),()):
             if i not in seen:
-                seen.add(i);yield SOLIDS[i]
+                seen.add(i);yield SHOT_SOLIDS[i]
         if (x,z)==(ex,ez):break
         if tx<=tz:x+=sx;tx+=dx
         else:z+=sz;tz+=dz
 
-def solid_distance(o,d,length=80):
-    best=length
-    if d[1]<-1e-8:best=min(best,max(0.,-o[1]/d[1]))
-    elif d[1]>1e-8:best=min(best,max(0.,(3.25-o[1])/d[1]))
-    for b in ray_cells(o,d,best):
-        best=min(best,ray_box(o,d,b,best))
-    return best
+def solid_ray(o,d,length=80,destroyed=()):
+    # DDA stops after the closest hit; cells beyond it cannot change the
+    # result. Identical narrow-phase and shared spatial index.
+    best=length;hit=None;x,z=cell(o[0],o[2]);ex,ez=cell(o[0]+d[0]*length,o[2]+d[2]*length)
+    sx=1 if d[0]>0 else -1;sz=1 if d[2]>0 else -1
+    tx=((x+(sx>0))*SIZE-o[0])/d[0] if abs(d[0])>1e-8 else math.inf
+    tz=((z+(sz>0))*SIZE-o[2])/d[2] if abs(d[2])>1e-8 else math.inf
+    dx=SIZE/abs(d[0]) if abs(d[0])>1e-8 else math.inf
+    dz=SIZE/abs(d[2]) if abs(d[2])>1e-8 else math.inf
+    seen=set()
+    for _ in range(64):
+        for i in GRID.get((x,z),()):
+            if i in seen:continue
+            seen.add(i);b=SHOT_SOLIDS[i]
+            if b.get('id') in destroyed:continue
+            v=ray_box(o,d,b,best)
+            if v<best:best=v;hit=b
+        if (x,z)==(ex,ez) or min(tx,tz)>best:break
+        if tx<=tz:x+=sx;tx+=dx
+        else:z+=sz;tz+=dz
+    return best,hit
 
-def visible(a,b):
+def solid_distance(o,d,length=80,destroyed=()):return solid_ray(o,d,length,destroyed)[0]
+
+def visible(a,b,destroyed=()):
     o=(a['x'],a['y']+1.5,a['z'])
     v=(b['x']-o[0], b['y']+(.85 if b['crouch'] else 1.3)-o[1],b['z']-o[2])
     n=math.hypot(*v)
-    return n<.01 or solid_distance(o,tuple(t/n for t in v),n)>=n-.015
+    return n<.01 or solid_distance(o,tuple(t/n for t in v),n,destroyed)>=n-.015
 
 class Navigator:
     def __init__(self):
-        self.nodes=[];self.keys={};self.edges=[]
+        self.nodes=[];self.keys=defaultdict(list);self.edges=[]
         for j in range(int((DEPTH-1.2)/.75)+1):
             for i in range(int((WIDTH-1.2)/.75)+1):
                 x,z=self.point(i,j)
-                if not blocked(x,z,.38):
-                    self.keys[i,j]=len(self.nodes);self.nodes.append((x,z));self.edges.append([])
-        for (i,j),n in self.keys.items():
-            x,z=self.nodes[n]
-            for a,b in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
-                other=self.keys.get((i+a,j+b))
-                if other is not None and not blocked(x+a*.375,z+b*.375,.38) and (not a or not b or (not blocked(x+a*.75,z,.38) and not blocked(x,z+b*.75,.38))):
-                    self.edges[n].append(other)
+                for y in floors(x,z):
+                    if not blocked(x,z,.38,y):
+                        self.keys[i,j].append(len(self.nodes));self.nodes.append((x,z,y));self.edges.append([])
+        for (i,j),nodes in self.keys.items():
+            for n in nodes:
+                x,z,y=self.nodes[n]
+                for a,b in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(1,-1),(-1,1),(-1,-1)):
+                    for other in self.keys.get((i+a,j+b),()):
+                        u,v,w=self.nodes[other]
+                        if abs(y-w)>.56:continue
+                        mx,mz=(x+u)/2,(z+v)/2
+                        my=support(mx,mz,max(y,w)+.10)
+                        if abs(my-y)>.4 or abs(my-w)>.4 or blocked(mx,mz,.38,my):continue
+                        if a and b:
+                            aa=support(u,z,max(y,w)+.10);bb=support(x,v,max(y,w)+.10)
+                            if abs(aa-y)>.56 or abs(bb-y)>.56 or blocked(u,z,.38,aa) or blocked(x,v,.38,bb):continue
+                        self.edges[n].append(other)
         self.fields={t:[self.field(p) for p in LAYOUT['approaches'][t]] for t in TEAMS}
     @staticmethod
     def point(i,j):return -WIDTH/2+.6+i*.75,-DEPTH/2+.6+j*.75
     def nearest(self,a):
-        i=round((a['x']+WIDTH/2-.6)/.75);j=round((a['z']+DEPTH/2-.6)/.75)
+        i=round((a['x']+WIDTH/2-.6)/.75);j=round((a['z']+DEPTH/2-.6)/.75);y=a.get('y',0.)
+        def delta(n):
+            x,z,h=self.nodes[n];return (x-a['x'])**2+(z-a['z'])**2+4*(h-y)**2
         for r in range(5):
-            best=None;dd=math.inf
-            for u in range(i-r,i+r+1):
-                for v in range(j-r,j+r+1):
-                    n=self.keys.get((u,v))
-                    if n is not None:
-                        x,z=self.nodes[n];d=(x-a['x'])**2+(z-a['z'])**2
-                        if d<dd:best=n;dd=d
-            if best is not None:return best
-        return min(range(len(self.nodes)),key=lambda n:(self.nodes[n][0]-a['x'])**2+(self.nodes[n][1]-a['z'])**2)
+            candidates=[n for u in range(i-r,i+r+1) for v in range(j-r,j+r+1) for n in self.keys.get((u,v),()) if abs(self.nodes[n][2]-y)<.7]
+            if candidates:return min(candidates,key=delta)
+        return min(range(len(self.nodes)),key=delta)
     def field(self,p):
         g=self.nearest(p);nxt=[-1]*len(self.nodes);nxt[g]=g;q=deque([g])
         while q:
@@ -136,16 +189,27 @@ class Navigator:
 # Immutable and shared across matches/handlers. Build once, before accepting requests.
 NAV=Navigator()
 
-def move(a,dx,dz,actors):
-    def can(x,z):
-        if blocked(x,z,.29,a['y'],1.12 if a['crouch'] else 1.65):return False
+def move(a,dx,dz,actors,destroyed=()):
+    def axis(x,z):
+        y=a['y'];grounded=abs(y-support(a['x'],a['z'],y+.035))<.035 and a.get('vy',0)<=0
+        floor=support(x,z,y+.29)
+        # When grounded, snap small up/down steps; larger drops use gravity.
+        ny=floor if grounded and abs(floor-y)<=.29 else y
+        if blocked(x,z,.29,ny,1.12 if a['crouch'] else 1.65,destroyed):return
         for b in actors:
-            if a is b or not b['hp']:continue
+            if a is b or not b['hp'] or abs(ny-b['y'])>1.45:continue
             ds=(x-b['x'])**2+(z-b['z'])**2
-            if ds<.55**2 and ds<(a['x']-b['x'])**2+(a['z']-b['z'])**2:return False
-        return True
-    if can(a['x']+dx,a['z']):a['x']+=dx
-    if can(a['x'],a['z']+dz):a['z']+=dz
+            if ds<.55**2 and ds<(a['x']-b['x'])**2+(a['z']-b['z'])**2:return
+        a.update(x=x,z=z,y=ny)
+    axis(a['x']+dx,a['z']);axis(a['x'],a['z']+dz)
+
+def gravity(a,dt,jump=False,destroyed=()):
+    floor=support(a['x'],a['z'],a['y']+.035)
+    if jump and not a['crouch'] and abs(a['y']-floor)<.035:a['vy']=3.5
+    a['vy']-=9.81*dt;ny=max(floor,a['y']+a['vy']*dt)
+    if not blocked(a['x'],a['z'],.29,ny,1.12 if a['crouch'] else 1.65,destroyed):a['y']=ny
+    else:a['vy']=0.
+    if abs(a['y']-floor)<.035 and a['vy']<0:a['vy']=0.
 
 def controls(raw):
     if not isinstance(raw,dict):raise CaptureError('Ungueltige Tactical-Ops-Steuerung',400)
@@ -167,7 +231,7 @@ class Match:
         self.start_round()
     def start_round(self):
         self.round+=1;self.phase='live';self.remaining=LAYOUT['roundSeconds'];self.phase_time=0.;self.winner=None
-        self.control=dict(red=0.,blue=0.);self.time=0.;self.actors=[]
+        self.control=dict(red=0.,blue=0.);self.time=0.;self.actors=[];self.damage=BREAKABLES.copy();self.destroyed=set();self.los_cache={}
         for t in TEAMS:
             for i,(x,z) in enumerate(LAYOUT['spawns'][t]):
                 weapon='m16' if i==0 else 'pistol'
@@ -187,13 +251,16 @@ class Match:
         if a['cooldown']>0 or a['reload'] or not a['hp']:return
         if not a['ammo']:self.reload(a);return
         w=WEAPONS[a['weapon']];a['ammo']-=1;a['cooldown']=w['interval']
-        best=solid_distance(origin,direction);hit=None
+        best,obstacle=solid_ray(origin,direction,destroyed=self.destroyed);hit=None
         for b in self.actors:
             if b is a or not b['hp']:continue
             h=1.12 if b['crouch'] else 1.75
             box=dict(x=b['x'],z=b['z'],y=b['y']+h/2,w=.54,d=.54,h=h)
             v=ray_box(origin,direction,box,best)
             if v<best:best=v;hit=b
+        if not hit and obstacle and obstacle.get('id') in self.damage:
+            ident=obstacle['id'];self.damage[ident]-=w['damage']
+            if self.damage[ident]<=0:self.destroyed.add(ident);self.los_cache.clear()
         if hit and hit['team']!=a['team']:
             hit['hp']=max(0,hit['hp']-w['damage']);hit['hitTime']=self.time
             if not hit['hp']:hit['moving']=False
@@ -208,53 +275,53 @@ class Match:
             i=dict(forward=0,side=0,yaw=a['yaw'],pitch=0,crouch=a['crouch'],sprint=False,jump=False,fire=False,weapon=None)
         self.select(a,i['weapon'])
         if m['reload']:self.reload(a);m['reload']=False
-        a['yaw']=i['yaw'];a['crouch']=(i['crouch'] or a['crouch'] and blocked(a['x'],a['z'],.29,a['y'])) and a['y']<.01
+        a['yaw']=i['yaw'];a['crouch']=(i['crouch'] or a['crouch'] and blocked(a['x'],a['z'],.29,a['y'],destroyed=self.destroyed)) and abs(a['y']-support(a['x'],a['z'],a['y']+.035))<.035
         f,s=i['forward'],i['side'];y=a['yaw'];x,z=a['x'],a['z']
         speed=(1.65 if a['crouch'] else 4.7 if i['sprint'] else 3.1)*dt/max(1.,math.hypot(f,s))
-        move(a,(-math.sin(y)*f+math.cos(y)*s)*speed,(-math.cos(y)*f-math.sin(y)*s)*speed,self.actors)
+        move(a,(-math.sin(y)*f+math.cos(y)*s)*speed,(-math.cos(y)*f-math.sin(y)*s)*speed,self.actors,self.destroyed)
         a['moving']=math.hypot(a['x']-x,a['z']-z)>.001
-        if i['jump'] and not a['crouch'] and not a['y']:a['vy']=3.5
-        a['vy']-=9.81*dt;ny=max(0.,a['y']+a['vy']*dt)
-        if not blocked(a['x'],a['z'],.29,ny,1.12 if a['crouch'] else 1.65):a['y']=ny
-        else:a['vy']=0.
-        if not a['y']:a['vy']=0.
+        gravity(a,dt,i['jump'],self.destroyed)
         if m['tap'] or i['fire'] and a['weapon']=='m16':
             p=i['pitch'];self.shoot(a,(a['x'],a['y']+(1.05 if a['crouch'] else 1.6),a['z']),(-math.sin(y)*math.cos(p),-math.sin(p),-math.cos(y)*math.cos(p)))
         m['tap']=False
+    def can_see(self,a,b):
+        # A stationary pair's ray is identical until either actor moves or
+        # a destructible changes. One cached result per pair, never stale.
+        pair=(a['id'],b['id'])
+        pose=(a['x'],a['y'],a['z'],b['x'],b['y'],b['z'],b['crouch'])
+        old=self.los_cache.get(pair)
+        if old is not None and old[0]==pose:return old[1]
+        value=visible(a,b,self.destroyed);self.los_cache[pair]=(pose,value);return value
     def bot(self,a,dt):
         # A disconnected player may have jumped or crouched. Keep the same
         # slot and finish the motion rather than leaving a floating NPC.
-        if a['y']>0:
-            a['vy']-=9.81*dt;ny=max(0.,a['y']+a['vy']*dt)
-            if not blocked(a['x'],a['z'],.29,ny,1.12 if a['crouch'] else 1.65):a['y']=ny
-            else:a['vy']=0.
-        if not a['y']:a['vy']=0.
-        if a['crouch'] and not blocked(a['x'],a['z'],.29,a['y']):a['crouch']=False
+        gravity(a,dt,destroyed=self.destroyed)
+        if a['crouch'] and not blocked(a['x'],a['z'],.29,a['y'],destroyed=self.destroyed):a['crouch']=False
         x,z=a['x'],a['z'];a['decision']-=dt
         if a['decision']<=0:
             a['decision']=.24+self.rng.random()*.12
             candidates=sorted((b for b in self.actors if b['hp'] and b['team']!=a['team'] and dist(a,b)<22),key=lambda b:dist(a,b))
-            a['target']=next((b for b in candidates if visible(a,b)),None)
+            a['target']=next((b for b in candidates if self.can_see(a,b)),None)
             a['next']=NAV.step(a);a['cover']=None
             t=a['target']
             if t and (a['reload'] or a['hp']<45):
                 for n in NAV.edges[NAV.nearest(a)]:
-                    u,v=NAV.nodes[n]
-                    if not visible(dict(x=u,z=v,y=0),t):a['cover']=(u,v);break
+                    u,v,h=NAV.nodes[n]
+                    if not visible(dict(x=u,z=v,y=h),t,self.destroyed):a['cover']=(u,v,h);break
         t=a['target']
-        if t and t['hp'] and visible(a,t):
+        if t and t['hp'] and self.can_see(a,t):
             a['yaw']=math.atan2(a['x']-t['x'],a['z']-t['z']);length=dist(a,t)
             if not a['ammo']:self.reload(a)
             if not a['reload'] and a['cooldown']<=0:
                 spread=.10+length*.006
-                v=(t['x']-a['x']+(self.rng.random()-.5)*spread*length,t['y']+(.8 if t['crouch'] else 1.28)-1.52+(self.rng.random()-.5)*spread*length,t['z']-a['z']+(self.rng.random()-.5)*spread*length)
+                v=(t['x']-a['x']+(self.rng.random()-.5)*spread*length,t['y']+(.8 if t['crouch'] else 1.28)-a['y']-1.52+(self.rng.random()-.5)*spread*length,t['z']-a['z']+(self.rng.random()-.5)*spread*length)
                 n=math.hypot(*v)
-                if n>1e-6:self.shoot(a,(a['x'],1.52,a['z']),tuple(q/n for q in v));a['cooldown']+=.25+self.rng.random()*.32
+                if n>1e-6:self.shoot(a,(a['x'],a['y']+1.52,a['z']),tuple(q/n for q in v));a['cooldown']+=.25+self.rng.random()*.32
             if a['cover']:
                 self.toward(a,a['cover'],dt*1.8)
             elif a['reload'] or a['hp']<45:
                 side=1 if int(a['id'][-1])%2 else -1
-                move(a,math.cos(a['yaw'])*side*dt*1.5,-math.sin(a['yaw'])*side*dt*1.5,self.actors)
+                move(a,math.cos(a['yaw'])*side*dt*1.5,-math.sin(a['yaw'])*side*dt*1.5,self.actors,self.destroyed)
         elif a['next']:
             if math.hypot(a['next'][0]-x,a['next'][1]-z)<.24:a['next']=NAV.step(a)
             if a['next']:
@@ -264,7 +331,7 @@ class Match:
     def toward(self,a,n,step):
         dx,dz=n[0]-a['x'],n[1]-a['z'];d=math.hypot(dx,dz)
         if d>.04:
-            factor=min(d,step)/d;move(a,dx*factor,dz*factor,self.actors)
+            factor=min(d,step)/d;move(a,dx*factor,dz*factor,self.actors,self.destroyed)
     def finish(self,team):
         if team:self.score[team]+=1
         self.winner=team;self.phase='finished' if max(self.score.values())>=LAYOUT['winRounds'] else 'between';self.phase_time=4
@@ -290,7 +357,7 @@ class Match:
         for a in self.actors:
             if a['hp']:
                 t=a['team'];alive[t]+=1
-                if dist(a,ZONE)<ZONE['r']:inside[t]+=1
+                if abs(a['y']-ZONE['y'])<.7 and dist(a,ZONE)<ZONE['r']:inside[t]+=1
         for t,other in (('red','blue'),('blue','red')):
             if inside[t] and not inside[other]:self.control[t]+=dt
         if not alive['red'] and not alive['blue']:self.finish(None)
@@ -315,7 +382,7 @@ class Match:
         return dict(match=self.id,lease=m['lease'],player=m['slot'],team=m['slot'][:-1],round=self.round,phase=self.phase,
                     remaining=round(self.remaining,3),time=round(self.time,3),winner=self.winner,score=self.score.copy(),
                     control={t:round(v,3) for t,v in self.control.items()},actors=actors,humans=len(humans),ack=m['seq'],
-                    eventSeq=self.event_seq,events=[e for e in self.events if e['seq']>since and e['round']==self.round])
+                    destroyed=sorted(self.destroyed),eventSeq=self.event_seq,events=[e for e in self.events if e['seq']>since and e['round']==self.round])
 class TacticalOps:
     def __init__(self,clock=time.monotonic):
         self.clock=clock;self.lock=threading.RLock();self.match=None

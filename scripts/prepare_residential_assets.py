@@ -138,6 +138,11 @@ def prepare(key,source,out):
             # railing/glazing run. Cut a 1.05 m clear corridor, down to
             # the threshold and only across the selected aperture.
             a=subtract_entry(a,[-.54,.18,1.82],[.54,2.14,8.35])
+        # Exact stairwell apertures for the newly surveyed upper slab.
+        if key=='residence-terrace':
+            a=subtract_entry(a,[2.65,2.89,-3.10],[3.75,3.23,1.20])
+        if key=='residence-concept':
+            a=subtract_entry(a,[3.0,2.06,-4.50],[4.10,2.28,-.80])
         if not len(a):continue
         # Exact-scale weld, retaining seams in UV and normals. No texture
         # resolution reduction. Only sub-millimetre numeric noise is rounded.
