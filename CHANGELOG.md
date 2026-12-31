@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Size-aware transfer deadlines for large original Rocketbox avatars, retaining the 30-second inactivity cutoff and hard upper limit; show actual received MiB and percent in the character editor. Prevent healthy but slower original-model streams from being discarded after 120 seconds, and pause speculative world downloads during character editing.
+
 - Keep the Free World status, clock, weather and bus destination inside the HUD across viewport sizes and cockpit mode. Stream up to three nearby NPC original models concurrently, serialize their rig and GPU work, prioritize nearby pedestrians and retry interrupted model downloads without blocking other residents.
 
 - Use spawn-local preparation on all devices for hotel-to-Free-World transitions instead of waiting for every distant car and NPC; report the pending component and stream distant originals without reducing gameplay detail settings. Decouple standalone TITAN X01 downloads from Free World entry. Stream the original tank on approach, retry incomplete or invalid downloads directly with integrity checks, retain its other original LOD if available, and recover the requested detail without replacing a working model unnecessarily.

@@ -1102,6 +1102,8 @@ function openStudio(fromGame=false){
  if(!accountProfile||!graphicsReady||lobbyState||freeState||lobbyTransition)return;
  if(fromGame&&posture&&!leavePosture())return;
  editingFromGame=fromGame;studioOpen=true;characterDraft={...accountProfile.avatar};clearControls();active=false;document.exitPointerLock?.();
+ // A user-selected avatar takes precedence over speculative world downloads.
+ worldBackgroundRequest?.abort();void worldPreloader.stopBackground();
  document.body.classList.add('character-editing');showPhonePage('character');
  $('character-player').textContent=accountProfile.nickname+' · Zimmer '+lobbyDoor(accountProfile.slot).number;
  $('character-save').textContent=fromGame?'Charakter speichern':'Speichern und spielen';$('character-error').textContent='';
@@ -1111,7 +1113,15 @@ function updateAvatarModelStatus(){
  const studio=renderer?.studio,u=studio?.root?.userData,status=u?.realisticStatus;
  const node=$('character-model-status'),retry=$('character-model-retry');
  const previous=studio?.previous?' Die letzte fertige Vorschau bleibt sichtbar.':'';
- const message=status==='ready'?(u.realistic?.look.model.customPlayer?'Low Poly':'Rocketbox')+' · '+(u.realistic?.look.model.label||'')+' · 3D-Modell bereit':status==='loading'?'3D-Charakter wird geladen …'+previous:status==='fallback'?'Modell konnte nicht geladen werden. '+(u.realisticError||'')+previous:'';
+ const transfer=u?.realisticProgress;
+ const mb=n=>(n/(1024*1024)).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+ let loading='3D-Charakter wird geladen …';
+ if(transfer?.total>0){
+  loading=transfer.loaded>=transfer.total?'3D-Modell wird vorbereitet …':
+   '3D-Modell wird geladen: '+mb(transfer.loaded)+' / '+mb(transfer.total)+' MiB ('+Math.floor(100*transfer.loaded/transfer.total)+' %)';
+  if(transfer.attempt>1)loading+=' · Erneuter Download';
+ }
+ const message=status==='ready'?(u.realistic?.look.model.customPlayer?'Low Poly':'Rocketbox')+' · '+(u.realistic?.look.model.label||'')+' · 3D-Modell bereit':status==='loading'?loading+previous:status==='fallback'?'Modell konnte nicht geladen werden. '+(u.realisticError||'')+previous:'';
  if(node&&node.textContent!==message)node.textContent=message;
  if(retry)retry.hidden=status!=='fallback';
 }
@@ -2051,7 +2061,7 @@ async function prepareWorldSnapshot(hall,signal,onProgress){
 async function preloadWorldInHotel(){
  if(!inSharedRoom()||studioOpen||worldBackgroundRequest||!backgroundAllowed()||performance.now()-worldBackgroundAt<30000)return;
  const controller=new AbortController(),profile=accountProfile;worldBackgroundRequest=controller;worldBackgroundAt=performance.now();
- try{const snapshot=await prepareWorldSnapshot(null,controller.signal);if(inSharedRoom()&&profile===accountProfile&&backgroundAllowed())void worldPreloader.warmBackground(snapshot);}
+ try{const snapshot=await prepareWorldSnapshot(null,controller.signal);if(inSharedRoom()&&!studioOpen&&profile===accountProfile&&backgroundAllowed())void worldPreloader.warmBackground(snapshot);}
  catch{}finally{if(worldBackgroundRequest===controller)worldBackgroundRequest=null;}
 }
 function prepareWorldView(snapshot,needs){

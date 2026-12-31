@@ -14,6 +14,12 @@ export function startupAssetURL(url,retry=false){
  if(typeof url!=='string'||!url.startsWith('/assets/polyhaven/')||url.includes('#'))throw Error('Ungültiger lokaler Start-Asset-Pfad');
  return url+(url.includes('?')?'&':'?')+'sl_boot=1'+(retry?'&sl_retry=1':'');
 }
+// Rocketbox originals contain several textured outfits and animation clips.
+// Allow a 24 KiB/s transfer plus connection/response overhead, but keep both
+// the idle deadline and an absolute bound for a pathological trickle.
+export function avatarDownloadBudget(size){
+ return {inactivityMs:30000,totalMs:Math.max(120000,Math.min(900000,30000+Math.ceil(size/(24*1024))*1000))};
+}
 export function startupProgress(label,{loaded,total}){
  const size=n=>(n/MiB).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1})+' MB';
  return label+' · '+size(loaded)+(total!==null?' / '+size(total):'');
