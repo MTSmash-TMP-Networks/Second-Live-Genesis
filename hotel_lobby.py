@@ -109,6 +109,16 @@ class HotelLobby:
                 raise CaptureError('Bitte zur Free-World-Tuer gehen',400)
             del self.players[player]
 
+    def take_tactical(self,player,lease):
+        with self.lock:
+            self.prune(self.clock());row=self.players.get(player)
+            if not row or not isinstance(lease,str) or len(lease)>64 or not secrets.compare_digest(row['lease'],lease):
+                raise CaptureError('Flursitzung abgelaufen',409)
+            x,y,z=row['position']
+            if abs(x)>1.4 or z<LAYOUT['halfLength']-3.5:
+                raise CaptureError('Bitte zur Tactical-Ops-Tuer gehen',400)
+            del self.players[player]
+
     def return_free(self,player,profile,directory):
         result=self.request(player,{'action':'enter'},profile,directory)
         with self.lock:

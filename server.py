@@ -30,6 +30,7 @@ from updater_api import UpdateBridge
 import wall_damage
 from http.cookies import SimpleCookie, CookieError
 from world_capture import CaptureStore, CaptureError
+from tactical_ops import TacticalOps
 from hotel_lobby import HotelLobby, FacadeDirectory, LEASE as LOBBY_LEASE
 from game_accounts import AccountStore, SESSION_TTL
 from room_models import RoomModelStore, MAX_FILE as MAX_MODEL_FILE
@@ -474,6 +475,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
     capture = CaptureStore(store.path) if world_capture else None
     accounts = AccountStore(capture,os.getenv('SECOND_LIVE_UPDATE_ADMIN_EMAIL','')) if capture and not legacy_capture else None
     lobby = HotelLobby() if accounts else None
+    tactical = TacticalOps() if accounts else None
     facades = FacadeDirectory(accounts) if accounts else None
     room_models = RoomModelStore(store.path) if accounts else None
     native_buildings=load_native_buildings(WEB/'assets'/'polyhaven') if accounts else {}
@@ -576,10 +578,10 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.17.0"
+        server_version = "SecondLive/0.17.1"
 
         def log_message(self, fmt, *args):
-            if urlsplit(self.path).path == '/api/client-performance':
+            if urlsplit(self.path).path in ('/api/client-performance','/api/tactical-ops'):
                 return
             print("%s - %s" % (self.address_string(), fmt % args), flush=True)
 
@@ -1062,7 +1064,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.0", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.1", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
@@ -1199,6 +1201,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                                     # lock before consuming the corridor lease.
                                     arrival=free_world.hotel_arrival()
                                     lobby.take_free(player,data.get('lease'))
+                                    tactical.disconnect(player)
                                     deferred=data.get('entryProtocol')=='deferred-v1'
                                     entry=free_world.enter(player,profile,deferred_snapshot=deferred,arrival=arrival)
                                     return entry if deferred else free_world.freeze_transport_snapshot(entry)
@@ -1260,7 +1263,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         player=accounts.identify(self.account_cookie())
                         if player:
                             with world_transition:
-                                lobby.disconnect(player);free_world.disconnect(player)
+                                lobby.disconnect(player);free_world.disconnect(player);tactical.disconnect(player)
                         accounts.logout(self.account_cookie());self.account_session_cookie(None);return {'ok':True}
                     player=self.player()
                     if op=='profile':return accounts.profile(player)
@@ -1348,6 +1351,17 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     # marks, wall history, progress or player position in private rooms.
                     return {'room':{key:other[key] for key in ('placements','rotations','objects','decor','lights_on','curtains_closed','window_open')}}
                 self.capture_reply(hotel_view);return
+            if path=="/api/tactical-ops":
+                if not tactical:
+                    self.send_json(404,{'error':'Tactical Ops nicht verfuegbar'});return
+                if not self.require_game():return
+                def tactical_action():
+                    player=self.player();data=self.read_capture_body(4096)
+                    if data.get('action')=='join':
+                        with world_transition:
+                            return tactical.join(player,data.get('team'),lambda:lobby.take_tactical(player,data.get('lease')))
+                    return tactical.request(player,data)
+                self.capture_reply(tactical_action);return
             if path=="/api/lobby":
                 if not lobby:
                     self.send_json(404,{"error":"Hotelflur nicht verfuegbar"});return
@@ -1355,7 +1369,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     def lobby_action():
                         player=self.player();data=self.read_capture_body()
                         with world_transition:
-                            if data.get('action')=='enter':free_world.disconnect(player)
+                            if data.get('action')=='enter':
+                                free_world.disconnect(player);tactical.disconnect(player)
                             result=lobby.request(player,data,accounts.profile(player),accounts.directory())
                         if data.get('action') in ('enter','update'):result['facades']=facades.snapshot()
                         return result
@@ -1421,6 +1436,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             scan_id = path[len("/api/scans/"):]
             was_removed = store.remove(scan_id)
             self.send_json(200 if was_removed else 404, {"deleted": was_removed})
+    Handler.tactical_simulation=tactical
     Handler.free_world_simulation=free_world
     Handler.world_sockets=world_sockets
     Handler.world_sockets_lock=world_sockets_lock
@@ -1511,6 +1527,9 @@ class RealtimeGC:
 
 
 class GameHTTPServer(ThreadingHTTPServer):
+    # Ten arena clients can poll simultaneously. The stdlib backlog of five
+    # can cause retransmit-sized latency spikes even on loopback.
+    request_queue_size=64
     def __init__(self,*args,**kwargs):
         self.realtime_gc=None
         self._request_activity_lock=threading.Lock()
@@ -1540,6 +1559,9 @@ class GameHTTPServer(ThreadingHTTPServer):
         world=getattr(self.RequestHandlerClass,'free_world_simulation',None)
         if idle and world is not None:
             with world.lock:idle=not world.players
+        tactical=getattr(self.RequestHandlerClass,'tactical_simulation',None)
+        if idle and tactical is not None:
+            with tactical.lock:idle=tactical.match is None
         # Do not hold the world lock during a collection. The GIL still
         # prevents simultaneous execution, hence the idle gate above.
         policy.maybe_collect(idle)
@@ -1551,6 +1573,8 @@ class GameHTTPServer(ThreadingHTTPServer):
                 except OSError:pass
         world=getattr(self.RequestHandlerClass,'free_world_simulation',None)
         if world is not None:world.stop_simulation()
+        tactical=getattr(self.RequestHandlerClass,'tactical_simulation',None)
+        if tactical is not None:tactical.stop()
         super().server_close()
 
 
@@ -1564,6 +1588,7 @@ def create_server(bind="127.0.0.1", port=8765, data_dir=None, token="", updater=
     if world is not None:
         try:
             if scheduled_simulation:world.start_simulation()
+            if handler.tactical_simulation is not None:handler.tactical_simulation.start()
             # Prepare the shared map once, in the selected simulation mode,
             # before the first player enters. Never create a player or lease.
             if world.native_buildings:

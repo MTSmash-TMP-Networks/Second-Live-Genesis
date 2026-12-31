@@ -17,6 +17,7 @@ try{
 }finally{await rm(dir,{recursive:true,force:true});}
 const nav=new Navigator(),field=nav.field(ZONE);
 for(const positions of Object.values(SPAWNS))for(const [x,z] of positions){assert.ok(!blocked(x,z));assert.ok(field[nav.nearest({x,z}).id]>=0);}
+for(const [x,z] of SPAWNS.red)for(const [u,v] of SPAWNS.blue)assert.ok(!clearLine({x,z},{x:u,z:v}),'teams cannot see each other from spawn');
 assert.ok(blocked(-3,0));assert.ok(!clearLine({x:-4,z:0},{x:-2,z:0}),'partition blocks vision');
 const m=new TacticalMatch('red',{random:()=>.42});
 assert.equal(m.actors.length,10);assert.equal(m.actors.filter(a=>a.player).length,1);assert.equal(m.actors.filter(a=>a.team==='red').length,5);
@@ -43,5 +44,5 @@ for(const team of ['red','blue']){
  console.log(team,'match finished',game.round,game.score,'shots',shots);
 }
 const html=await readFile('web/index.html','utf8');for(const id of ['tactical-select','tactical-red','tactical-blue','tactical-hud','tactical-return'])assert.ok(html.includes('id="'+id+'"'));
-assert.match(html,/0\.17\.0/);
+assert.match(html,/0\.17\.1/);
 console.log('Hotel portal, two complete NPC matches, movement, collision, friendly-fire, weapon ammo, HUD verified:',steps,'steps, CPU peak',peak.toFixed(2),'ms');

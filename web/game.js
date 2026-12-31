@@ -544,7 +544,7 @@ window.addEventListener('pagehide',()=>{stopHotelTv();stopDirectHotelTv();});
 function phone(page='home'){if(tacticalArena||tacticalLoading)return;if(!started||studioOpen)return;if(renderer?.xrMode?.active){renderer.xrMode.end().then(()=>phone(page)).catch(e=>$('notice').textContent=e.message);return;}document.exitPointerLock?.();clearControls();$('phone').hidden=false;active=false;audio.stopAll();audio.play('phone');showPhonePage(page);updatePhone();}
 const movable=id=>id&&id!=='window'&&Object.hasOwn(spec,id)&&state.objects[id]>0;
 function updateWorldStatus(){
- const message=tacticalArena?'Tactical Ops · 5 gegen 5 (NPC)':freeState?'Free World · '+freeState.online+' Spieler':lobbyState?'Hotelflur · '+lobbyState.online+' / '+lobbyState.capacity+' Gäste · Zimmer '+lobbyDoor(lobbyState.slot).number:accountProfile?'Zimmer '+lobbyDoor(accountProfile.slot).number+' · '+accountProfile.nickname:personalWorld?'Privater Startraum':state.unlocked?'Testbereich freigeschaltet':'Startraum';
+ const message=tacticalArena?'Tactical Ops · '+(tacticalArena.match.humans||1)+' Spieler · 5 gegen 5':freeState?'Free World · '+freeState.online+' Spieler':lobbyState?'Hotelflur · '+lobbyState.online+' / '+lobbyState.capacity+' Gäste · Zimmer '+lobbyDoor(lobbyState.slot).number:accountProfile?'Zimmer '+lobbyDoor(accountProfile.slot).number+' · '+accountProfile.nickname:personalWorld?'Privater Startraum':state.unlocked?'Testbereich freigeschaltet':'Startraum';
  $('worldstate').textContent=message;$('phone-worldstate').textContent=message;
 }
 async function lobbyRequest(data,keepalive=false){
@@ -603,9 +603,14 @@ async function enterTactical(team){
   await renderer.prepareWorld(arena.scene,{position:c.eye,target:c.target,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
   if(hall!==lobbyState||profile!==accountProfile)throw Error('Die Hotelsitzung hat sich geändert.');
   lobbyTransition=true;worldLoading.setCancel(null);
-  await lobbyRequest({action:'leave',lease:hall.lease});
-  if(lobbyState===hall)returnToRoom('Tactical Ops',false);
+  const joinController=new AbortController(),joinTimer=setTimeout(()=>joinController.abort(),6000);
+  let snapshot;
+  try{snapshot=await api('/api/tactical-ops',{action:'join',lease:hall.lease,team},joinController.signal);}
+  catch(e){if(!e.status||e.status>=500)committed=true;throw e;}
+  finally{clearTimeout(joinTimer);}
   committed=true;
+  arena.connect(snapshot,(data,signal)=>api('/api/tactical-ops',data,signal));
+  if(lobbyState===hall)returnToRoom('Tactical Ops',false);
   tacticalPreviousFirst=first;first=true;equipped=null;renderer.reload(0);
   tacticalArena=arena;arena=null;tacticalPreviousRound=0;tacticalHudAt=-Infinity;
   document.body.classList.add('tactical-playing');
@@ -614,13 +619,13 @@ async function enterTactical(team){
   $('tactical-hud').hidden=false;$('minimap').hidden=true;$('interaction-prompt').hidden=true;$('notice').textContent='';
   Object.assign(player,{x:tacticalArena.player.x,y:0,z:tacticalArena.player.z,yaw:tacticalArena.player.yaw,pitch:0,vy:0,eyeHeight:1.6});
   clearControls();updateWorldStatus();audio.play('door');
- }catch(e){arena?.dispose();$('notice').textContent=e.name==='AbortError'?'Arenaaufbau abgebrochen.':e.message||'Arena nicht erreichbar.';if(committed&&!tacticalArena)await enterLobby();}
+ }catch(e){arena?.dispose();$('notice').textContent=e.name==='AbortError'?'Arenaaufbau abgebrochen.':e.message||'Arena nicht erreichbar.';if(committed&&!tacticalArena){if(lobbyState===hall)returnToRoom('Arena nicht erreichbar.',false);lobbyTransition=false;await enterLobby();}}
  finally{tacticalLoading=false;lobbyTransition=false;worldLoading.close();clearControls();framePacer.reset();}
 }
 async function leaveTactical(){
  if(!tacticalArena||tacticalLoading)return;
  const old=tacticalArena;tacticalArena=null;clearControls();document.exitPointerLock?.();
- old.dispose();renderer.equip(null,false);renderer.reload(0);first=tacticalPreviousFirst;
+ const lease=old.online?.lease;old.dispose();if(lease)api('/api/tactical-ops',{action:'leave',lease}).catch(()=>{});renderer.equip(null,false);renderer.reload(0);first=tacticalPreviousFirst;
  document.body.classList.remove('tactical-playing');$('touchArsenal').textContent='Inventar';$('tactical-hud').hidden=true;$('tactical-finished').hidden=true;
  // Restore a valid room pose even if the server is temporarily unreachable.
  const s=HOTEL_LAYOUT.spawn;Object.assign(player,{x:s.p[0],y:0,z:s.p[2],yaw:s.yaw,pitch:0,vy:0,eyeHeight:1.65,stance:'walk'});updateWorldStatus();
@@ -630,8 +635,9 @@ function renderTacticalFrame(now,dt,policy){
  const a=tacticalArena,m=a.match,p=a.player;
  if(tacticalPreviousRound!==m.round){player.yaw=p.yaw;player.pitch=0;tacticalPreviousRound=m.round;}
  const playing=canPlay()&&policy.mode==='play'&&(mobile||document.pointerLockElement===canvas);
- if(playing){a.update(dt,{forward:Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1],side:Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0],yaw:player.yaw,pitch:player.pitch,crouch:wantsCrouch(),sprint:wantsSprint(),jump:keys.has('Space'),fire:tacticalTap||tacticalTrigger&&p.weapon==='m16'},audio);tacticalTap=false;}
- // Menu, lost focus and pointer unlock pause the local NPC match.
+ const input=playing?{forward:Number(keys.has('KeyW'))-Number(keys.has('KeyS'))+touchMove[1],side:Number(keys.has('KeyD'))-Number(keys.has('KeyA'))+touchMove[0],yaw:player.yaw,pitch:player.pitch,crouch:wantsCrouch(),sprint:wantsSprint(),jump:keys.has('Space'),fire:tacticalTrigger&&p.weapon==='m16',tap:tacticalTap}:{yaw:p.yaw,pitch:0};
+ if(playing||a.online){a.update(dt,a.online?input:{...input,fire:input.fire||input.tap},audio);tacticalTap=false;}
+ // Online rounds continue when a player releases pointer lock; neutral input is sent.
  if(tacticalPreviousRound!==m.round){player.yaw=a.player.yaw;player.pitch=0;tacticalPreviousRound=m.round;}
  const {eye,target,spectating}=a.camera(player.yaw,player.pitch);$('tactical-hud').classList.toggle('tactical-hit',a.player.hp>0&&m.time-(a.player.hitTime??-10)<.22);audio.listener(eye,target.map((v,i)=>v-eye[i]));
  renderer.equip(a.player.weapon,a.player.hp>0&&m.phase!=='finished');renderer.reload(a.player.reload?Math.min(1,1-a.player.reload/(a.player.weapon==='m16'?1.9:1.35)):0);
@@ -639,12 +645,12 @@ function renderTacticalFrame(now,dt,policy){
  if(now-tacticalHudAt>=100){tacticalHudAt=now;const current=a.player,alive=t=>m.actors.filter(b=>b.team===t&&b.hp>0).length;
   $('tactical-score-red').textContent=m.score.red+' · '+alive('red')+'/5';$('tactical-score-blue').textContent=m.score.blue+' · '+alive('blue')+'/5';
   const seconds=Math.ceil(m.remaining);$('tactical-time').textContent=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
-  $('tactical-round').textContent='Runde '+m.round+' · '+(m.team==='red'?'Terroristen':'Antiterroreinheit');
-  $('tactical-condition').textContent=m.phase!=='live'?(m.winner?(m.winner==='red'?'Terroristen':'Antiterroreinheit')+' gewinnt':'Unentschieden'):!current.hp?(spectating?'Zuschauer · Teammitglied':'Ausgeschieden'):'Kontrollzone · '+Math.floor(m.control.red)+' : '+Math.floor(m.control.blue)+' s';
+  $('tactical-round').textContent='Runde '+m.round+' · '+(m.team==='red'?'Terroristen':'Antiterroreinheit')+' · '+(m.humans||1)+' Menschen / '+(10-(m.humans||1))+' NPCs';
+  $('tactical-condition').textContent=a.online?.error|| (m.phase!=='live'?(m.winner?(m.winner==='red'?'Terroristen':'Antiterroreinheit')+' gewinnt':'Unentschieden'):!current.hp?(spectating?'Zuschauer · Teammitglied':'Ausgeschieden'):'Kontrollzone · '+Math.floor(m.control.red)+' : '+Math.floor(m.control.blue)+' s');
   $('tactical-health').textContent=current.hp+' HP';$('tactical-ammo').textContent=current.reload?'Nachladen …':(current.weapon==='m16'?'Gewehr':'Pistole')+' · '+current.ammo;
   $('tactical-finished').hidden=m.phase!=='finished';
   if(m.phase==='finished'&&document.pointerLockElement===canvas)document.exitPointerLock?.();
-  $('tactical-paused').hidden=playing||m.phase==='finished';$('tactical-paused').textContent=mobile?'Partie pausiert':'Zum Spielen ins Bild klicken';
+  $('tactical-paused').hidden=playing||m.phase==='finished';$('tactical-paused').textContent=mobile?'Steuerung nicht aktiv · Partie läuft':'Zum Spielen ins Bild klicken · Partie läuft weiter';
  }
 }
 $('tactical-red').onclick=()=>void enterTactical('red');$('tactical-blue').onclick=()=>void enterTactical('blue');
@@ -703,7 +709,7 @@ async function hotelViews(){
 setInterval(hotelViews,500);
 setInterval(pollRoomWorld,1000);
 setInterval(pollRoomWindow,2000);
-window.addEventListener('pagehide',()=>{if(lobbyState)lobbyRequest({action:'leave',lease:lobbyState.lease},true).catch(()=>{});});
+window.addEventListener('pagehide',()=>{if(tacticalArena?.online){const lease=tacticalArena.online.lease;tacticalArena.online.dispose();fetch('/api/tactical-ops',{method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json',...(protectedGame?{'X-SecondLive-Token':token}:{})},body:JSON.stringify({action:'leave',lease})}).catch(()=>{});}if(lobbyState)lobbyRequest({action:'leave',lease:lobbyState.lease},true).catch(()=>{});});
 // Trigger only once per encounter. Re-arm after separation, never on each poll.
 const greeting={near:false,last:-Infinity,until:0};
 function encounterGreeting(g,dist,now){

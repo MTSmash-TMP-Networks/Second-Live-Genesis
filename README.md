@@ -1,18 +1,20 @@
 # Second Live – World Genesis
 
-**V0.17.0 · Tactical Ops – eigener taktischer NPC-Spielmodus**
+**V0.17.1 · Tactical Ops – gemeinsame Online-Partien und Campus-Arena**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.17.0 – Tactical Ops
+## Neu in 0.17.1 – Tactical Ops Multiplayer
 
-Im gemeinsamen Hotelflur befindet sich gegenüber dem Free-World-Ausgang eine neue Tür **TACTICAL OPS**. In Reichweite mit **E** öffnen, Terroristen oder Antiterroreinheit wählen. Die eigenständige 30 × 24 m große Büroarena bietet 5-gegen-5-Runden (ein Mensch, neun NPCs). Die neutrale Kontrollzone kann exklusiv 14 Sekunden gehalten werden; alternativ entscheidet das Ausscheiden des gegnerischen Teams. Jede Runde dauert höchstens 100 Sekunden, fünf Rundensiege entscheiden das Match.
+Im gemeinsamen Hotelflur befindet sich gegenüber dem Free-World-Ausgang eine neue Tür **TACTICAL OPS**. In Reichweite mit **E** öffnen, Terroristen oder Antiterroreinheit wählen. Der eigenständige 72 × 48 m große Campus (3.456 m², getrennte Startbereiche, Büros, Empfang und Lagerflure) bietet eine gemeinsame 5-gegen-5-Partie pro Spielserver. Bis zu fünf echte Spieler pro Team können teilnehmen; jeder freie Platz wird durch einen NPC besetzt. Ein- und Ausstieg übernehmen den bestehenden Platz, inklusive Leben und Munition, ohne Duplikate oder Neustart. Ein volles Team kann nicht weiter belegt werden. Die neutrale Kontrollzone kann exklusiv 14 Sekunden gehalten werden; alternativ entscheidet das Ausscheiden des gegnerischen Teams. Jede Runde dauert höchstens 150 Sekunden, fünf Rundensiege entscheiden das Match.
 
 - WASD / Touch-Stick bewegen, Maus / Touch umsehen, Shift sprinten, Strg/C ducken, Leertaste springen.
 - Linksklick / Feuer schießen, 1 Pistole, 2 Gewehr, R oder T nachladen.
 - Nach dem Ausscheiden folgt der Zuschauerblick einem lebenden Teammitglied. Mit **M** oder der Hotelschaltfläche zurück in den Hotelflur.
-- Die Partie ist lokal gegen NPCs; keine echten Mitspieler, kein globaler Rang und keine Änderungen am Free-World-Spielstand. Beim Freigeben des Mauszeigers pausiert das Match.
+- Die Partie läuft auf dem Spielserver autoritativ mit 30 Simulationsschritten/s in einem eigenen, bei leerer Arena schlafenden Thread und höchstens sechs Nachholschritten und kompakten Eingaben/Snapshots (~15/s). Die Steuerung wird lokal vorhergesagt, andere Figuren werden interpoliert. Treffer, Munition und Punktestand kommen vom Server. Beim Freigeben des Mauszeigers läuft die Partie weiter; Netzwerkabbrüche geben den Platz nach 12 Sekunden für den NPC frei. Kein globaler Rang und keine Änderungen am Free-World-Spielstand.
 - Eigene Arenaarchitektur und Originalfiguren aus dem bestehenden Modellkatalog; keine übernommene Karte aus einem anderen Spiel. Materialbatches, gemeinsame Navigation, begrenzte Effektpools und gemeinsame Avatar-Ressourcen reduzieren die Last. Modelle werden nur beim Betreten vorbereitet.
+
+Mehrspieler- und Lasttests: `PYTHONPATH=tests:. python -m unittest test_tactical_ops -v` und `node scripts/tactical_ops_network_browser.mjs` (drei getrennte Browser-Sitzungen gegen einen temporären echten Python-Spielserver).
 
 Entwicklungstests (mit installierten JS-Abhängigkeiten): `node scripts/tactical_ops_smoke.mjs`, `node scripts/tactical_ops_browser_smoke.mjs` und `node scripts/tactical_ops_browser_smoke.mjs --transition`. Für die Browserproben kann `CHROMIUM_PATH` gesetzt werden. Der Browser-Test verwendet das vorhandene lizenzierte NPC-Modell als Fixture, nicht die ungebündelten Produktions-GLBs.
 
