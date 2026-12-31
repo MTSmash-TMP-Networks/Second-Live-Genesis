@@ -708,7 +708,10 @@ def open_navigation_doors(world,p,q,now):
                     abs(q[axis]-plane)<abs(p[axis]-plane)<=1.):
                 village.set_room_door(key,True,now,world.players,world.solid_rows,world.body_box,automatic=True)
     # Maintenance routes may run before the usual village tick.
-    if village.door_revision!=before:world.revision+=1
+    if village.door_revision!=before:
+        publish=getattr(world,'publish_village_door_revision',None)
+        if publish:publish()
+        else:world.revision+=1
 
 def recover_pedestrian(world,npc,now):
     """Repair actual penetrations, not ordinary pauses or shopping activity.

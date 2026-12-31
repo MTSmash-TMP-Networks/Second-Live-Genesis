@@ -498,6 +498,15 @@ class FreeWorld:
         if cache is not None:
             cache.invalidate_station('hospital' if service is self.medical else 'serviceStation',parts,module)
 
+    def publish_village_door_revision(self):
+        # A local navigation/query can already have rebuilt the exterior
+        # using the new door epoch before the public revision is published.
+        # Keep that exact index; never relabel one from an earlier epoch.
+        current=(self.revision,self.village.door_revision)
+        cached=getattr(self,'_solid_index',None) is not None and getattr(self,'_solid_key',None)==current
+        self.revision+=1
+        if cached:self._solid_key=(self.revision,current[1])
+
     def hospital_door_revision(self):
         """Keep the outdoor index across a change confined to hospital doors."""
         previous=getattr(self,'_solid_index',None)
@@ -1547,7 +1556,7 @@ class FreeWorld:
                         phase_name='village'
                         before=self.village.door_revision
                         if self.players:self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-                        if before!=self.village.door_revision:self.revision+=1
+                        if before!=self.village.door_revision:self.publish_village_door_revision()
                         npc_phases['villageMs']=round((time.perf_counter()-phase)*1000,1)
                 if active:
                     npc_done=time.perf_counter();time.sleep(0)
@@ -1633,7 +1642,7 @@ class FreeWorld:
             self.maintenance.tick(now)
             before=self.village.door_revision
             self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
-            if before!=self.village.door_revision:self.revision+=1
+            if before!=self.village.door_revision:self.publish_village_door_revision()
             npc_done=time.perf_counter()
             self.drive_buffer.consume(self,now)
             self.traffic.tick(self,now)

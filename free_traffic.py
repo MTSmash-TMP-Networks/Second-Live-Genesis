@@ -66,19 +66,27 @@ class SolidIndex(list):
             return
         self._by_id=dict(zip(identifiers,self))
         self._order={ident:i for i,ident in enumerate(identifiers)}
-        self._spans={ident:self._span(box) for ident,box in zip(identifiers,self.bounds)}
-        if not isinstance(previous,SolidIndex) or not previous._stable:
+        if not isinstance(previous,SolidIndex) or not previous._stable or not hasattr(previous,'_spans'):
+            self._spans={ident:self._span(box) for ident,box in zip(identifiers,self.bounds)}
             self.bins={}
             for ident,span in self._spans.items():
                 for cell in self._cells(span):
                     self.bins.setdefault(cell,[]).append(ident)
             return
-        # The previous index may already have been returned to other users;
-        # never mutate its bin arrays or old rows in place.
+        # The vast majority of exterior geometry survives every door motion.
+        # Compare exact bounds with the old positional lookup, then compute
+        # grid spans only for added/moved rows. Never reuse live row contents.
+        self._spans={}
+        old_order=previous._order;old_bounds=previous.bounds;old_spans=previous._spans
+        changed=set(old_spans)-self._order.keys()
+        for ident,box in zip(identifiers,self.bounds):
+            i=old_order.get(ident)
+            if i is not None and old_bounds[i]==box:
+                self._spans[ident]=old_spans[ident]
+                continue
+            span=self._span(box);self._spans[ident]=span
+            if old_spans.get(ident)!=span:changed.add(ident)
         self.bins=previous.bins.copy()
-        changed=(set(previous._spans)^set(self._spans))
-        changed.update(ident for ident in previous._spans.keys()&self._spans.keys()
-                       if previous._spans[ident]!=self._spans[ident])
         updates={}
         for ident in changed:
             old=previous._spans.get(ident)
@@ -95,6 +103,11 @@ class SolidIndex(list):
             if ids:self.bins[cell]=tuple(sorted(ids,key=self._order.__getitem__))
             else:self.bins.pop(cell,None)
         self._changed_cells=len(updates)
+        if not changed and self._order==old_order:
+            # Candidate tuples refer only to row indices and occupied cells,
+            # never cached overlaps. Reuse them even when HP or the exact
+            # bounds inside a cell changed; nearby() uses the fresh bounds.
+            self._candidate_cache=previous._candidate_cache.copy()
 
     def __setitem__(self,key,value):
         super().__setitem__(key,value)
@@ -434,8 +447,16 @@ def _planar_manifold(a,b):
     return best
 
 def service_contact(first,p,yaw,service):
-    return bool(service and service.station and not getattr(service,'manualCar',None) and
-                (not first or first.get('id')!=service.collision_shape['id']) and car_intersects(p,yaw,service.position,service.yaw,first,{**service.collision_shape,**getattr(service,'bodyState',{})}))
+    if not service or not service.station or getattr(service,'manualCar',None):return False
+    shape=service.collision_shape
+    if first and first.get('id')==shape['id']:return False
+    # The body-state overlay contains only suspension fields. Reject distant
+    # services by the very same conservative bound as car_intersects, before
+    # allocating an overlay dictionary on every pedestrian/vehicle probe.
+    q=service.position
+    reach=_chassis_reach(*vehicle_dimensions(first))+_chassis_reach(*vehicle_dimensions(shape))+.12
+    if abs(q[0]-p[0])>reach or abs(q[2]-p[2])>reach:return False
+    return car_intersects(p,yaw,q,service.yaw,first,{**shape,**getattr(service,'bodyState',{})})
 
 def vehicle_condition(c):
     if c.get('sinkingAt') is not None:
@@ -505,7 +526,7 @@ def _chassis_axes(yaw,pitch,roll):
 def chassis_frame(p,yaw,c=None):
     w,h,l=vehicle_dimensions(c);hull=(c.get('collisionShape') or {}).get('hull') if c else None
     if not hull:hull=((-w/2,-l/2),(w/2,-l/2),(w/2,l/2),(-w/2,l/2))
-    return (p,chassis_axes(yaw,c),hull,vehicle_base(c),h)
+    return (p,chassis_axes(yaw,c),_hull_key(hull),vehicle_base(c),h)
 
 def box_frame(box):
     b,s=box;w,h,l=s
@@ -513,24 +534,43 @@ def box_frame(box):
 
 def chassis_span(frame,n):
     p,axes,hull,base,h=frame
-    return _hull_span(hull,base,h,dot3(p,n),dot3(n,axes[0]),dot3(n,axes[1]),dot3(n,axes[2]))
+    nx,ny,nz=dot3(n,axes[0]),dot3(n,axes[1]),dot3(n,axes[2])
+    return _hull_span(hull,base,h,dot3(p,n),nx,ny,nz)
 
-def _hull_span(hull,base,h,offset,nx,ny,nz):
+@lru_cache(maxsize=4096)
+def _local_hull_span(hull,nx,nz):
+    # Exact unrounded support projection. The same model-space direction
+    # occurs for stationary traffic, static boxes and multiple nearby probes.
     lo=math.inf;hi=-math.inf
     for x,z in hull:
         v=nx*x+nz*z
         if v<lo:lo=v
         if v>hi:hi=v
+    return lo,hi
+
+def _hull_span(hull,base,h,offset,nx,ny,nz):
+    lo,hi=_local_hull_span(hull,nx,nz)
     u=ny*base;v=ny*(base+h)
     return offset+lo+min(u,v),offset+hi+max(u,v)
 
 @lru_cache(maxsize=256)
+def _orientation_extents(axes,hull,base,h):
+    # Nearby probes often translate the same exact orientation. Reuse its
+    # support intervals without rehashing the full hull for each world axis.
+    right,up,forward=axes
+    extents=[]
+    for i in range(3):
+        lo,hi=_local_hull_span(hull,right[i],forward[i])
+        u,v=up[i]*base,up[i]*(base+h)
+        extents.append((lo,hi,min(u,v),max(u,v)))
+    return tuple(extents)
+
+@lru_cache(maxsize=256)
 def _world_spans(frame):
-    # The broad phase, pedestrian sweep and several SAT pairs can all
-    # inspect the very same pose. Keys include the unrounded transform and
-    # every hull vertex. The returned intervals are immutable.
-    p,(right,up,forward),hull,base,h=frame
-    return tuple(_hull_span(hull,base,h,p[i],right[i],up[i],forward[i]) for i in range(3))
+    # Preserve the order of the floating-point operations of _hull_span.
+    p,axes,hull,base,h=frame
+    return tuple((p[i]+lo+bottom,p[i]+hi+top) for i,(lo,hi,bottom,top)
+                 in enumerate(_orientation_extents(axes,hull,base,h)))
 
 def frame_bounds(frame):
     spans=_world_spans(_frame_key(frame))
@@ -718,6 +758,26 @@ def _chassis_reach(w,h,l):
     return math.sqrt(w*w+h*h+l*l)
 
 _DEFAULT_CHASSIS_REACH=_chassis_reach(WIDTH,HEIGHT,LENGTH)
+
+@lru_cache(maxsize=256)
+def _outline_radius(hull):
+    return max(math.hypot(x,z) for x,z in hull)
+
+def collision_radius(c):
+    w,h,l=vehicle_dimensions(c)
+    shape=c.get('collisionShape') if c else None
+    hull=_hull_key(shape['hull']) if shape and shape.get('hull') else ()
+    return _collision_radius(w,h,l,hull,vehicle_base(c) if tilted(c) else None)
+
+@lru_cache(maxsize=256)
+def _collision_radius(w,h,l,hull,base):
+    r=_outline_radius(hull) if hull else math.hypot(w,l)/2
+    if base is not None:r=math.hypot(r,max(abs(base),abs(base+h)))
+    # Include the SAT tolerance and floating-point roundoff.
+    return r+1e-6
+
+_DEFAULT_LEVEL_RADIUS=math.hypot(WIDTH,LENGTH)/2+1e-6
+
 
 # Small planar contact solver: normal points out of the contacted body.
 # It is deliberately game physics (bounded impulses), not a crash simulator.
@@ -1710,7 +1770,7 @@ class Traffic:
                  impactPower=min(1.,.15+strength/17.),impactPosition=[position[0],position[1]+.65,position[2]])
 
     def contact(self,c,q,angle,static,speed):
-        other=next((o for o in self.nearby_cars(q,_chassis_reach(*vehicle_dimensions(c))+.12,c)
+        other=next((o for o in self.collision_candidates(q,collision_radius(c)+.12,c)
                     if car_intersects(q,angle,o['position'],o['yaw'],c,o)),None)
         v=planar_velocity(angle,speed,c.get('sideSpeed',0.))
         if other:
@@ -2331,6 +2391,30 @@ class Traffic:
                 reach=pad+_chassis_reach(other['width'],other['height'],other['length'])
             else:reach=default_reach
             if abs(pos[0]-x)<=reach and abs(pos[2]-z)<=reach:yield other
+    def collision_candidates(self,p,pad,exclude=None):
+        # A much tighter bounding circle than the legacy full diagonal.
+        # Actual hull vertices and the vertical extent of a tilted chassis
+        # determine the conservative radius. All surviving pairs still use
+        # the existing exact collision solver in original iteration order.
+        x,z=p[0],p[2]
+        default_reach=pad+_DEFAULT_LEVEL_RADIUS
+        coarse=pad+_DEFAULT_CHASSIS_REACH
+        for other in self.cars.values():
+            if other is exclude or other.get('towed'):continue
+            pos=other['position']
+            delta=max(abs(pos[0]-x),abs(pos[2]-z))
+            shape=other.get('collisionShape')
+            if shape:
+                if delta>pad+_chassis_reach(*shape['size']):continue
+            elif other.get('constructionMachine') or other.get('serviceMachine'):
+                if delta>pad+_chassis_reach(other['width'],other['height'],other['length']):continue
+            else:
+                if delta>coarse:continue
+                if delta<=default_reach:
+                    yield other;continue
+                if not tilted(other):continue
+            if delta<=pad+collision_radius(other):yield other
+
     def occupied(self,world,c,p,yaw,static,walkers=True,ignore=None,allow_water=False,relief=None):
         b,s=car_bounds(p,yaw,c)
         if b[0]<-149.6 or b[0]+s[0]>self._east_edge or b[2]<-149.6 or b[2]+s[2]>self._south_edge:return True
@@ -2345,7 +2429,7 @@ class Traffic:
         for box in nearby_collision_volume(static,b,s,.001):
             if vehicle_solid_intersects(p,yaw,box,c):return True
         if service_contact(c,p,yaw,self.service) or service_contact(c,p,yaw,getattr(self,'medical',None)):return True
-        for o in self.nearby_cars(p,_chassis_reach(*vehicle_dimensions(c))+.12,c):
+        for o in self.collision_candidates(p,collision_radius(c)+.12,c):
             if o['id']==c['id'] or not car_intersects(p,yaw,o['position'],o['yaw'],c,o):continue
             # Only a driver already interlocked with this exact vehicle may
             # take a step that strictly reduces the existing penetration.
@@ -2357,16 +2441,16 @@ class Traffic:
             # Same conservative full chassis diagonal used by intersects for
             # tilted vehicles; also contains every level vehicle footprint.
             # Reject distant standing bodies before allocating boxes or SAT.
-            reach=_chassis_reach(*vehicle_dimensions(c))+.250001
-            x,z=p[0],p[2]
+            x0,x1=b[0]-.250001,b[0]+s[0]+.250001
+            z0,z1=b[2]-.250001,b[2]+s[2]+.250001
             for key,row in world.players.items():
                 if key in (c['owner'],ignore) or row.get('vehicle'):continue
                 q=row['position']
-                if abs(q[0]-x)<=reach and abs(q[2]-z)<=reach and intersects(p,yaw,world.body_box(q),c):return True
+                if x0<=q[0]<=x1 and z0<=q[2]<=z1 and intersects(p,yaw,world.body_box(q),c):return True
             for row in world.village.npcs:
                 if row['hp']<=0 or row.get('medicalInCar'):continue
                 q=row['position']
-                if abs(q[0]-x)<=reach and abs(q[2]-z)<=reach and intersects(p,yaw,world.body_box(q),c):return True
+                if x0<=q[0]<=x1 and z0<=q[2]<=z1 and intersects(p,yaw,world.body_box(q),c):return True
         return False
     def pedestrian_vehicle_index(self):
         # The post-traffic pedestrian recovery phase does not move cars.
@@ -2377,7 +2461,7 @@ class Traffic:
     def walk_blocked(self,p,height=1.6,ignore=None,car_index=None):
         box=([p[0]-.25,p[1]+.015,p[2]-.25],[.5,height-.015,.5])
         if self.service and self.service.blocks(*box) or getattr(self,'medical',None) and self.medical.blocks(*box):return True
-        cars=(row['car'] for row in nearby_solids(car_index,*box,pad=1e-6)) if car_index is not None else self.nearby_cars(p,.250001)
+        cars=(row['car'] for row in nearby_solids(car_index,*box,pad=1e-6)) if car_index is not None else self.collision_candidates(p,.250001)
         return any(not c.get('towed') and c['id']!=ignore and intersects(c['position'],c['yaw'],box,c) for c in cars)
 
     def separate_pedestrian(self,world,npc,proposed=None,static=None,car_index=None,*,impact=False):
