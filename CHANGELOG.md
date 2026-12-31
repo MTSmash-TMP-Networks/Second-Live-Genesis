@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Stream startup materials and original hotel assets with byte progress, inactivity and overall deadlines; bypass the optional service worker for mandatory start downloads, avoid parallel texture requests, and retry only incomplete/failed downloads. If a 2K map repeatedly fails, try its matching original 1K map and display that temporary fallback.
+
 - Recover cold-start server and essential graphics downloads with bounded retries, bypass the optional asset cache on a failed texture/HDR download, bound disk-cache waits, and report the actual startup phase and failed asset instead of a generic WebGL / browser Event error.
 
 - Add a third forest LOD with an offline-baked two-view atlas for all three tree variants, one instanced draw per distant tile, quantized static foliage buffers, hysteresis, and prewarming. Keep full spatial tree geometry at close range and during flight/scope views, and preserve tree falls, stumps and repairs.

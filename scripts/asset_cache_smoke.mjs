@@ -34,7 +34,7 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
 }
 {
  const f=fixture();
- for(const path of ['/api/free-world','/api/account','/game.js','/index.html','/assets/polyhaven/manifest.json/','/assets/polyhaven/world-models/house.glb?token=secret'])assert.equal(f.runtime.accepts(f.request(path)),false,path);
+ for(const path of ['/api/free-world','/api/account','/game.js','/index.html','/assets/polyhaven/manifest.json/','/assets/polyhaven/world-models/house.glb?token=secret','/assets/polyhaven/2k/textures/wooden_floor_01/color.jpg?sl_boot=1','/assets/polyhaven/world-models/house.glb?v=abc&sl_boot=1&sl_retry=1'])assert.equal(f.runtime.accepts(f.request(path)),false,path);
  assert.equal(f.runtime.accepts(new Request('https://outside.test'+url)),false);
  assert.equal(f.runtime.accepts(f.request(url,{method:'POST'})),false);
  assert.equal(f.runtime.accepts(f.request(url,{headers:{Range:'bytes=0-8'}})),false);
