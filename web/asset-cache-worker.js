@@ -1,12 +1,19 @@
 // Public original asset bytes only. Game state, credentials, scripts and HTML
 // never enter this cache. Renderers keep ownership of decoded/GPU resources.
 const MiB=1024*1024;
-const ASSET_CACHE_LIMITS=Object.freeze({name:'second-live-assets-v1',bytes:384*MiB,files:192,fileBytes:64*MiB,writers:2,manifestMs:2000,manifestBackoffMs:30000});
+const ASSET_CACHE_LIMITS=Object.freeze({name:'second-live-assets-v1',bytes:384*MiB,files:192,fileBytes:64*MiB,writers:2,manifestMs:2000,manifestBackoffMs:30000,cacheWaitMs:1500});
 const POLY='/assets/polyhaven/',AVATARS='/assets/avatars/data/',AUDIO='/assets/vehicle-audio/';
 const AVATAR_MANIFEST='/engine/rocketbox_manifest.json';
 const POLY_FOLDERS=new Set(['vehicles','premium-vehicles','nature','vegetation','service-models','world-models']);
 const EXT=/\.(?:glb|gltf|bin|obj|hdr|jpg|jpeg|png|webp|wav)$/i;
 const hex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+// Cache Storage can be slow or unavailable immediately after a browser restart.
+// Bound optional cache waits, never the network download itself.
+async function cacheWithin(job,ms){
+ let timer;
+ try{return await Promise.race([job,new Promise(resolve=>{timer=setTimeout(()=>resolve(null),ms);})]);}
+ catch{return null;}finally{clearTimeout(timer);}
+}
 function cleanPath(path){return typeof path==='string'&&/^[A-Za-z0-9_./-]+$/.test(path)&&!path.split('/').slice(1).some(x=>!x||x==='.'||x==='..');}
 function manifestPath(path){
  if(path===AVATAR_MANIFEST||path===AVATARS+'npc-overrides.json'||path===AUDIO+'manifest.json')return true;
@@ -93,14 +100,14 @@ class AssetCacheRuntime{
  }
  async cache(){
   if(!this.cacheStorage||Date.now()<this.cacheRetryAt)return null;
-  if(!this.cacheJob)this.cacheJob=this.cacheStorage.open(this.limits.name).catch(()=>{this.cacheJob=null;this.cacheRetryAt=Date.now()+60000;return null;});
+  if(!this.cacheJob)this.cacheJob=cacheWithin(Promise.resolve().then(()=>this.cacheStorage.open(this.limits.name)),this.limits.cacheWaitMs).then(cache=>{if(!cache){this.cacheJob=null;this.cacheRetryAt=Date.now()+60000;}return cache;});
   return this.cacheJob;
  }
  key(entry){return this.origin+'/.__second_live_asset__/'+entry.algorithm+'-'+entry.hash;}
  async cached(cache,key,entry){
   if(!cache)return null;
   try{
-   const response=await cache.match(key);
+   const response=await cacheWithin(Promise.resolve().then(()=>cache.match(key)),this.limits.cacheWaitMs);
    if(!response||response.headers.get('X-SecondLive-Asset-Hash')!==entry.hash||Number(response.headers.get('Content-Length'))!==entry.bytes)return null;
    const headers=new Headers(response.headers);headers.set('X-SecondLive-Asset-Cache','hit');
    this.stats.hits++;this.stats.savedBytes+=entry.bytes;
@@ -165,15 +172,16 @@ class AssetCacheRuntime{
   // already proves these bytes are unchanged; keep the verified hash hit.
   const hit=await this.cached(cache,key,entry);if(hit)return hit;
   const pending=this.pending.get(key);
-  if(pending){await pending;const shared=await this.cached(cache,key,entry);return shared||this.fetcher(request);}
+  if(pending){await cacheWithin(pending,this.limits.cacheWaitMs);const shared=await this.cached(cache,key,entry);return shared||this.fetcher(request);}
   let finish;const done=new Promise(resolve=>finish=resolve);this.pending.set(key,done);this.stats.misses++;
   let response;
   try{response=await this.fetcher(new Request(request,{cache:'no-cache'}));}catch(error){finish();this.pending.delete(key);throw error;}
   if(!response.ok||response.status!==200||response.type==='opaque'||response.headers.has('Content-Range')||/\b(?:private|no-store)\b/i.test(response.headers.get('Cache-Control')||'')||this.writers>=this.limits.writers){finish();this.pending.delete(key);return response;}
   const advertised=Number(response.headers.get('Content-Length'));
   if(advertised&&advertised!==entry.bytes){finish();this.pending.delete(key);return response;}
+  let copy;try{copy=response.clone();}catch{finish();this.pending.delete(key);return response;}
   this.writers++;
-  const job=this.store(cache,key,response.clone(),entry).catch(()=>{
+  const job=this.store(cache,key,copy,entry).catch(()=>{
    // Storage denial/quota errors are optional-cache failures, never game errors.
    this.cacheRetryAt=Date.now()+60000;
   }).finally(()=>{this.writers--;finish();this.pending.delete(key);});

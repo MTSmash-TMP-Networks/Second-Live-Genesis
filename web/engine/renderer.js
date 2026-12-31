@@ -24,6 +24,8 @@ export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSuppo
 import { isolateDisplayProp } from './display_prop.js';
 import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
+import {startupAsset,startupFetch,startupError} from './startup_assets.js';
+export {startupHealth,startupError} from './startup_assets.js';
 import {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
 import WEAPON_ASSETS from './weapon_pack_assets.json';
 export {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './weapon_pack.js';
@@ -709,9 +711,7 @@ export class RoomRenderer {
   }
 
   async load(spec,objects){
-    const response=await fetch(BASE+'manifest.json');
-    if(!response.ok)throw new Error('Asset-Manifest fehlt. Docker-Image neu bauen.');
-    const manifest=await response.json();
+    const manifest=await startupFetch(BASE+'manifest.json',r=>r.json(),{label:'Grafikmanifest',onRetry:()=>this.status('Grafikmanifest wird erneut geladen …')});
     const profile=manifest.profiles?.[this.quality];
     if(!profile)throw new Error('Grafikprofil fehlt: '+this.quality);
     const path=s=>{if(typeof s!=='string'||!s.startsWith(BASE))throw new Error('Ungültiger lokaler Asset-Pfad');return s;};
@@ -721,8 +721,9 @@ export class RoomRenderer {
     const anisotropy=Math.min(this.renderer.capabilities.getMaxAnisotropy(),this.quality==='1k'?2:8);
     for(const id of Object.keys(MATERIAL_SIZE)){
       this.status('Material: '+id);
-      const m=profile.textures[id];
-      const [color,normal,roughness,ao]=await Promise.all(['color','normal','roughness','ao'].map(k=>m[k]?textureLoader.loadAsync(path(m[k])):null));
+      const m=profile.textures?.[id];
+      if(!m?.color)throw Error('Material fehlt im Grafikprofil '+this.quality+': '+id);
+      const [color,normal,roughness,ao]=await Promise.all(['color','normal','roughness','ao'].map(k=>m[k]?startupAsset(textureLoader,path(m[k]),{label:'Material '+id+' / '+k,onRetry:()=>this.status('Material wird erneut geladen: '+id+' / '+k)}):null));
       color.colorSpace=THREE.SRGBColorSpace;
       for(const t of [color,normal,roughness,ao].filter(Boolean)){t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=anisotropy;}
       const opts={color:0xffffff,map:color,normalMap:normal,roughnessMap:roughness,roughness:1,metalness:0,aoMap:ao,aoMapIntensity:.85};
@@ -750,7 +751,7 @@ export class RoomRenderer {
     await this.loadOptionalWeaponPhotos(manifest,path,textureLoader);
 
     this.status('Fotografische Raumbeleuchtung wird geladen');
-    const hdri=await new RGBELoader(manager).loadAsync(path(manifest.lighting[this.lighting]));
+    const hdri=await startupAsset(new RGBELoader(manager),path(manifest.lighting?.[this.lighting]),{label:'Raumbeleuchtung '+this.lighting,onRetry:()=>this.status('Raumbeleuchtung wird erneut geladen …')});
     hdri.mapping=THREE.EquirectangularReflectionMapping;
     const pmrem=new THREE.PMREMGenerator(this.renderer);
     this.environmentTarget=pmrem.fromEquirectangular(hdri);
@@ -784,19 +785,20 @@ export class RoomRenderer {
     this.camera.add(this.meleeView.group);
     if(this.viewHands.pistol?.userData.importedHands===1&&this.viewHands.rifle?.userData.importedHands===2&&this.viewHands.m16?.userData.importedHands===2)this.realismStatus.hands='ready';
     // Required local original assets. No procedural or photo substitute.
-    const hotelOriginalManifestResponse=await fetch(BASE+'world-models/manifest.json',{cache:'no-store'});
-    if(!hotelOriginalManifestResponse.ok)throw Error('Originale Hotelmöbel: Manifest HTTP '+hotelOriginalManifestResponse.status);
-    const hotelOriginalManifest=await hotelOriginalManifestResponse.json();
+    const hotelOriginalManifest=await startupFetch(BASE+'world-models/manifest.json',r=>r.json(),{label:'Originale Hotelmöbel: Manifest',onRetry:()=>this.status('Hotelmöbel-Manifest wird erneut geladen …')});
     if(hotelOriginalManifest.format!=='world-models-v1')throw Error('Ungültiges Hotelmöbel-Manifest');
     const originalHotel=async id=>{
       const slot=HOTEL_LAYOUT[id],file=slot.asset+'-png.glb';
       const record=hotelOriginalManifest.files?.find(f=>f.file===file);
       if(!record||record.provider!=='Tevy'||record.license!=='CC0-1.0'||!/^([a-f0-9]{64})$/.test(record.sha256||''))throw Error('Originales Hotelmöbel fehlt: '+id);
-      const response=await fetch(BASE+'world-models/'+file+'?v='+record.sha256.slice(0,12));
-      if(!response.ok)throw Error('Hotelmöbel '+id+' HTTP '+response.status);
-      const raw=await response.arrayBuffer();
-      if(raw.byteLength!==record.bytes)throw Error('Ungültige GLB-Größe: '+id);
-      const gltf=await loader.parseAsync(raw,'');
+      const url=BASE+'world-models/'+file+'?v='+record.sha256.slice(0,12);
+      const raw=await startupFetch(url,async response=>{
+        const bytes=await response.arrayBuffer();
+        if(bytes.byteLength!==record.bytes)throw Error('Ungültige GLB-Größe: '+id);
+        return bytes;
+      },{label:'Hotelmöbel '+id+' ('+url+')',firstCache:'default',onRetry:()=>this.status('Hotelmöbel wird erneut geladen: '+id)});
+      let gltf;
+      try{gltf=await loader.parseAsync(raw,'');}catch(error){throw Error('Hotelmöbel '+id+' ('+url+'): '+startupError(error),{cause:error});}
       const root=fitOriginalHotelFurniture(gltf.scene,id);
       this.realismStatus[id]='original';return root;
     };

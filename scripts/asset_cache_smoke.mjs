@@ -131,4 +131,29 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
  sw.register=()=>new Promise(()=>{});assert.equal(await(await fresh()).prepareAssetCache({secure:true,navigator:{serviceWorker:sw},timeoutMs:10}),false);assert.equal(listeners.size,0);
  sw.controller={scriptURL:origin+'/asset-cache-worker.js'};sw.register=()=>Promise.resolve({});assert.equal(await(await fresh()).prepareAssetCache({secure:true,navigator:{serviceWorker:sw},timeoutMs:10}),true);assert.equal(listeners.size,0);
 }
+{
+ // After a full restart the optional backing store may stall. A successful
+ // original network download must not wait for Cache Storage indefinitely.
+ for(const cacheStorage of [
+  {open:()=>new Promise(()=>{})},
+  {open:()=>{throw Error('Storage disabled');}},
+  {open:async()=>({match:()=>new Promise(()=>{}),keys:async()=>[],put:async()=>{}})}
+ ]){
+  const f=fixture({cacheStorage,limits:{cacheWaitMs:15}});
+  const r=await f.fetch();assert.deepEqual(new Uint8Array(await r.arrayBuffer()),payload);
+  assert.equal(f.calls.filter(r=>r.path===url).length,1);
+  await f.drain();
+ }
+}
+{
+ // A previous background write may get stuck during restart. Concurrent
+ // callers fall back to the original network response after a short wait.
+ let resume;
+ const cache=new MemoryCache();cache.put=()=>new Promise(resolve=>resume=resolve);
+ const f=fixture({cache,limits:{cacheWaitMs:15}});
+ await(await f.fetch()).arrayBuffer();
+ const r=await f.fetch();assert.deepEqual(new Uint8Array(await r.arrayBuffer()),payload);
+ assert.equal(f.calls.filter(r=>r.path===url).length,2);
+ resume();await f.drain();
+}
 console.log('Asset cache: exact byte/hash reuse, restart/update safety, bounded storage, joined transfers, corruption/error/denial fallbacks, and nonblocking boot passed');
