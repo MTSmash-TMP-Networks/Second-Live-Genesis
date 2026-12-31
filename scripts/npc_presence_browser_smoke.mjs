@@ -36,6 +36,11 @@ try{
  const retained=await page.evaluate(()=>window.npcRetention());
  assert.deepEqual(retained.changes,[]);assert.ok(retained.original&&retained.visible>0);assert.equal(retained.status,'ready');assert.equal(retained.error,0);
  console.log('Real WebGL NPC rendering, texture decode, gait, visible load/failure and original model:',result,status);
+ const transition=await page.evaluate(()=>window.npcTransition());
+ for(const key of ['respawn','stillOriginal','noFallback','samePending','swapped','oldDisposed'])assert.ok(transition[key],key+': '+JSON.stringify(transition));
+ assert.equal(transition.status,'ready');assert.ok(transition.visible>0);assert.equal(transition.error,0);assert.deepEqual(errors,[]);
+ console.log('Decoded NPC survives respawn and atomically changes outfit without a procedural model:',transition);
+
  // Reproduce a dropped NPC transfer during initial world preparation.
  // The existing body must remain visible and the exact licensed GLB must
  // be retryable without a page reload or replacing the actor identity.

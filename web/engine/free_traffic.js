@@ -2593,13 +2593,18 @@ export class VehicleServiceView{
    for(const wheel of this.wheels)wheel.rotation.x=-this.wheelPhase;
   }
   const avatar=this.row.avatar,near=own||Math.hypot(pose.position[0]-player.x,pose.position[2]-player.z)<28;
-  const signature=avatar&&near&&this.vehicleModel?JSON.stringify(avatar):'';
+  const signature=avatar?JSON.stringify(avatar):'';
   if(signature!==this.driverSignature){
    if(this.driver)disposeCharacter(this.driver);this.driver=null;this.driverSignature=signature;this.driverPoseKey=null;
-   if(signature){this.driver=createCharacter(avatar,{lowDetail:true,villageNpc:true});this.truck.add(this.driver);}
+  }
+  // Two service drivers at most. Retain the rig while offscreen or while
+  // its vehicle's detail model is being streamed, rather than recreating it.
+  if(!this.driver&&signature&&near&&this.vehicleModel){
+   this.driver=createCharacter(avatar,{lowDetail:true,villageNpc:true});this.truck.add(this.driver);
   }
   if(this.driver){
-   this.driver.visible=!(own&&first);
+   this.driver.visible=!!this.vehicleModel&&near&&!(own&&first);
+   if(this.driver.visible){
    const steer=bounded(pose.steer||0,-1,1)*.52;
    const key=this.vehicleModel.root.uuid+':'+this.driver.userData.realisticStatus+':'+Math.round(steer*7);
    if(this.driver.visible&&key!==this.driverPoseKey){
@@ -2607,6 +2612,7 @@ export class VehicleServiceView{
      this.driverPoseKey=key;this.driver.traverse(o=>{if(o.isMesh){o.castShadow=false;o.receiveShadow=false;}});
     }else this.driver.visible=false;
    }
+  }
   }
   updateServiceBeacons(this.vehicleModel?this.vehicleModel.lighting.materials:[this.beacon],this.row,this.medical,time);
  }

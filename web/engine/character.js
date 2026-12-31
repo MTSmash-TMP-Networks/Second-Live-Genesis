@@ -139,10 +139,10 @@ function lightCharacter(a,villageNpc,beachOutfit=0){
  body.scale.set(1,h,1);root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height:h,villageNpc,lowDetail:true,beachOutfit,fallbackMeshes,fallbackMaterials};
  return root;
 }
-export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false}={}){
+export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=false,lowDetail=false,specialEvent=false,originalOnly=false,visibleDistanceBody=false,deferredVisual=false}={}){
  // Players and NPCs keep a bounded articulated body while loading,
  // at distance, and if an imported avatar temporarily fails.
- if((visibleDistanceBody||villageNpc)&&!originalOnly){
+ if((visibleDistanceBody||villageNpc)&&!originalOnly&&!deferredVisual){
   const outfit=villageNpc&&Number.isInteger(value?.beachOutfit)&&suits[value.beachOutfit-1]?value.beachOutfit:0;
   const a=normalizeCharacter(value),root=lightCharacter(a,villageNpc,outfit);
   root.userData.specialEvent=!!specialEvent;
@@ -150,7 +150,7 @@ export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=
   if(!legacyOnly)prepareRealistic(root,a,options,studio);
   return root;
  }
- if(typeof window!=='undefined'||originalOnly){
+ if(typeof window!=='undefined'||originalOnly||deferredVisual){
   // A transform-only pose carrier is sufficient until the authored avatar
   // is decoded. Never allocate a second sculpted or distance human mesh.
   const a=normalizeCharacter(value),root=new THREE.Group(),body=part(root,[0,0,0]);
@@ -160,7 +160,9 @@ export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=
    arms.push(arm);elbows.push(part(arm,[0,-.29,0]));legs.push(leg);knees.push(part(leg,[0,-.425,0]));
   }
   const height=[.925,1,1.075][a.height];body.scale.y=height;body.visible=false;
-  root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,lowDetail,specialEvent:!!specialEvent,originalOnly:true};
+  root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,lowDetail,specialEvent:!!specialEvent,originalOnly:!deferredVisual,
+   npcAddon:villageNpc&&value?.npcAddon===26?26:null,
+   beachOutfit:villageNpc&&Number.isInteger(value?.beachOutfit)&&suits[value.beachOutfit-1]?value.beachOutfit:0};
   if(!legacyOnly)prepareRealistic(root,a,options,studio);
   return root;
  }

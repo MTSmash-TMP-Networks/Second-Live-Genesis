@@ -515,6 +515,10 @@ export class WorldPerformance{
 const NPC_MODEL_RETENTION_RADIUS=128; // widest normal NPC visibility (120 m) + margin
 const NPC_MODEL_RELEASE_MS=8000;
 const RESIDENT_MODEL_BUDGET=45,PEER_MODEL_BUDGET=6;
+// Life, position, movement and routine changes are not model identities.
+export function peerAppearance(p){
+ return JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.slot<0?p.avatar?.beachOutfit:null,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);
+}
 export function selectDetailedActors(actors,player,profile){
  const admissionRadius=Math.min(NPC_MODEL_RETENTION_RADIUS,Math.max(65,profile.npcRadius??65)+8);
  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
@@ -1329,13 +1333,13 @@ export class FreeWorldView{
    this.heldModels.drawBody(row.id,{p:[row.x,row.y+Math.max(.015,size[1]*row.extent)/2,row.z],q:[0,Math.sin(a),0,Math.cos(a)]},row.hp);
   }
  }
- avatar(profile,detail=true){
-  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
+ avatar(profile,detail=true,deferredVisual=false){
+  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,deferredVisual,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
   // A culled actor may be temporarily detached while its original loads.
   // Keep the renderer owner outside userData (which Three clones as JSON).
   g.worldAssetOwner=this.scene;g.worldRenderClass=profile.slot<0?'NPC':'Spieler';g.worldActorCull=profile.slot<0;
   if(profile.slot<0)g.userData.villageActivityPhase=(Math.abs(profile.slot)*.61803398875%1)*5;
-  if(profile.slot<0)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
+  if(profile.slot<0&&!deferredVisual)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
   this.scene.add(g);return g;
  }
@@ -1407,13 +1411,28 @@ export class FreeWorldView{
   for(const p of peers){
    if(!Number.isInteger(p.slot)||!Array.isArray(p.position)||p.position.length!==3||!p.position.every(Number.isFinite))continue;
    if(p.slot<0&&p.volleyBall&&!p.dead)ball=p;
-   seen.add(p.slot);const signature=JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.slot<0?p.avatar?.beachOutfit:null,p.life,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);let a=this.peers.get(p.slot);
-   if(a&&a.signature!==signature){clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
+   seen.add(p.slot);const appearance=peerAppearance(p),signature=JSON.stringify([appearance,p.life]);let a=this.peers.get(p.slot);
+   if(a&&a.signature!==signature){
+    if(p.slot<0&&a.g.userData.realisticStatus==='ready'){
+     // Don't tear down a decoded NPC for a new life or an outfit/role
+     // change. Preserve the existing original until its successor is ready.
+     if(a.pendingAvatar&&a.pendingAppearance!==appearance)this.cancelPeerAvatar(a);
+     if(a.target?.life!==p.life){
+      this.npcGait?.invalidate(a.g);clearRoomAvatarProps(a.g);resetRoomAvatarPose(a.g);syncAvatarWounds(a.g,[]);
+      a.g.position.set(...p.position);a.g.rotation.set(0,p.yaw,0);
+      a={g:a.g,appearance:a.appearance,detail:true,poseAt:-Infinity,poseElapsed:0,
+       pendingAvatar:a.pendingAvatar,pendingAppearance:a.pendingAppearance};
+      this.peers.set(p.slot,a);
+     }
+     a.signature=signature;a.pendingProfile=a.appearance===appearance?null:p;
+     if(!a.pendingProfile)this.cancelPeerAvatar(a);
+    }else{this.cancelPeerAvatar(a);clearRoomAvatarProps(a.g);disposeCharacter(a.g);a=null;}
+   }
    if(!a){
     const transferred=p.driverCar?this.traffic.takeDriver(p.driverCar,p.avatar):null;
     const g=transferred||this.avatar(p,!!(p.dead&&p.slot>=10000));if(transferred){g.worldRenderClass=p.slot<0?'NPC':'Spieler';g.worldActorCull=p.slot<0;g.worldAssetOwner=this.scene;this.scene.add(g);}
     g.position.set(...p.position);g.rotation.set(0,p.yaw,0);
-    a={g,signature,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
+    a={g,signature,appearance,detail:!!g.userData.realisticStatus,poseAt:-Infinity,poseElapsed:0};this.peers.set(p.slot,a);
    }
    const now=performance.now();
    if(a.hitSeq>0&&Number.isInteger(p.hitSeq)&&p.hitSeq<a.hitSeq&&!p.dead)continue;
@@ -1496,7 +1515,29 @@ export class FreeWorldView{
    this.volley??=new BeachBall(this.scene);
    this.volley.sync(ball?.volleyBall,ball?.motionTime,performance.now());
   }
-  for(const [slot,a] of this.peers)if((!playersOnly||slot>=0&&!a.target.dead)&&!seen.has(slot)){clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
+  for(const [slot,a] of this.peers)if((!playersOnly||slot>=0&&!a.target.dead)&&!seen.has(slot)){this.cancelPeerAvatar(a);clearRoomAvatarProps(a.g);disposeCharacter(a.g);this.peers.delete(slot);}
+ }
+ cancelPeerAvatar(a){
+  if(a.pendingAvatar){clearRoomAvatarProps(a.pendingAvatar);disposeCharacter(a.pendingAvatar);}
+  a.pendingAvatar=null;a.pendingAppearance=null;
+ }
+ stagePeerAvatar(a){
+  // The pending root is detached and not rendered. It has no need for a
+  // second visible distance body even during a failed original transfer.
+  const g=this.avatar(a.pendingProfile,false,true);g.removeFromParent();g.visible=false;
+  a.pendingAvatar=g;a.pendingAppearance=peerAppearance(a.pendingProfile);
+  prepareRealistic(g,normalizeCharacter(a.pendingProfile.avatar),CHARACTER_OPTIONS);
+ }
+ finishPeerAvatar(a){
+  const g=a.pendingAvatar,old=a.g;
+  if(!g||g.userData.realisticStatus!=='ready')return false;
+  g.position.copy(old.position);g.quaternion.copy(old.quaternion);g.visible=old.visible;
+  g.userData.villagePlayback=old.userData.villagePlayback;
+  this.npcGait?.invalidate(old);clearRoomAvatarProps(old);disposeCharacter(old);
+  a.g=g;a.appearance=a.pendingAppearance;a.pendingAvatar=null;a.pendingAppearance=null;a.pendingProfile=null;
+  a.poseAt=-Infinity;a.poseElapsed=0;a.shadowKey=null;a.rested=false;a.deathPoseStatus=null;a.downPoseStatus=null;
+  if(g.visible)this.scene.add(g);
+  return true;
  }
  replacePeerDetail(a,detail){
   if(detail){
@@ -1507,16 +1548,25 @@ export class FreeWorldView{
    a.poseAt=-Infinity;a.shadowKey=null;a.rested=false;
    return;
   }
+  this.cancelPeerAvatar(a);a.pendingProfile=null;
+  // A failed download already owns a lightweight body; freeing a reserved
+  // loading slot must not rebuild it or reset its exponential retry delay.
+  if(!a.g.userData.realistic&&a.g.userData.realisticStatus!=='loading'){
+   a.detail=false;return;
+  }
   const old=a.g,g=this.avatar(a.target,false);
   g.position.copy(old.position);g.quaternion.copy(old.quaternion);g.visible=old.visible;
   g.userData.villagePlayback=old.userData.villagePlayback;
   clearRoomAvatarProps(old);disposeCharacter(old);
-  a.g=g;a.detail=detail;a.poseAt=-Infinity;a.poseElapsed=0;a.shadowKey=null;a.rested=false;
+  a.g=g;a.appearance=peerAppearance(a.target);a.detail=detail;a.poseAt=-Infinity;a.poseElapsed=0;a.shadowKey=null;a.rested=false;
  }
  preparePeerDetails(player,now){
   if(now-this.detailAt<450)return;
   this.detailAt=now;
   const actors=[...this.peers.values()],wanted=new Set(selectDetailedActors(actors,player,this.performance));
+  // Complete at most one prepared transition per scheduling interval.
+  const completed=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='ready');
+  if(completed){this.finishPeerAvatar(completed);this.upgradeAt=now;return;}
   for(const a of actors){
    const demand=wanted.has(a);
    if(a.detailDemand!==demand){a.detailDemand=demand;a.detailDemandAt=now;}
@@ -1537,11 +1587,25 @@ export class FreeWorldView{
   if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
   // Preserve the bounded GPU/rig budget even if the set of ready models
   // differs from the current priority list; retry an existing slot freely.
-  if(actors.filter(a=>a.detail&&a.g.userData.realisticStatus==='loading').length>=3)return;
+  const pending=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='loading');
+  const loading=actors.filter(a=>a.detail&&a.g.userData.realisticStatus==='loading').length+Number(!!pending);
+  if(loading>=3)return;
+  // At most one extra original rig being prepared. Failed stages contain
+  // only transforms (no placeholder meshes) and don't starve other actors.
+  if(!pending){
+   const retry=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='fallback'&&a.detailDemand&&
+      now>=(a.pendingAvatar.userData.realisticRetryAt||0));
+   if(retry){
+    prepareRealistic(retry.pendingAvatar,normalizeCharacter(retry.pendingProfile.avatar),CHARACTER_OPTIONS);
+    this.upgradeAt=now;return;
+   }
+   const change=actors.find(a=>!a.pendingAvatar&&a.pendingProfile&&a.detailDemand&&a.g.userData.realisticStatus==='ready');
+   if(change){this.stagePeerAvatar(change);this.upgradeAt=now;return;}
+  }
   const residentCount=actors.filter(a=>a.detail&&a.target.slot<0).length;
   const peerCount=actors.filter(a=>a.detail&&a.target.slot>=0).length;
   const next=[...wanted].filter(a=>!a.target.dead&&now-a.detailDemandAt>=(distance(a)<20?300:900)&&
-   (!a.detail?(a.target.slot<0?residentCount<RESIDENT_MODEL_BUDGET:peerCount<PEER_MODEL_BUDGET):
+   (!a.detail?now>=(a.g.userData.realisticRetryAt||0)&&(a.target.slot<0?residentCount<RESIDENT_MODEL_BUDGET:peerCount<PEER_MODEL_BUDGET):
     a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)))
    .sort((a,b)=>distance(a)-distance(b))[0];
   if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
