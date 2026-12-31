@@ -70,7 +70,24 @@ def footprints(row):
 def intersects_area(box, other, margin=0.):
     b,s = box
     a,t = other
-    return all(b[i]-margin < a[i]+t[i] and a[i]-margin < b[i]+s[i] for i in (0,2))
+    return b[0]-margin<a[0]+t[0] and a[0]-margin<b[0]+s[0] and b[2]-margin<a[2]+t[2] and a[2]-margin<b[2]+s[2]
+
+
+def trees_in_areas(rows, areas, margin=0., *, standing=False):
+    """Exact X/Z overlaps in source order; never retain mutable tree bounds."""
+    boxes=[(a[0]-margin,a[2]-margin,a[0]+t[0],a[2]+t[2]) for a,t in areas]
+    if not boxes:return
+    left=min(a[0] for a in boxes);near=min(a[1] for a in boxes)
+    right=max(a[2] for a in boxes);far=max(a[3] for a in boxes)
+    for r in rows:
+        if r['kind']!='tree' or standing and r['hp']<=0:continue
+        b,s=r['bounds']
+        x,z=b[0]-margin,b[2]-margin
+        x1,z1=b[0]+s[0],b[2]+s[2]
+        if x>=right or z>=far or x1<=left or z1<=near:continue
+        for l,n,h,f in boxes:
+            if x<h and l<x1 and z<f and n<z1:
+                yield r;break
 
 
 def worker(index, p, now):
@@ -116,10 +133,9 @@ class TownGrowth:
     def mark_clearing(self, areas):
         # Keep each permanent tree slot for collision deltas and falling trunks.
         # Reconstruct the cleared plots from the town plan on legacy saves too.
-        for tree in self.world.village.rows.values():
-            if tree['kind']=='tree' and any(intersects_area(tree['bounds'], box) for box in areas):
-                self.cleared_ids.add(tree['id'])
-                tree['clearStump'] = True
+        for tree in trees_in_areas(self.world.village.rows.values(),areas):
+            self.cleared_ids.add(tree['id'])
+            tree['clearStump'] = True
 
     def update_build_sites(self, *changed):
         # Player blocks can move. Only test fallen trees at placement/removal,
@@ -203,9 +219,7 @@ class TownGrowth:
                        | {'treesLeft':len(self.trees) if p is row else 0} for p in self.projects.values()]
 
     def standing(self, row):
-        area = list(footprints(row))
-        return [r for r in self.world.village.rows.values() if r['kind']=='tree' and r['hp']>0
-                and any(intersects_area(r['bounds'], box, TREE_CLEARANCE) for box in area)]
+        return list(trees_in_areas(self.world.village.rows.values(),footprints(row),TREE_CLEARANCE,standing=True))
 
     def replacement(self, p):
         # If someone else felled the last on-site trees, collect only the

@@ -161,6 +161,28 @@ Native-Runtime. Die vollständige Installation mit externen Downloads
 muss auf dem Ziel-VPS getestet werden; der Repository-CI-Check prüft
 zunächst nur Syntax und native Offline-Logik.
 
+## Exakte native Geometrie
+
+Der Docker-Build kompiliert die optionalen Geometrie-Kerne in einem separaten
+Build-Stage für dieselbe Python-ABI wie die Runtime. Der Debian-Build nutzt
+sie ebenfalls, wenn `gcc` und `python3-dev` vorhanden sind (bei Bedarf
+`./debian-start.sh --install-deps`, anschließend neu bauen).
+Fehlen sie auf einem Altserver, bleibt die vollständige Python-Physik aktiv.
+Die Erweiterung beschleunigt Abfragen ohne reduzierte Kollisionshüllen,
+Terrain-Auflösung oder Anzahl physikalischer Schritte.
+
+Performance-Freigabe im Checkout mit der Ziel-Python-Version ausführen:
+
+    python3 scripts/build_server_geometry.py
+    python3 -m unittest tests.test_server_geometry tests.test_traffic_performance tests.test_maintenance_search_budget
+    python3 scripts/check_server_tick_budget.py --repeat 3 --assets .sl-native/runtime/web/assets/polyhaven
+
+Die Prüfung meldet jeden Tick über 50 ms und liefert Exit 1, wenn auch nur
+ein Lauf das Budget nicht erfüllt. Sie enthält eine dichte Verkehrssituation,
+Regen und Schnee, Gebäudeschäden sowie verspätete Ticks; ein reiner Mittelwert
+gilt nicht als Freigabe. Die Original-Asset-Profile sind auf dem Zielserver
+zu prüfen, da sie nicht vollständig im Git-Checkout liegen.
+
 ## Performance-A/B-Messung
 
 Bei identischem VPS, identischer Welt und gleichem Client CPU-Last,

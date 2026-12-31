@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vehicle_service import RecoveryGrid
-from village_maintenance import DeferredRecoverySearch, DeferredRepairPlan, solve_recovery_grid
+from village_maintenance import DeferredRecoverySearch, DeferredRepairPlan, LocalRepairPlan, solve_recovery_grid
 from free_terrain import CONFIG, N, Terrain
 
 
@@ -35,6 +35,35 @@ class MaintenanceSearchBudgetTests(unittest.TestCase):
         while not search.done:
             search.advance()
         self.assertEqual(search.path, reference.path)
+
+    def test_local_repair_goals_are_resumable_and_keep_order(self):
+        from vehicle_service import yaw_to
+        import math
+        grid=self.make_grid()
+        traffic=SimpleNamespace(occupied=lambda *args,**kwargs:False,static=lambda w:[])
+        world=SimpleNamespace(terrain=grid.terrain,traffic=traffic)
+        dest=[24.,.085,0.]
+        start=[0.,.085,0.]
+        t=SimpleNamespace(world=world,car={'position':start},parking_reject=set(),
+                          parking_clear=lambda *a:True,exits=lambda *a:[1,2])
+        goals=[]
+        for node in grid.nodes(dest,6):
+            p=grid.point(node)
+            if not 4.<=math.hypot(p[0]-dest[0],p[2]-dest[2])<=18.:continue
+            if grid.clear(p,yaw_to(p,dest)):goals.append(node)
+            if len(goals)>=18:break
+        ref=grid.plan(start,goals)
+        while not ref.done:ref.advance()
+        plan=LocalRepairPlan(t,self.make_grid(),dest,False)
+        plan.advance(budget=1,time_budget=1.)
+        self.assertFalse(plan.done)
+        self.assertEqual(plan.stage,'goals')
+        for _ in range(400):
+            plan.advance(budget=2,time_budget=1.)
+            if plan.done:break
+        self.assertTrue(plan.done)
+        self.assertEqual(plan.goals,goals)
+        self.assertEqual(plan.path,ref.path)
 
     def test_worker_result_matches_local_and_pending_never_waits(self):
         grid = self.make_grid()

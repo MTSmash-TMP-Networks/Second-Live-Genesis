@@ -7,6 +7,7 @@ solver. No proprietary game code and no external physics process.
 """
 import json
 import math
+from functools import lru_cache
 from pathlib import Path
 
 G=9.81
@@ -68,6 +69,21 @@ def crater_resistance(c,craters):
     contacts=c.get('wheelContact',(True,)*4)
     return sum(min(1.,depth/.32) for depth,touch in zip(depths,contacts) if touch)*.25
 
+@lru_cache(maxsize=128)
+def spring_geometry(points,mass,front_weight,frequency,damping,w,body_h,l):
+    # This depends only on the complete authored wheel/handling values,
+    # never on a vehicle identity or the current terrain/pose.
+    omega=2*math.pi*frequency
+    weights=[front_weight/2]*2+[(1-front_weight)/2]*2
+    zcom=sum(weight*q[1] for weight,q in zip(weights,points))
+    xcom=sum(weight*q[0] for weight,q in zip(weights,points))
+    ix=mass*(l*l+body_h*body_h)/12;iz=mass*(w*w+body_h*body_h)/12
+    springs=tuple((wx,wz,wx-xcom,wz-zcom,mass*weight*G,
+                   mass*weight*omega*omega,2*mass*weight*omega*damping)
+                  for (wx,wz),weight in zip(points,weights))
+    return ix,iz,springs
+
+
 def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None):
     """Return a tentative position and independent body state; commit only
     after the existing authoritative collision sweep accepts the pose."""
@@ -82,18 +98,12 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
     old_ground=heights(terrain,p[0],p[2],start_yaw,pts,pitch,roll)
     ground=heights(terrain,x,z,yaw,pts,pitch,roll)
     center=terrain.height(x,z);old_center=terrain.height(p[0],p[2])
-    compression=h['compression'];droop=h['droop'];omega=2*math.pi*h['frequency']
-    # Each spring carries its share of the chassis at the authored rest
-    # height. Solve torques about a longitudinally balanced centre of mass.
-    weights=[h['frontWeight']/2]*2+[(1-h['frontWeight'])/2]*2
-    zcom=sum(w*q[1] for w,q in zip(weights,pts));xcom=sum(w*q[0] for w,q in zip(weights,pts))
+    compression=h['compression'];droop=h['droop']
     w,body_h,l=(c.get('collisionShape') or {}).get('size',[c.get('width',1.95),c.get('height',1.65),c.get('length',4.8)])
-    ix=mass*(l*l+body_h*body_h)/12;iz=mass*(w*w+body_h*body_h)/12
     count=max(1,math.ceil(dt/.0125));step=dt/count;land=0.
-    # Spring constants, lever arms and load transfer inputs are identical
-    # across physics substeps. Only wheel deflection and the pose evolve.
-    springs=[(wx,wz,wx-xcom,wz-zcom,mass*w*G,mass*w*omega*omega,2*mass*w*omega*h['damping'])
-             for (wx,wz),w in zip(pts,weights)]
+    # Preserve the exact spring constants, COM and lever arms; they only
+    # depend on measured wheel points and handling, not the current step.
+    ix,iz,springs=spring_geometry(tuple(map(tuple,pts)),mass,h['frontWeight'],h['frequency'],h['damping'],w,body_h,l)
     long_torque=mass*h['comHeight']*clamp(long_acc,-12.,12.)
     lat_torque=mass*h['comHeight']*clamp(lat_acc,-10.,10.)
     travel=[0.]*4;contacts=[False]*4

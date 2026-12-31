@@ -1132,6 +1132,56 @@ class DeferredRepairPlan:
                 self.done=True;return
 
 
+class LocalRepairPlan:
+    """The identical local planner, resumed across ticks if workers are off.
+
+    Goal ordering, terrain checks, actual chassis checks and exits retain
+    their existing conditions. Only the time of examining a candidate
+    changes; the vehicle still checks live obstacles during movement.
+    """
+    def __init__(self,transport,grid,dest,returning):
+        from vehicle_service import CELL
+        self.transport=transport;self.grid=grid;self.dest=dest[:]
+        self.start=transport.car['position'][:];self.returning=returning
+        self.done=False;self.path=None;self.local=None;self.goals=[]
+        self.stage='goals'
+        i,j=round(dest[0]/CELL),round(dest[2]/CELL);r=0 if returning else 6
+        nodes=[(i+a,j+b) for a in range(-r,r+1) for b in range(-r,r+1)]
+        nodes.sort(key=lambda n:math.hypot(n[0]*CELL-dest[0],n[1]*CELL-dest[2]))
+        self.nodes=iter(nodes)
+
+    def advance(self,budget=80,*,time_budget=None):
+        from vehicle_service import yaw_to
+        if self.done:return
+        deadline=time.perf_counter()+(time_budget if time_budget is not None else .006)
+        t=self.transport;w=t.world;c=t.car;grid=self.grid;dest=self.dest
+        if self.stage=='goals':
+            for _ in range(budget):
+                if time.perf_counter()>=deadline:return
+                node=next(self.nodes,None)
+                if node is None or len(self.goals)>=18:
+                    self.stage='start';return
+                if not grid.open(node):continue
+                q=grid.point(node);distance=math.hypot(q[0]-dest[0],q[2]-dest[2])
+                if self.returning:
+                    if distance>3.1:continue
+                elif not 4.<=distance<=18. or node in t.parking_reject:continue
+                elif not t.parking_clear(q,dest):continue
+                yaw=yaw_to(q,dest)
+                if not grid.clear(q,yaw) or w.traffic.occupied(w,c,q,yaw,w.traffic.static(w),walkers=False):continue
+                if not self.returning and len(t.exits(q,yaw))<2:continue
+                self.goals.append(node)
+            return
+        if self.stage=='start':
+            self.local=grid.plan(self.start,self.goals)
+            self.stage='search'
+            self.done=self.local.done;self.path=self.local.path
+            return
+        self.local.advance(budget,time_budget=time_budget)
+        self.done=self.local.done;self.path=self.local.path
+
+
+
 class RepairTransport:
     """One service truck; crew identities exist either in its seats or on foot.
 
@@ -1302,7 +1352,7 @@ class RepairTransport:
             if boarding is not None and (w.blocked(q) or any(math.dist(q,m['home'])<.8 for m in self.members)):continue
             b,s=w.body_box(q)
             if any(walker_overlap(b,s,o) for o in nearby_solids(w.collision_solids(),b,s,.001)):continue
-            if any(o is not c and not o.get('towed') and intersects(o['position'],o['yaw'],w.body_box(q),o) for o in w.traffic.cars.values()):continue
+            if any(intersects(o['position'],o['yaw'],(b,s),o) for o in w.traffic.nearby_cars(q,.250001,c)):continue
             if any(r is not boarding and r.get('hp',100)>0 and not r.get('vehicle') and not r.get('medicalInCar') and
                    abs(q[1]-r['position'][1])<1.1 and math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.7
                    for r in [*w.players.values(),*w.village.npcs]):continue
@@ -1340,6 +1390,11 @@ class RepairTransport:
         # traffic detour bins every hospital floor again in a single tick.
         static=w.traffic.static(w)
         grid=RecoveryGrid(w,static,width,length,height,extra=self.obstacles([]))
+        if getattr(w,'_simulation_active',False):
+            self.search=LocalRepairPlan(self,grid,dest,returning)
+            self.plan_at=now
+            self.seat_state()
+            return
         goals=[]
         for node in grid.nodes(dest,0 if returning else 6):
             q=grid.point(node);distance=math.hypot(q[0]-dest[0],q[2]-dest[2])

@@ -9,6 +9,11 @@ from traffic_flow import TrafficFlow, TaxiApproach, overtaking
 from vehicle_handling import MAX_SPEED, REVERSE, drive_step, reset_motion, transmission, road_segments, road_grip, clear_tire_state, tire_snapshot, TireSurface, cool_tires, weather_grip
 from vehicle_dynamics import HANDLING, enabled as body_enabled, suspension_step, above_terrain, snapshot_body, save_body, restore_body, wheel_points, RIDE, crater_resistance
 
+try:
+    import _server_geometry as _kernels
+except ImportError:
+    _kernels = None
+
 STEP=.05
 WIDTH=1.95
 LENGTH=4.8
@@ -373,6 +378,7 @@ def vehicle_signals(c,key,now):
 def _hull_key(hull):
     # Native models already own immutable points. Other callers can edit
     # their hulls in place, even when a tuple contains mutable point lists.
+    if _kernels is not None:return _kernels.hull_key(hull)
     if type(hull) is tuple:
         for point in hull:
             if type(point) is not tuple:break
@@ -404,6 +410,7 @@ def _outline_bounds(px,pz,yaw,hull):
     # The broad phase needs only the extents. Avoid allocating and retaining
     # a polygon per look-ahead probe. Keep the exact footprint arithmetic.
     c,s=math.cos(yaw),math.sin(yaw)
+    if _kernels is not None:return _kernels.outline_bounds(px,pz,c,s,hull)
     x0=z0=math.inf;x1=z1=-math.inf
     for x,z in hull:
         u=px+x*c+z*s;v=pz-x*s+z*c
@@ -420,6 +427,7 @@ def planar_manifold(a,b):
     return _planar_manifold(tuple(map(tuple,a)),tuple(map(tuple,b)))
 
 def _planar_span(points,nx,nz):
+    if _kernels is not None:return _kernels.hull_span(points,nx,nz)
     lo=math.inf;hi=-math.inf
     for x,z in points:
         v=nx*x+nz*z
@@ -541,6 +549,7 @@ def chassis_span(frame,n):
 def _local_hull_span(hull,nx,nz):
     # Exact unrounded support projection. The same model-space direction
     # occurs for stationary traffic, static boxes and multiple nearby probes.
+    if _kernels is not None:return _kernels.hull_span(hull,nx,nz)
     lo=math.inf;hi=-math.inf
     for x,z in hull:
         v=nx*x+nz*z
@@ -676,6 +685,10 @@ def _chassis_overlap(a,b):
     for (lo,hi),(b_lo,b_hi) in zip(_world_spans(a),_world_spans(b)):
         if hi-b_lo<=1e-8 or b_hi-lo<=1e-8:return False
     ae,be=frame_edges(a),frame_edges(b)
+    if _kernels is not None:
+        if _kernels.separated_axes(a,b,ae,be,False):return False
+        if len(ae)*len(be)>64 and (_edge_inside(a,b) or _edge_inside(b,a)):return True
+        return not _kernels.separated_axes(a,b,ae,be,True)
     for edges in (ae,be):
         if separated(edges[0]) or any(separated(cross3(edges[0],edge)) for edge in edges[1:]):return False
     # Nearly upright neighbours usually separate along a side edge crossed
@@ -2126,9 +2139,17 @@ class Traffic:
         horizon=.85+1.55*(1.-self.adhesion)
         p=c['position'];yaw=c['yaw'];f=(-math.sin(yaw),-math.cos(yaw));side=(-f[1],f[0]);w,h,l=vehicle_dimensions(c)
         corridor=(p,yaw,c,f,side,max(target,abs(c.get('speed',0.))),-l/2,l/2,-w/2,w/2)
-        if any(self.pedestrian_danger(r['position'],corridor,horizon,r.get('velocity')) is not None for r in world.village.npcs
-               if r['hp']>0 and not r.get('medicalInCar') and r.get('vehicleDownAt') is None):return crawl
-        if any(not r.get('vehicle') and self.pedestrian_danger(r['position'],corridor,horizon) is not None for r in world.players.values()):return crawl
+        # Most people are outside the warning square. Compute its exact
+        # extent once and reject before calling the full perception solver.
+        reach=corridor[5]*horizon+8.
+        for r in world.village.npcs:
+            q=r['position']
+            if abs(q[0]-p[0])>reach or abs(q[2]-p[2])>reach:continue
+            if r['hp']>0 and not r.get('medicalInCar') and r.get('vehicleDownAt') is None and self.pedestrian_danger(q,corridor,horizon,r.get('velocity')) is not None:return crawl
+        for r in world.players.values():
+            q=r['position']
+            if abs(q[0]-p[0])>reach or abs(q[2]-p[2])>reach:continue
+            if not r.get('vehicle') and self.pedestrian_danger(q,corridor,horizon) is not None:return crawl
         return target
 
     def pedestrian_danger(self,p,corridor,horizon=1.15,velocity=None):
@@ -2262,11 +2283,14 @@ class Traffic:
         # Broad phase once per swept pose, before body construction or SAT.
         # The exact fitted hull remains the only physical contact trigger.
         b,s=car_bounds(q,angle,c)
+        x0,x1=b[0]-.25,b[0]+s[0]+.25
+        z0,z1=b[2]-.25,b[2]+s[2]+.25
+        y0,y1=b[1],b[1]+s[1]
         def near(row):
             x,y,z=row['position']
-            return b[0]-.25<=x<=b[0]+s[0]+.25 and b[2]-.25<=z<=b[2]+s[2]+.25 and y<b[1]+s[1] and y+1.6>b[1]
+            return x0<=x<=x1 and z0<=z<=z1 and y<y1 and y+1.6>y0
         for npc in world.village.npcs:
-            if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or not near(npc):continue
+            if not near(npc) or npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating'):continue
             if not intersects(q,angle,world.body_box(npc['position']),c):continue
             if now<npc.get('vehicleDownUntil',0.):continue
             # At road speed the collision solver applies the hit; the
@@ -2380,6 +2404,12 @@ class Traffic:
         # A vehicle can move several times within a tick due to a shove,
         # service or suspension step. Filter by the live center and full
         # chassis diagonal, retaining the exact hull test for every candidate.
+        if _kernels is not None and type(self.cars) is dict:
+            try:rows=_kernels.coarse_cars(self.cars,p,pad,exclude,_DEFAULT_CHASSIS_REACH)
+            except (TypeError, ValueError):pass
+            else:
+                yield from rows
+                return
         x,z=p[0],p[2]
         default_reach=pad+_DEFAULT_CHASSIS_REACH
         for other in self.cars.values():
@@ -2399,6 +2429,18 @@ class Traffic:
         x,z=p[0],p[2]
         default_reach=pad+_DEFAULT_LEVEL_RADIUS
         coarse=pad+_DEFAULT_CHASSIS_REACH
+        if _kernels is not None and type(self.cars) is dict:
+            # Keep the original radius fast paths and exact narrow phase;
+            # only move the conservative registry scan into native code.
+            for other in self.nearby_cars(p,pad,exclude):
+                pos=other['position']
+                delta=max(abs(pos[0]-x),abs(pos[2]-z))
+                if not (other.get('collisionShape') or other.get('constructionMachine') or other.get('serviceMachine')):
+                    if delta<=default_reach:
+                        yield other;continue
+                    if not tilted(other):continue
+                if delta<=pad+collision_radius(other):yield other
+            return
         for other in self.cars.values():
             if other is exclude or other.get('towed'):continue
             pos=other['position']
