@@ -17,6 +17,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repeat',type=int,default=3)
     parser.add_argument('--assets',type=Path)
+    parser.add_argument('--nearby-npcs',action='store_true',
+                        help='Exercise seven real residents next to the driver in each replay')
     args=parser.parse_args()
     if args.repeat<3:parser.error('At least three repetitions are required')
     passed=True
@@ -24,11 +26,16 @@ def main():
         for weather in ('rain','snow'):
             for complex_hulls in ((True,False) if args.assets else (True,)):
                 result=run(600,clustered=True,weather=weather,assets=args.assets,
-                           damaged_round=True,late_every=20,complex_hulls=complex_hulls,runtime_gc=True)
+                           damaged_round=True,late_every=20,complex_hulls=complex_hulls,runtime_gc=True,
+                           nearby_npcs=args.nearby_npcs)
                 result['trial']=trial
                 success=(result['tick']['maxMs']<50 and result['cpuTick']['maxMs']<50
-                         and result['ticksOver50Ms']==0)
+                         and result['ticksOver50Ms']==0 and result['cpuTicksOver50Ms']==0
+                         and (not args.nearby_npcs or result['fixture']['ticksWithFourNearby']>0))
                 result['budgetPassed']=success
+                print(f"Trial {trial} {weather} | frames {result['fixture']['frames']} | "
+                      f"p99 {result['tick']['p99Ms']} ms | max {result['tick']['maxMs']} ms | "
+                      f"misses {len(result['budgetMisses'])}",file=sys.stderr,flush=True)
                 print(json.dumps(result),flush=True)
                 passed=passed and success
     return 0 if passed else 1

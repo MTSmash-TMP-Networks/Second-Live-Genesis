@@ -119,7 +119,7 @@ RUN python -u /tmp/download_vehicle_audio.py /build/vehicle-audio
 FROM python:3.13-slim-bookworm AS server-geometry
 WORKDIR /src
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
-COPY server_geometry.c ./
+COPY server_geometry.c server_suspension.h ./
 COPY scripts/build_server_geometry.py scripts/
 RUN python scripts/build_server_geometry.py --output /build/server-geometry \
     && PYTHONPATH=/build/server-geometry python -c "import _server_geometry"

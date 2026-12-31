@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import free_terrain as terrain
 import free_traffic as traffic
+import vehicle_dynamics as dynamics
 from tests.test_traffic_performance import flat_world, make_car
 from town_growth import trees_in_areas
 
@@ -84,6 +85,10 @@ class NativeGeometryTests(unittest.TestCase):
                          collisionShape=dict(size=(2.,1.7,4.8),base=.12,hull=hull(n,2.,4.8)))
             fa=traffic.chassis_frame(a['position'],a['yaw'],a)
             fb=traffic.chassis_frame(b['position'],b['yaw'],b)
+            for frame in (fa,fb):
+                bounds=traffic.frame_bounds(frame)
+                with patch.object(traffic,'_kernels',None):
+                    self.assertEqual(bounds,traffic.frame_bounds(frame))
             traffic._chassis_overlap.cache_clear()
             actual=traffic.chassis_overlap(fa,fb)
             traffic._chassis_overlap.cache_clear()
@@ -106,6 +111,24 @@ class NativeGeometryTests(unittest.TestCase):
                 with patch.object(terrain,'_kernels',None):expected=field.height(x,z)
                 self.assertEqual(got,expected)
 
+    def test_tilted_car_and_walker_full_sat_parity(self):
+        rng=random.Random(44)
+        sim=flat_world().traffic
+        c=make_car('a',12.,-8.)
+        sim.cars={'a':c}
+        for i in range(300):
+            n=(4,8,24,32)[i%4]
+            hull=tuple((math.cos(j*math.tau/n),2.4*math.sin(j*math.tau/n)) for j in range(n))
+            c.update(speed=6.,bodyPhysics=True,yaw=rng.uniform(-3.,3.),pitch=rng.uniform(-.7,.7),
+                     roll=rng.uniform(-.5,.5),collisionShape=dict(size=(2.,1.7,4.8),base=.12,hull=hull))
+            box=([rng.uniform(9.,15.),rng.uniform(-1.,2.),rng.uniform(-11.,-5.)],[.5,1.585,.5])
+            def sample():
+                traffic._chassis_overlap.cache_clear()
+                return (traffic.intersects(c['position'],c['yaw'],box,c),sim.moving_vehicle_corridors())
+            actual=sample()
+            with patch.object(traffic,'_kernels',None):
+                self.assertEqual(actual,sample())
+
     def test_deterministic_replay_keeps_full_state(self):
         from scripts.world_tick_benchmark import run
         opts=dict(frames=80,clustered=True,weather='rain',damaged_round=True,
@@ -115,7 +138,7 @@ class NativeGeometryTests(unittest.TestCase):
         traffic._local_hull_span.cache_clear()
         traffic._outline_bounds.cache_clear()
         traffic._planar_manifold.cache_clear()
-        with patch.object(traffic,'_kernels',None),patch.object(terrain,'_kernels',None):
+        with patch.object(traffic,'_kernels',None),patch.object(terrain,'_kernels',None),patch.object(dynamics,'_spring_step',None):
             reference=run(**opts)
         self.assertEqual(native['stateSha256'],reference['stateSha256'])
         self.assertEqual(native['walkCorrections'],reference['walkCorrections'])

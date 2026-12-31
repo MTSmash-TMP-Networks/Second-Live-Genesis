@@ -1,5 +1,6 @@
 """Authoritative, arcade-style fictional vehicle traffic for Free World."""
 import math
+import free_terrain as _terrain
 from bisect import bisect_left
 from functools import lru_cache
 from game_accounts import DEFAULT_AVATAR
@@ -494,6 +495,21 @@ MAX_DRIVE_GRADE=1.15
 MAX_DRIVE_CROSS_GRADE=.85
 MAX_DRIVE_ROUGHNESS=.72
 
+_original_height=_terrain.HeightField.height
+
+def ground_profile(terrain,p,yaw,vehicle=None):
+    # Only the unmodified metric grid can be sampled in bulk. Custom
+    # height functions must still see every wheel and center query.
+    if (_kernels is not None and hasattr(_kernels,'ground_profile')
+            and type(terrain) in (_terrain.HeightField,_terrain.Terrain)
+            and type(terrain).height is _original_height and 'height' not in vars(terrain)
+            and type(terrain.heights) in (list,bytearray)):
+        w,_,l=vehicle_dimensions(vehicle)
+        return _kernels.ground_profile(terrain.heights,terrain.rows,_terrain.N,p[0],p[2],
+                                       'frontier' in getattr(terrain,'doc',{}),_terrain.H,_terrain.STEP,
+                                       w*.82/WIDTH,min(2.4,l*1.8/LENGTH),math.cos(yaw),math.sin(yaw))
+    return vehicle_ground(terrain,p,yaw,vehicle)[:3]
+
 def vehicle_ground(terrain,p,yaw,vehicle=None):
     w,_,l=vehicle_dimensions(vehicle);a=w*.82/WIDTH;b=min(2.4,l*1.8/LENGTH)
     # All four contacts share the same rotation, even in a swept probe.
@@ -582,6 +598,7 @@ def _world_spans(frame):
                  in enumerate(_orientation_extents(axes,hull,base,h)))
 
 def frame_bounds(frame):
+    if _kernels is not None:return _kernels.frame_bounds(frame)
     spans=_world_spans(_frame_key(frame))
     return [[a for a,b in spans],[b-a for a,b in spans]]
 
@@ -682,6 +699,11 @@ def _chassis_overlap(a,b):
         if length<1e-8:return False
         amin,amax=chassis_span(a,n);bmin,bmax=chassis_span(b,n)
         return min(amax-bmin,bmax-amin)<=1e-8*length
+    if _kernels is not None and b[1] is WORLD_AXES:
+        # A walker or world box near a pitched car. Run the exact same
+        # full SAT in a single call, sharing the converted vehicle hull.
+        ae,be=frame_edges(a),frame_edges(b)
+        if len(ae)*len(be)<=64:return not _kernels.separated_axes(a,b,ae,be,2)
     for (lo,hi),(b_lo,b_hi) in zip(_world_spans(a),_world_spans(b)):
         if hi-b_lo<=1e-8 or b_hi-lo<=1e-8:return False
     ae,be=frame_edges(a),frame_edges(b)
@@ -2120,6 +2142,10 @@ class Traffic:
             # transient arrays per moving vehicle per pedestrian step.
             a,b=math.cos(c['yaw']),math.sin(c['yaw'])
             px,pz=p[0],p[2]
+            if _kernels is not None:
+                limits=_kernels.corridor_limits(px,pz,a,b,f[0],f[1],_outline(c))
+                corridors.append((p,c['yaw'],c,f,side,speed,*limits))
+                continue
             back=left=math.inf;front=right=-math.inf
             for x,z in _outline(c):
                 dx=px+x*a+z*b-px;dz=pz-x*b+z*a-pz
@@ -2195,9 +2221,11 @@ class Traffic:
         delta=[a-b for a,b in zip(aim,eye)];length=math.sqrt(sum(v*v for v in delta))
         b=[min(a,v) for a,v in zip(eye,aim)];s=[abs(a-v) for a,v in zip(eye,aim)]
         parts=self.static(world)
-        if length>.1 and any(prism_ray(eye,[v/length for v in delta],o if isinstance(o,dict) else {'bounds':o},length)<length-.1
-                            for o in nearby_solids(parts,b,s,.01)):
-            npc.pop('trafficNotice',None);return False
+        if length>.1:
+            direction=[v/length for v in delta]
+            if any(prism_ray(eye,direction,o if isinstance(o,dict) else {'bounds':o},length)<length-.1
+                   for o in nearby_collision_volume(parts,b,s,.01)):
+                npc.pop('trafficNotice',None);return False
         if not seen or seen['id']!=key or now-seen['last']>=.35:
             # Stable per-character variation, not a random outcome every tick.
             slot=abs(int(npc.get('slot',0)))
@@ -2210,19 +2238,26 @@ class Traffic:
     def pedestrian_evade(self,world,npc,now,dt,corridors):
         if npc['hp']<=0 or npc.get('medicalInCar') or npc.get('medicalState') in ('onboard','treating') or npc.get('vehicleDownAt') is not None:return False
         p=npc['position'];goal=npc.get('vehicleEvadeGoal')
-        def clear(q):
+        def clear(q,others):
             return (abs(q[1]-p[1])<=.301 and abs(q[0])<=148.5 and -148.5<=q[2]<=self._south_edge-1.1 and
                     self.terrain.water(q[0],q[2])<=max(0.,q[1]+.05) and not world.blocked(q) and
-                    not any(not r.get('vehicle') and math.dist(q,r['position'])<.60 for r in world.players.values()) and
-                    not any(n is not npc and n['hp']>0 and not n.get('medicalInCar') and
-                            math.dist(q,n['position'])<.53 for n in world.village.npcs))
+                    not any(math.dist(q,position)<radius for position,radius in others))
         def segment(q):
             count=max(1,math.ceil(math.hypot(q[0]-p[0],q[2]-p[2])/.13))
+            # Neighbours cannot move during this synchronous segment. Keep
+            # the full 3D distance at every 13 cm sample, including the end.
+            others=[(r['position'],.60) for r in world.players.values() if not r.get('vehicle')]
+            x0,x1=min(p[0],q[0])-.530001,max(p[0],q[0])+.530001
+            z0,z1=min(p[2],q[2])-.530001,max(p[2],q[2])+.530001
+            for other in world.village.npcs:
+                a=other['position']
+                if (x0<=a[0]<=x1 and z0<=a[2]<=z1 and other is not npc and other['hp']>0
+                        and not other.get('medicalInCar')):others.append((a,.53))
             last=p
             for i in range(1,count+1):
                 x=p[0]+(q[0]-p[0])*i/count;z=p[2]+(q[2]-p[2])*i/count
                 next_p=[x,world.village.walk_height(x,z,last[1]),z]
-                if not clear(next_p):return False
+                if not clear(next_p,others):return False
                 last=next_p
             return True
         def wait():
@@ -2242,12 +2277,18 @@ class Traffic:
                     return True
         npc.pop('vehicleEvadeGoal',None);npc.pop('vehicleEvadeAt',None)
         npc['vehicleEvadeUntil']=0.
-        threats=[(danger,t) for t in corridors if (danger:=self.pedestrian_danger(p,t)) is not None]
-        if not threats:
+        best=None
+        for t in corridors:
+            reach=t[5]*1.15+8.
+            if abs(p[0]-t[0][0])>reach or abs(p[2]-t[0][2])>reach:continue
+            danger=self.pedestrian_danger(p,t)
+            if danger is not None and (best is None or danger[0]<best[0]):
+                best=danger;threat=t
+        if best is None:
             npc.pop('trafficNotice',None);npc.pop('_evadeRetry',None);return False
         # An approaching vehicle can trigger movement only after the
         # character has perceived it and had time to react.
-        (_,across),threat=min(threats,key=lambda t:t[0][0])
+        _,across=best
         if not self.pedestrian_notice(world,npc,threat,now):return False
         # Actual contacts are still handled by the existing game solver.
         if self.walk_blocked(p):return False
@@ -2465,7 +2506,10 @@ class Traffic:
         if not allow_water and self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):return True
         # A slope is evaluated from its local contact plane, not from four
         # absolute height differences. Keep the existing water entry path.
-        grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
+        if allow_water:
+            grade,cross,rough,wheels=vehicle_ground(self.terrain,p,yaw,c)
+        else:
+            grade,cross,rough=ground_profile(self.terrain,p,yaw,c)
         wet=allow_water and (self.water_depth(p[0],p[2])>.025 or any(self.water_depth(q[0],q[2])>.025 for q in wheels))
         if not wet and (abs(grade)>MAX_DRIVE_GRADE or abs(cross)>MAX_DRIVE_CROSS_GRADE or rough>MAX_DRIVE_ROUGHNESS) and not above_terrain(c,self.terrain,p,yaw):return True
         for box in nearby_collision_volume(static,b,s,.001):
@@ -3140,7 +3184,7 @@ class Traffic:
                     atlas=getattr(self,'tire_surfaces',None)
                     surfaces=atlas.wheels(c,self.terrain,p,yaw) if atlas and not c.get('constructionMachine') and c.get('kind')!='tank' else None
                     surface=1. if surfaces else road_grip(self.road_segments,p[0],p[2])
-                    grade,_,_,_=vehicle_ground(self.terrain,p,yaw,c)
+                    grade,_,_=ground_profile(self.terrain,p,yaw,c)
                     old_side=c.get('sideSpeed',0.)
                     craters=getattr(self.terrain,'craters',None)
                     resistance=crater_resistance(c,craters) if craters and body_enabled(c) else 0.

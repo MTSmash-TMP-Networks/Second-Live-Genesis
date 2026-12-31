@@ -692,8 +692,8 @@ def open_navigation_doors(world,p,q,now):
         d=row['door'];b,s=d['bounds'];leaf=b[0]+s[0]/2
         # The real leaf can be recessed behind the facade. Open it only
         # when moving at its aperture, not when standing beside a wall.
-        if (min(abs(v[0]-leaf) for v in (p,q))<=1.15 and
-            min(abs(v[2]-d['z']) for v in (p,q))<=d['width']/2+.25 and
+        if ((abs(p[0]-leaf)<=1.15 or abs(q[0]-leaf)<=1.15) and
+            min(abs(p[2]-d['z']),abs(q[2]-d['z']))<=d['width']/2+.25 and
             abs(p[1]-d['floor'])<=.40):
             village.set_door(row,True,now,world.players,world.solid_rows,world.body_box)
         if not row.get('roomDoors'):continue
@@ -713,7 +713,7 @@ def open_navigation_doors(world,p,q,now):
         if publish:publish()
         else:world.revision+=1
 
-def recover_pedestrian(world,npc,now):
+def recover_pedestrian(world,npc,now,*,known_blocked=False):
     """Repair actual penetrations, not ordinary pauses or shopping activity.
     Prefer the last valid position; search a small same-level neighbourhood
     only if the saved position is gone or has become obstructed."""
@@ -726,7 +726,7 @@ def recover_pedestrian(world,npc,now):
                 not any(n is not npc and n.get('hp',0)>0 and not n.get('medicalInCar') and
                         abs(q[1]-n['position'][1])<1.1 and math.hypot(q[0]-n['position'][0],q[2]-n['position'][2])<.55
                         for n in world.village.npcs))
-    if not world.blocked(p):
+    if not known_blocked and not world.blocked(p):
         npc['navSafe']=p[:]
         npc.pop('_recoverySearch',None);npc.pop('_recoveryCursor',None)
         return False
@@ -901,27 +901,50 @@ def fire_step(world,npc,now,dt,goal=None,pace=3.5,*,fixed=False):
     npc['fireRetry']=now+.2
     return False
 
+_WALK_STEP_LIMIT=.12
+_WALK_CLEARANCE=.62
+
+def _walking_obstacles(world,npc,avoid_npcs):
+    """Conservative neighbours for this one step, including every detour."""
+    x,_,z=npc['position']
+    reach=_WALK_CLEARANCE+_WALK_STEP_LIMIT+1e-6
+    obstacles=[]
+    for player in world.players.values():
+        if player is npc or player.get('vehicle'):continue
+        a=player['position']
+        if abs(a[0]-x)<=reach and abs(a[2]-z)<=reach:obstacles.append(a)
+    if avoid_npcs:
+        for other in world.village.npcs:
+            if other is npc or other['hp']<=0 or other.get('vehicle'):continue
+            a=other['position']
+            if abs(a[0]-x)<=reach and abs(a[2]-z)<=reach:obstacles.append(a)
+    return obstacles
+
 def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boarding=False,search_budget=36):
     """Bounded detours for village pedestrians. A path is a proposal, never
     permission to ignore live collision, changed floors or moving vehicles."""
     p=npc['position']
+    obstacles=None
     def clear(q,reference):
+        nonlocal obstacles
         if abs(q[1]-reference[1])>.301 or not pedestrian_bounds(world.terrain,q):
             return False
         if world.terrain.water(q[0],q[2])>max(0.,q[1]+.05) or world.blocked(q):return False
-        others=[a for a in world.players.values() if a is not npc]
-        if avoid_npcs:others.extend(n for n in world.village.npcs if n is not npc and n['hp']>0)
-        return not any(not r.get('vehicle') and abs(q[1]-r['position'][1])<1.1 and
-                       math.hypot(q[0]-r['position'][0],q[2]-r['position'][2])<.62 for r in others)
+        # All probes start from p. Rebuild on the next step so even an NPC
+        # that moved earlier in the same tick is seen at its current position.
+        if obstacles is None:obstacles=_walking_obstacles(world,npc,avoid_npcs)
+        for a in obstacles:
+            if abs(q[1]-a[1])<1.1 and math.hypot(q[0]-a[0],q[2]-a[2])<_WALK_CLEARANCE:return False
+        return True
     def toward(destination,buffer=0.):
         dx,dz=destination[0]-p[0],destination[2]-p[2]
         distance=math.hypot(dx,dz)
-        step=min(max(0.,distance-buffer),pace*dt,.12)
+        step=min(max(0.,distance-buffer),pace*dt,_WALK_STEP_LIMIT)
         if step<1e-5:return None
         x,z=p[0]+dx/distance*step,p[2]+dz/distance*step
         q=[x,world.village.walk_height(x,z,p[1]),z]
-        mid=[(a+b)/2 for a,b in zip(p,q)]
-        mid[1]=world.village.walk_height(mid[0],mid[2],p[1])
+        mx,mz=(p[0]+x)/2,(p[2]+z)/2
+        mid=[mx,world.village.walk_height(mx,mz,p[1]),mz]
         open_navigation_doors(world,p,q,now)
         return q if clear(mid,p) and clear(q,p) else None
     def crowd_bypass():
@@ -947,7 +970,7 @@ def pedestrian_step(world,npc,goal,dt,now,pace,stop=0.,avoid_npcs=False,*,boardi
         return True
     if dt<=0 or pace<=0:return False
     if world.blocked(p):
-        if not recover_pedestrian(world,npc,now):npc['navBlocked']=npc.get('navBlocked',0.)+dt
+        if not recover_pedestrian(world,npc,now,known_blocked=True):npc['navBlocked']=npc.get('navBlocked',0.)+dt
         return False
     npc['navSafe']=p[:]
     if math.hypot(goal[0]-p[0],goal[2]-p[2])<=stop+.035 and abs(goal[1]-p[1])<.40:

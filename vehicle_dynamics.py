@@ -10,6 +10,11 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
+try:
+    from _server_geometry import spring_step as _spring_step
+except ImportError:
+    _spring_step=None
+
 G=9.81
 RIDE=.085  # compatibility datum for the fitted original vehicle models
 HANDLING=json.loads(Path(__file__).with_name('vehicle-handling.json').read_text('utf8'))
@@ -106,61 +111,74 @@ def suspension_step(c,terrain,p,x,z,yaw,dt,long_acc=0.,lat_acc=0.,start_yaw=None
     ix,iz,springs=spring_geometry(tuple(map(tuple,pts)),mass,h['frontWeight'],h['frequency'],h['damping'],w,body_h,l)
     long_torque=mass*h['comHeight']*clamp(long_acc,-12.,12.)
     lat_torque=mass*h['comHeight']*clamp(lat_acc,-10.,10.)
-    travel=[0.]*4;contacts=[False]*4
-    sp=math.sin(pitch);side=math.cos(pitch)*math.sin(roll)
-    up=max(.35,math.cos(pitch)*math.cos(roll))
-    for i in range(count):
-        t=(i+1)/count
-        ground_now=[a+(b-a)*t for a,b in zip(old_ground,ground)]
-        # Refresh the projected contacts while the body rotates on a hill.
-        # Ordinary flat-road traffic keeps the inexpensive interpolated path.
-        if abs(pitch)+abs(roll)>.12:
-            angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
-            ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
-        fy=-mass*G;tx=tz=0.;support=0.
-        for j,(wx,wz,dx,dz,rest,k,damper) in enumerate(springs):
-            height=ground_now[j]
-            ry=side*wx-sp*wz
-            delta=RIDE+(height-y-ry)/up
-            contact=delta>=-droop
-            if contact:
-                speed=vy-pr*dz+rr*dx
-                force=clamp(rest+k*delta-damper*speed,0.,rest*5.)
-                # Unilateral contacts: a wheel may push but never pull the
-                # car towards the road when travelling over a convex crest.
-                contact=force>1e-5
+    # All wheel/terrain samples and the final visual contacts stay on the
+    # same live Python path. The native solver can decline a steep or
+    # crater-dependent step without changing the initial body or samples.
+    integrated=None
+    if _spring_step is not None and abs(pitch)+abs(roll)<=.12 and count<=128:
+        integrated=_spring_step(springs,old_ground,ground,(old_center,center),count,step,
+                                (y,pitch,roll,vy,pr,rr),
+                                (mass,compression,droop,ix,iz,long_torque,lat_torque),
+                                (G,RIDE,ANGLE_LIMIT),getattr(terrain,'craters',None) is not None)
+    if integrated is not None:
+        y,pitch,roll,vy,pr,rr,land,side,sp,up,contacts=integrated
+    else:
+        contacts=[False]*4
+        sp=math.sin(pitch);side=math.cos(pitch)*math.sin(roll)
+        up=max(.35,math.cos(pitch)*math.cos(roll))
+        for i in range(count):
+            t=(i+1)/count
+            ground_now=[a+(b-a)*t for a,b in zip(old_ground,ground)]
+            # Refresh the projected contacts while the body rotates on a hill.
+            # Ordinary flat-road traffic keeps the inexpensive interpolated path.
+            if abs(pitch)+abs(roll)>.12:
+                angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
+                ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
+            fy=-mass*G;tx=tz=0.;support=0.
+            for j,(wx,wz,dx,dz,rest,k,damper) in enumerate(springs):
+                height=ground_now[j]
+                ry=side*wx-sp*wz
+                delta=RIDE+(height-y-ry)/up
+                contact=delta>=-droop
                 if contact:
-                    support+=force;fy+=force;tx-=force*dz;tz+=force*dx
-            contacts[j]=contact
-        load=clamp(support/(mass*G),0.,1.)
-        tx+=long_torque*load
-        tz+=lat_torque*load
-        pr=clamp((pr+tx/ix*step)*math.exp(-step*(.55 if load>.01 else .18)),-2.4,2.4)
-        rr=clamp((rr+tz/iz*step)*math.exp(-step*(.65 if load>.01 else .18)),-2.4,2.4)
-        vy=clamp(vy+fy/mass*step,-22.,12.)
-        previous_y=y;y+=vy*step
-        pitch=clamp(pitch+pr*step,-ANGLE_LIMIT,ANGLE_LIMIT);roll=clamp(roll+rr*step,-ANGLE_LIMIT,ANGLE_LIMIT)
-        if abs(pitch)>=ANGLE_LIMIT and pitch*pr>0:pr=0.
-        if abs(roll)>=ANGLE_LIMIT and roll*rr>0:rr=0.
-        # Hard suspension travel limits and a conservative underbody stop.
-        # This is not a terrain-following clamp: only penetration below
-        # the compressed suspension envelope triggers an upward impulse.
-        if abs(pitch)+abs(roll)>.12:
-            angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
-            ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
-        cp=math.cos(pitch);sp=math.sin(pitch);side=cp*math.sin(roll)
-        up=max(.35,cp*math.cos(roll))
-        floor=max(height+(RIDE-compression)*up-(side*wx-sp*wz)-.035
-                  for (wx,wz),height in zip(pts,ground_now))
-        center_now=old_center*(1-t)+center*t
-        floor=max(floor,center_now+RIDE-.12)
-        if y<floor:
-            land=max(land,max(0.,-vy));y=floor
-            # A sharp lip compresses the suspension. Resolve penetration
-            # fully, without converting all of it into a launch impulse.
-            craters=getattr(terrain,'craters',None)
-            cap=1.15 if craters and craters.height(x,z)>.01 else 5.5
-            vy=max(0.,vy,clamp((floor-previous_y)/max(step,1e-6),0.,cap))
+                    speed=vy-pr*dz+rr*dx
+                    force=clamp(rest+k*delta-damper*speed,0.,rest*5.)
+                    # Unilateral contacts: a wheel may push but never pull the
+                    # car towards the road when travelling over a convex crest.
+                    contact=force>1e-5
+                    if contact:
+                        support+=force;fy+=force;tx-=force*dz;tz+=force*dx
+                contacts[j]=contact
+            load=clamp(support/(mass*G),0.,1.)
+            tx+=long_torque*load
+            tz+=lat_torque*load
+            pr=clamp((pr+tx/ix*step)*math.exp(-step*(.55 if load>.01 else .18)),-2.4,2.4)
+            rr=clamp((rr+tz/iz*step)*math.exp(-step*(.65 if load>.01 else .18)),-2.4,2.4)
+            vy=clamp(vy+fy/mass*step,-22.,12.)
+            previous_y=y;y+=vy*step
+            pitch=clamp(pitch+pr*step,-ANGLE_LIMIT,ANGLE_LIMIT);roll=clamp(roll+rr*step,-ANGLE_LIMIT,ANGLE_LIMIT)
+            if abs(pitch)>=ANGLE_LIMIT and pitch*pr>0:pr=0.
+            if abs(roll)>=ANGLE_LIMIT and roll*rr>0:rr=0.
+            # Hard suspension travel limits and a conservative underbody stop.
+            # This is not a terrain-following clamp: only penetration below
+            # the compressed suspension envelope triggers an upward impulse.
+            if abs(pitch)+abs(roll)>.12:
+                angle=start_yaw+math.atan2(math.sin(yaw-start_yaw),math.cos(yaw-start_yaw))*t
+                ground_now=heights(terrain,p[0]+(x-p[0])*t,p[2]+(z-p[2])*t,angle,pts,pitch,roll)
+            cp=math.cos(pitch);sp=math.sin(pitch);side=cp*math.sin(roll)
+            up=max(.35,cp*math.cos(roll))
+            floor=max(height+(RIDE-compression)*up-(side*wx-sp*wz)-.035
+                      for (wx,wz),height in zip(pts,ground_now))
+            center_now=old_center*(1-t)+center*t
+            floor=max(floor,center_now+RIDE-.12)
+            if y<floor:
+                land=max(land,max(0.,-vy));y=floor
+                # A sharp lip compresses the suspension. Resolve penetration
+                # fully, without converting all of it into a launch impulse.
+                craters=getattr(terrain,'craters',None)
+                cap=1.15 if craters and craters.height(x,z)>.01 else 5.5
+                vy=max(0.,vy,clamp((floor-previous_y)/max(step,1e-6),0.,cap))
+    travel=[0.]*4
     # Re-evaluate the visual wheel positions at the accepted end pose.
     # Their rest model is calibrated to the historical .085 m datum.
     ground=heights(terrain,x,z,yaw,pts,pitch,roll)

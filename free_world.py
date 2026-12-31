@@ -1639,7 +1639,9 @@ class FreeWorld:
             combat.tick_fires(self,now)
             self.regrow_village()
             self.service_damage.tick(now)
+            services_done=time.perf_counter()
             self.maintenance.tick(now)
+            maintenance_done=time.perf_counter()
             before=self.village.door_revision
             self.village.tick(now,self.players,self.blocked,ray_box,self.solid_rows,self.body_box,SPAWN)
             if before!=self.village.door_revision:self.publish_village_door_revision()
@@ -1654,6 +1656,9 @@ class FreeWorld:
             tick_done=time.perf_counter()
             self.simulation_timing={'totalMs':round((tick_done-start)*1000,2),
                 'npcMs':round((npc_done-start)*1000,2),'trafficMs':round((traffic_done-npc_done)*1000,2),
+                'worldServicesMs':round((services_done-start)*1000,2),
+                'maintenanceMs':round((maintenance_done-services_done)*1000,2),
+                'villageMs':round((npc_done-maintenance_done)*1000,2),
                 'medicalMs':round((medical_done-traffic_done)*1000,2),
                 'separationMs':round((tick_done-medical_done)*1000,2),
                 'clock':'fixed' if self._simulation_active else 'request',

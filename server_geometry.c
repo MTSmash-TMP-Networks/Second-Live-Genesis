@@ -139,6 +139,28 @@ static PyObject *hull_span(PyObject *self, PyObject *args) {
     return Py_BuildValue("(dd)",lo,hi);
 }
 
+/* Project the complete moving car into the pedestrian's warning corridor.
+ * The subtraction after adding the origin is intentional for bit parity. */
+static PyObject *corridor_limits(PyObject *self,PyObject *args) {
+    PyObject *hull;
+    double px,pz,c,s,fx,fz;
+    if(!PyArg_ParseTuple(args,"ddddddO",&px,&pz,&c,&s,&fx,&fz,&hull))return NULL;
+    if(!PyTuple_CheckExact(hull)){PyErr_SetString(PyExc_TypeError,"Expected outline tuple");return NULL;}
+    double back=INFINITY,front=-INFINITY,left=INFINITY,right=-INFINITY;
+    for(Py_ssize_t i=0;i<PyTuple_GET_SIZE(hull);i++){
+        PyObject *point=PyTuple_GET_ITEM(hull,i);
+        double x=component(point,0),z=component(point,1);
+        if(PyErr_Occurred())return NULL;
+        double dx=px+x*c+z*s-px,dz=pz-x*s+z*c-pz;
+        double u=dx*fx+dz*fz,v=dx*(-fz)+dz*fx;
+        if(u<back)back=u;
+        if(u>front)front=u;
+        if(v<left)left=v;
+        if(v>right)right=v;
+    }
+    return Py_BuildValue("(dddd)",back,front,left,right);
+}
+
 static PyObject *outline_bounds(PyObject *self, PyObject *args) {
     PyObject *hull;
     double px,pz,c,s;
@@ -159,22 +181,38 @@ static PyObject *outline_bounds(PyObject *self, PyObject *args) {
     return Py_BuildValue("(dddd)",x0,z0,x1-x0,z1-z0);
 }
 
-static double height_vertex(PyObject *heights, Py_ssize_t i) {
-    if(PyByteArray_CheckExact(heights))return (unsigned char)PyByteArray_AS_STRING(heights)[i];
-    return number(PyList_GET_ITEM(heights,i));
-}
-static PyObject *height_sample(PyObject *self, PyObject *args) {
+typedef struct {
     PyObject *heights;
     int rows,width,frontier;
-    double x,z,half,step;
-    if(!PyArg_ParseTuple(args,"Oiiddidd",&heights,&rows,&width,&x,&z,&frontier,&half,&step))return NULL;
-    if(x>half && frontier)return PyFloat_FromDouble(-5.);
-    if(rows<2 || width<2 || step<=0. || !isfinite(x) || !isfinite(z)) {
-        PyErr_SetString(PyExc_ValueError,"Invalid terrain sample");
-        return NULL;
+    double half,step;
+} GroundGrid;
+
+static int valid_grid(const GroundGrid *grid) {
+    PyObject *heights=grid->heights;
+    Py_ssize_t n=PyList_CheckExact(heights)?PyList_GET_SIZE(heights):
+                 PyByteArray_CheckExact(heights)?PyByteArray_GET_SIZE(heights):-1;
+    if(grid->rows<2 || grid->width<2 || n/grid->width<grid->rows ||
+       !isfinite(grid->half) || !isfinite(grid->step) || grid->step<=0.) {
+        PyErr_SetString(PyExc_ValueError,"Invalid heightfield");
+        return 0;
     }
-    Py_ssize_t n=PyList_CheckExact(heights)?PyList_GET_SIZE(heights):PyByteArray_CheckExact(heights)?PyByteArray_GET_SIZE(heights):-1;
-    if(n<(Py_ssize_t)rows*width){PyErr_SetString(PyExc_ValueError,"Invalid heightfield");return NULL;}
+    return 1;
+}
+
+static double height_vertex(PyObject *heights, Py_ssize_t i) {
+    if(PyByteArray_CheckExact(heights))return (unsigned char)PyByteArray_AS_STRING(heights)[i];
+    return number(PyList_GetItem(heights,i));
+}
+
+static double triangle_height(const GroundGrid *grid,double x,double z) {
+    PyObject *heights=grid->heights;
+    int rows=grid->rows,width=grid->width;
+    double half=grid->half,step=grid->step;
+    if(!isfinite(x) || !isfinite(z)) {
+        PyErr_SetString(PyExc_ValueError,"Invalid terrain sample");
+        return 0.;
+    }
+    if(x>half && grid->frontier)return -5.;
     double u=(x+half)/step,v=(z+half)/step;
     if(u<0.)u=0.;else if(u>width-1.)u=width-1.;
     if(v<0.)v=0.;else if(v>rows-1.)v=rows-1.;
@@ -183,9 +221,40 @@ static PyObject *height_sample(PyObject *self, PyObject *args) {
     Py_ssize_t k=(Py_ssize_t)j*width+i;
     double h00=height_vertex(heights,k),h10=height_vertex(heights,k+1),
            h01=height_vertex(heights,k+width),h11=height_vertex(heights,k+width+1);
-    if(PyErr_Occurred())return NULL;
     double result=a+b<=1.?h00+(h10-h00)*a+(h01-h00)*b:h11+(h01-h11)*(1.-a)+(h10-h11)*(1.-b);
-    return PyFloat_FromDouble(result/100.);
+    return result/100.;
+}
+
+static PyObject *height_sample(PyObject *self, PyObject *args) {
+    GroundGrid grid;
+    double x,z;
+    if(!PyArg_ParseTuple(args,"Oiiddidd",&grid.heights,&grid.rows,&grid.width,&x,&z,
+                         &grid.frontier,&grid.half,&grid.step) || !valid_grid(&grid))return NULL;
+    double result=triangle_height(&grid,x,z);
+    if(PyErr_Occurred())return NULL;
+    return PyFloat_FromDouble(result);
+}
+
+/* The four tire contacts and underbody sample use the same live triangle
+ * grid. Keep the order of local_point and vehicle_ground for exact parity. */
+static PyObject *ground_profile(PyObject *self, PyObject *args) {
+    GroundGrid grid;
+    double x,z,a,b,c,s;
+    if(!PyArg_ParseTuple(args,"Oiiddidddddd",&grid.heights,&grid.rows,&grid.width,&x,&z,
+                         &grid.frontier,&grid.half,&grid.step,&a,&b,&c,&s) || !valid_grid(&grid))return NULL;
+    if(!isfinite(a) || !isfinite(b) || a<=0. || b<=0.) {
+        PyErr_SetString(PyExc_ValueError,"Invalid ground contact dimensions");
+        return NULL;
+    }
+    double fl=triangle_height(&grid,x+c*(-a)+s*(-b),z-s*(-a)+c*(-b));
+    double fr=triangle_height(&grid,x+c*a+s*(-b),z-s*a+c*(-b));
+    double rl=triangle_height(&grid,x+c*(-a)+s*b,z-s*(-a)+c*b);
+    double rr=triangle_height(&grid,x+c*a+s*b,z-s*a+c*b);
+    double center=triangle_height(&grid,x,z);
+    if(PyErr_Occurred())return NULL;
+    double front=(fl+fr)/2.,rear=(rl+rr)/2.,left=(fl+rl)/2.,right=(fr+rr)/2.;
+    double twist=fabs(fl-fr-rl+rr)/4.,gap=fabs(center-(front+rear)/2.);
+    return Py_BuildValue("(ddd)",(front-rear)/(2.*b),(right-left)/(2.*a),gap>twist?gap:twist);
 }
 
 /* Keep the exact existing separating axes, including every cross product.
@@ -219,6 +288,42 @@ static int read_frame(PyObject *o,Frame *f){
         if(PyErr_Occurred())return 0;
     }
     return 1;
+}
+/* Swept probes pitch and roll at each step. Project all three world axes
+ * in a single pass, without hashing the entire outline for every axis. */
+static PyObject *frame_bounds(PyObject *self,PyObject *frame){
+    PyObject *p=item(frame,0),*axes=item(frame,1),*hull=item(frame,2);
+    double base=component(frame,3),h=component(frame,4);
+    if(PyErr_Occurred())return NULL;
+    Py_ssize_t n=PyTuple_CheckExact(hull)?PyTuple_GET_SIZE(hull):PyList_CheckExact(hull)?PyList_GET_SIZE(hull):-1;
+    if(n<=0){PyErr_SetString(PyExc_ValueError,"Invalid chassis outline");return NULL;}
+    double right[3],forward[3],bottom[3],top[3],lo[3],hi[3];
+    for(int i=0;i<3;i++){
+        right[i]=component(item(axes,0),i);
+        double up=component(item(axes,1),i);
+        forward[i]=component(item(axes,2),i);
+        if(PyErr_Occurred())return NULL;
+        double u=up*base,v=up*(base+h);
+        bottom[i]=v<u?v:u;top[i]=v>u?v:u;
+        lo[i]=INFINITY;hi[i]=-INFINITY;
+    }
+    for(Py_ssize_t j=0;j<n;j++){
+        PyObject *point=item(hull,j);
+        double x=component(point,0),z=component(point,1);
+        if(PyErr_Occurred())return NULL;
+        for(int i=0;i<3;i++){
+            double v=right[i]*x+forward[i]*z;
+            if(v<lo[i])lo[i]=v;
+            if(v>hi[i])hi[i]=v;
+        }
+    }
+    for(int i=0;i<3;i++){
+        double offset=component(p,i);
+        if(PyErr_Occurred())return NULL;
+        lo[i]=offset+lo[i]+bottom[i];
+        hi[i]=offset+hi[i]+top[i]-lo[i];
+    }
+    return Py_BuildValue("[[ddd][ddd]]",lo[0],lo[1],lo[2],hi[0],hi[1],hi[2]);
 }
 static Vec *read_edges(PyObject *o,Py_ssize_t *n){
     *n=PyTuple_CheckExact(o)?PyTuple_GET_SIZE(o):PyList_CheckExact(o)?PyList_GET_SIZE(o):-1;
@@ -259,14 +364,21 @@ static PyObject *separated_axes(PyObject *self,PyObject *args){
     if(!read_frame(a,&fa)||!read_frame(b,&fb))goto fail;
     av=read_edges(ae,&na);bv=read_edges(be,&nb);
     if(!av||!bv)goto fail;
-    if(!remaining){
+    if(remaining==2){
+        /* Small pairs (e.g. a walker and a car) need no clipping shortcut.
+         * Keep all world, face and crossed axes in one native call. */
+        const Vec world[]={{1,0,0},{0,1,0},{0,0,1}};
+        for(int i=0;i<3;i++)if(separated(&fa,&fb,world[i])){result=1;goto done;}
+    }
+    if(remaining!=1){
         if(separated(&fa,&fb,av[0])){result=1;goto done;}
         for(Py_ssize_t i=1;i<na;i++)if(separated(&fa,&fb,cross(av[0],av[i]))){result=1;goto done;}
         if(separated(&fa,&fb,bv[0])){result=1;goto done;}
         for(Py_ssize_t i=1;i<nb;i++)if(separated(&fa,&fb,cross(bv[0],bv[i]))){result=1;goto done;}
         for(Py_ssize_t i=0;i<nb;i++)if(separated(&fa,&fb,cross(av[0],bv[i]))){result=1;goto done;}
         for(Py_ssize_t i=1;i<na;i++)if(separated(&fa,&fb,cross(av[i],bv[0]))){result=1;goto done;}
-    }else{
+    }
+    if(remaining!=0){
         for(Py_ssize_t i=1;i<na;i++)for(Py_ssize_t j=1;j<nb;j++)
             if(separated(&fa,&fb,cross(av[i],bv[j]))){result=1;goto done;}
     }
@@ -278,12 +390,18 @@ fail:
     return NULL;
 }
 
+#include "server_suspension.h"
+
 static PyMethodDef methods[]={
+    {"spring_step",spring_step,METH_VARARGS,"Integrate the four spring contacts on the interpolated terrain path."},
     {"coarse_cars",coarse_cars,METH_VARARGS,"Live conservative vehicle pair candidates."},
     {"hull_key",hull_key,METH_O,"Immutable exact hull snapshot."},
+    {"frame_bounds",frame_bounds,METH_O,"Exact bounds of a tilted vehicle."},
+    {"corridor_limits",corridor_limits,METH_VARARGS,"Exact swept warning limits for walkers."},
     {"hull_span",hull_span,METH_VARARGS,"Exact unrounded convex support interval."},
     {"outline_bounds",outline_bounds,METH_VARARGS,"Exact transformed XZ footprint bounds."},
     {"height_sample",height_sample,METH_VARARGS,"Exact triangle heightfield sample."},
+    {"ground_profile",ground_profile,METH_VARARGS,"Exact four wheel grade, cross grade and roughness."},
     {"separated_axes",separated_axes,METH_VARARGS,"Exact chassis separating axis projection."},
     {NULL,NULL,0,NULL}
 };
