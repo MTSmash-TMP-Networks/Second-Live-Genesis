@@ -30,8 +30,9 @@ import {advanceVillageGait,gaitClock} from './npc_gait_math.js';
   rows.spatial={version:1,count:1,cellSize:8,cells:{'-1:-1':[0],'-1:0':[0],'0:-1':[0],'0:0':[0]}};
   shelter.set(rows);
   for(let i=-11;i<=11;i++)for(let j=-11;j<=11;j++){
-   const x=i*.1,z=j*.1,hit=villagePrismRay([x,36,z],[0,-1,0],shape,36);
-   assert.equal(shelter.height(x,z,true),hit?36-hit.dist:0);
+   // Match the raised waterfront roof ceiling used by the indexed weather path.
+   const ceiling=128,x=i*.1,z=j*.1,hit=villagePrismRay([x,ceiling,z],[0,-1,0],shape,ceiling);
+   assert.equal(shelter.height(x,z,true),hit?ceiling-hit.dist:0);
   }
  }
 }

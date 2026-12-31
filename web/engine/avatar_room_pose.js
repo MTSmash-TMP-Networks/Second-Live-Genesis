@@ -716,27 +716,80 @@ function staffApron(role,rows,scale){
  }
  return group;
 }
-// Fit the bib to the actual visible garment in root-local space; the
-// accessory then follows the torso bone and is disposed with the avatar.
-function fittedStaffRows(root,r,scale){
+// A nearby staff actor can keep animating during its first garment fit.
+// Share immutable geometry and bind data. Capture only the inputs read by
+// Three's getVertexPosition for this exact pose, once per shared skeleton.
+function staffPoseMesh(mesh,skeletons){
+ const copy=Object.create(mesh);
+ if(mesh.morphTargetInfluences)copy.morphTargetInfluences=mesh.morphTargetInfluences.slice();
+ if(mesh.isSkinnedMesh){
+  const rig=mesh.skeleton;
+  if(!skeletons.has(rig))skeletons.set(rig,{
+   bones:rig.bones.map(b=>({matrixWorld:b.matrixWorld.clone()})),boneInverses:rig.boneInverses
+  });
+  copy.skeleton=skeletons.get(rig);
+  copy.bindMatrix=mesh.bindMatrix.clone();copy.bindMatrixInverse=mesh.bindMatrixInverse.clone();
+ }
+ return copy;
+}
+// Measure the same sampled vertices, in the same order, on the frozen pose.
+// The first yield occurs after capturing transforms and before any skin scan.
+function* fitStaffApron(root,r,role,defer){
  root.updateWorldMatrix(true,true);
- const rig=roomRig(root),center=rig?.Hips?point(root,rig.Hips).x:0;
+ const scale=r.height/1.77,rig=roomRig(root),center=rig?.Hips?point(root,rig.Hips).x:0;
+ const anchor=rig?.Spine||rig?.Hips||r.model;
+ const toAnchor=anchor.matrixWorld.clone().invert().multiply(root.matrixWorld);
  const rows=staffApronShape.map(([y,w,z])=>[y*scale,w*scale,z*scale,center]);
  const depths=rows.map(()=>Infinity),inverse=root.matrixWorld.clone().invert(),v=new THREE.Vector3();
+ const meshes=[],skeletons=new Map();
  for(const p of r.parts||[]){
   const m=p.mesh,attr=m.geometry?.attributes?.position;
   if(!m.visible||!attr||!m.getVertexPosition||!/^(Outfit_|Top_|Trousers|Skin_)/.test(p.label))continue;
-  const transform=inverse.clone().multiply(m.matrixWorld),stride=Math.max(1,Math.ceil(attr.count/14000));
-  for(let i=0;i<attr.count;i+=stride){
-   m.getVertexPosition(i,v).applyMatrix4(transform);
+  meshes.push({mesh:defer?staffPoseMesh(m,skeletons):m,transform:inverse.clone().multiply(m.matrixWorld),
+   count:attr.count,stride:Math.max(1,Math.ceil(attr.count/14000))});
+ }
+ if(defer&&meshes.length)yield;
+ let batch=0;
+ for(const {mesh,transform,count,stride} of meshes){
+  for(let i=0;i<count;i+=stride){
+   mesh.getVertexPosition(i,v).applyMatrix4(transform);
    for(let j=0;j<rows.length;j++){
     const [y,w,,c]=rows[j];
     if(Math.abs(v.y-y)<.085*scale&&Math.abs(v.x-c)<w+.025*scale&&Number.isFinite(v.z))depths[j]=Math.min(depths[j],v.z);
    }
+   if(defer&&++batch===128){batch=0;yield;}
   }
  }
  for(let j=0;j<rows.length;j++)if(Number.isFinite(depths[j]))rows[j][2]=depths[j]-.025*scale;
- return rows;
+ // Equivalent to anchor.attach at the captured frame, even if the actor
+ // has since walked, turned, changed morph weights or entered a vehicle.
+ const group=staffApron(role,rows,scale);
+ group.applyMatrix4(toAnchor);anchor.add(group);group.updateWorldMatrix(true,true);
+ root.userData.staffApronRealistic=group;
+}
+
+// One shared slice per display frame, not one full scan per approaching NPC.
+const staffFits=new WeakMap(),staffQueue=[];
+function advanceStaffFit(root,r,fit){
+ try{return fit.next().done;}
+ catch(error){
+  // Don't retry a broken optional garment every frame. A replacement rig
+  // has a different identity and can start a fresh job.
+  staffFits.set(root,{r});console.warn('Second Live staff garment:',error);
+  return true;
+ }
+}
+function runStaffFits(){
+ const end=performance.now()+1.25;
+ do{
+  const job=staffQueue[0],{root,r,fit}=job,u=root.userData;
+  const done=u.disposed||u.realistic!==r||staffFits.get(root)!==job||advanceStaffFit(root,r,fit);
+  if(done){
+   staffQueue.shift();
+   if(staffFits.get(root)===job)staffFits.delete(root);
+  }
+ }while(staffQueue.length&&performance.now()<end);
+ if(staffQueue.length)requestAnimationFrame(runStaffFits);
 }
 // Attach a navy vest, reflective piping and the identification patch
 // directly to the existing uniform shirt. Its bind coordinates are stable
@@ -798,11 +851,12 @@ export function applyVillageStaffUniform(root,role){
   u.body.add(u.staffApronFallback);
  }
  const r=u.realistic;if(!r)return u.staffApronFallback||null;
- if(!u.staffApronRealistic){
-  const scale=r.height/1.77,rows=fittedStaffRows(root,r,scale);
-  const group=staffApron(role,rows,scale);root.add(group);
-  const rig=roomRig(root),anchor=rig?.Spine||rig?.Hips||r.model;
-  root.updateWorldMatrix(true,true);anchor.attach(group);u.staffApronRealistic=group;
+ if(!u.staffApronRealistic&&!u.disposed&&staffFits.get(root)?.r!==r){
+  const fit=fitStaffApron(root,r,role,typeof requestAnimationFrame==='function');
+  if(!advanceStaffFit(root,r,fit)){
+   const job={root,r,fit};staffFits.set(root,job);staffQueue.push(job);
+   if(staffQueue.length===1)requestAnimationFrame(runStaffFits);
+  }
  }
  return u.staffApronRealistic;
 }

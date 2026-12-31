@@ -22,11 +22,27 @@ export function buildNpcGaitPlan(model,idle,walk,run=null){
   return {channels,byName,clips};
  }catch{return null;}
 }
+// Structured clone already copies the backing buffers into the worker. Don't
+// expand every keyframe to a JS number array on the first visible pose, or
+// transfer a buffer still used by the local mixer. A GLB view may cover just
+// part of a larger buffer; copy only that range in that case.
+function clipBuffer(view){
+ return view.buffer instanceof ArrayBuffer&&view.byteLength===view.buffer.byteLength?view:view.slice();
+}
+function gaitTrack(track,plan){
+ const index=plan.byName.get(track.name),name='n'+index+'.'+plan.channels[index].property;
+ // Keep custom Three.js serializers intact. Native position, quaternion
+ // and scale tracks all use the standard KeyframeTrack representation.
+ if(track.constructor.toJSON!==THREE.KeyframeTrack.toJSON)return {...THREE.KeyframeTrack.toJSON(track),name};
+ const packet={name,type:track.ValueTypeName,times:clipBuffer(track.times),values:clipBuffer(track.values)};
+ const interpolation=track.getInterpolation();
+ if(interpolation!==track.DefaultInterpolation)packet.interpolation=interpolation;
+ return packet;
+}
 export function serializeNpcGaitPlan(plan,rig=null){
  const channels=plan.channels.map(({property,size,base})=>({property,size,base}));
- const clips=plan.clips.map(clip=>({uuid:clip.uuid,name:clip.name,duration:clip.duration,blendMode:clip.blendMode,tracks:clip.tracks.map(track=>({
-  ...THREE.KeyframeTrack.toJSON(track),name:'n'+plan.byName.get(track.name)+'.'+plan.channels[plan.byName.get(track.name)].property
- }))}));
+ const clips=plan.clips.map(clip=>({uuid:clip.uuid,name:clip.name,duration:clip.duration,blendMode:clip.blendMode,
+  tracks:clip.tracks.map(track=>gaitTrack(track,plan))}));
  return {channels,clips,poseRig:rig?.description||null};
 }
 export class NpcGaitClient{
