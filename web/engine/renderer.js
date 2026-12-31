@@ -24,7 +24,7 @@ export { WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSuppo
 import { isolateDisplayProp } from './display_prop.js';
 import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
-import {startupAsset,startupFetch,startupError} from './startup_assets.js';
+import {startupAsset,startupFetch,startupError,startupProgress} from './startup_assets.js';
 export {startupHealth,startupError} from './startup_assets.js';
 import {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
 import WEAPON_ASSETS from './weapon_pack_assets.json';
@@ -723,7 +723,21 @@ export class RoomRenderer {
       this.status('Material: '+id);
       const m=profile.textures?.[id];
       if(!m?.color)throw Error('Material fehlt im Grafikprofil '+this.quality+': '+id);
-      const [color,normal,roughness,ao]=await Promise.all(['color','normal','roughness','ao'].map(k=>m[k]?startupAsset(textureLoader,path(m[k]),{label:'Material '+id+' / '+k,onRetry:()=>this.status('Material wird erneut geladen: '+id+' / '+k)}):null));
+      // Only one critical download at a time: avoid competing image loads
+      // and duplicate transfers on slow links / after a cold Firefox restart.
+      const maps=[];
+      for(const k of ['color','normal','roughness','ao']){
+        if(!m[k]){maps.push(null);continue;}
+        const label='Material '+id+' / '+k,alternative=this.quality==='2k'?manifest.profiles?.['1k']?.textures?.[id]?.[k]:null;
+        let reduced=false;
+        maps.push(await startupAsset(textureLoader,path(m[k]),{
+          label,fallbackURL:alternative?path(alternative):null,
+          onRetry:()=>this.status(label+' wird erneut geladen …'),
+          onProgress:progress=>this.status(startupProgress(label+(reduced?' (1K-Ersatz)':''),progress)),
+          onFallback:error=>{reduced=true;this.startupReducedTextures=(this.startupReducedTextures||0)+1;this.status(label+' · 1K-Ersatz wird geladen');console.warn('2K-Starttextur nicht ladbar',error);}
+        }));
+      }
+      const [color,normal,roughness,ao]=maps;
       color.colorSpace=THREE.SRGBColorSpace;
       for(const t of [color,normal,roughness,ao].filter(Boolean)){t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=anisotropy;}
       const opts={color:0xffffff,map:color,normalMap:normal,roughnessMap:roughness,roughness:1,metalness:0,aoMap:ao,aoMapIntensity:.85};
@@ -751,7 +765,7 @@ export class RoomRenderer {
     await this.loadOptionalWeaponPhotos(manifest,path,textureLoader);
 
     this.status('Fotografische Raumbeleuchtung wird geladen');
-    const hdri=await startupAsset(new RGBELoader(manager),path(manifest.lighting?.[this.lighting]),{label:'Raumbeleuchtung '+this.lighting,onRetry:()=>this.status('Raumbeleuchtung wird erneut geladen …')});
+    const hdri=await startupAsset(new RGBELoader(manager),path(manifest.lighting?.[this.lighting]),{label:'Raumbeleuchtung '+this.lighting,onProgress:p=>this.status(startupProgress('Raumbeleuchtung',p)),onRetry:()=>this.status('Raumbeleuchtung wird erneut geladen …')});
     hdri.mapping=THREE.EquirectangularReflectionMapping;
     const pmrem=new THREE.PMREMGenerator(this.renderer);
     this.environmentTarget=pmrem.fromEquirectangular(hdri);
@@ -796,7 +810,7 @@ export class RoomRenderer {
         const bytes=await response.arrayBuffer();
         if(bytes.byteLength!==record.bytes)throw Error('Ungültige GLB-Größe: '+id);
         return bytes;
-      },{label:'Hotelmöbel '+id+' ('+url+')',firstCache:'default',onRetry:()=>this.status('Hotelmöbel wird erneut geladen: '+id)});
+      },{label:'Hotelmöbel '+id+' ('+url+')',firstCache:'default',bootAsset:true,onProgress:p=>this.status(startupProgress('Hotelmöbel '+id,p)),onRetry:()=>this.status('Hotelmöbel wird erneut geladen: '+id)});
       let gltf;
       try{gltf=await loader.parseAsync(raw,'');}catch(error){throw Error('Hotelmöbel '+id+' ('+url+'): '+startupError(error),{cause:error});}
       const root=fitOriginalHotelFurniture(gltf.scene,id);

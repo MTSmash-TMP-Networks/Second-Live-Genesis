@@ -4133,7 +4133,7 @@ qualityChoice.addEventListener('change',changeProfile);lightChoice.addEventListe
     stage='Rapier-Physik';
     physicsWorld=await RoomPhysics.create(room.filter(o=>!movableDecor(o.surfaceId)),spec);
     if(renderer.renderer.getContext().isContextLost()){stage='WebGL-2-Grafikkontext';throw Error('Grafikkontext während des Ladens verloren. Bitte erneut laden.');}
-    status.textContent='Fotomaterialien und Rapier-Physik bereit';
+    status.textContent='Fotomaterialien und Rapier-Physik bereit'+(renderer.startupReducedTextures?' · '+renderer.startupReducedTextures+' Textur(en) vorübergehend in 1K geladen':'');
     graphicsReady=true;$('start').disabled=false;authButtons();
     if(accountsEnabled){try{if(protectedGame)token=$('token').value;applyAccount(await api('/api/account',{action:'profile'}));showAccountResume();}catch(e){if(e.status!==401)console.warn('Konto:',e.message);}}else renderer.setCharacter({avatar:DEFAULT_CHARACTER});
     framePacer.reset();renderer.setLoop(frame);setupXR();

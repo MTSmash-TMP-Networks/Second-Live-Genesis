@@ -1,5 +1,6 @@
-// Startup-only recovery. Do not retry gameplay requests or create a second
-// renderer/context. Normal asset loads reuse the verified browser cache.
+// Startup-only transfers: complete local bytes before decoding. The normal
+// HTTP cache is still available, but mandatory boot assets bypass the optional
+// service worker (including older installed workers that accept only ?v=).
 export function startupError(error){
  if(typeof error?.message==='string'&&error.message.trim())return error.message;
  if(typeof error==='string'&&error.trim())return error;
@@ -8,24 +9,85 @@ export function startupError(error){
 }
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const explain=(label,error)=>new Error(label+': '+startupError(error),{cause:error});
-async function fetchDecoded(url,decode,{fetcher,cache,timeoutMs}){
- const controller=new AbortController();
- let timer;
- const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(Error('Zeitlimit beim Laden erreicht'));},timeoutMs);});
- try{
-  return await Promise.race([deadline,(async()=>{
-   const response=await fetcher(url,{cache,credentials:'same-origin',signal:controller.signal});
-   if(!response.ok)throw Error('HTTP '+response.status);
-   return await decode(response);
-  })()]);
- }finally{clearTimeout(timer);}
+const MiB=1024*1024;
+export function startupAssetURL(url,retry=false){
+ if(typeof url!=='string'||!url.startsWith('/assets/polyhaven/')||url.includes('#'))throw Error('Ungültiger lokaler Start-Asset-Pfad');
+ return url+(url.includes('?')?'&':'?')+'sl_boot=1'+(retry?'&sl_retry=1':'');
 }
-export async function startupFetch(url,decode,{label=url,attempts=2,timeoutMs=45000,delayMs=650,firstCache='no-store',fetcher=(...args)=>fetch(...args),onRetry=()=>{}}={}){
+export function startupProgress(label,{loaded,total}){
+ const size=n=>(n/MiB).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1})+' MB';
+ return label+' · '+size(loaded)+(total!==null?' / '+size(total):'');
+}
+// A slow but advancing response is healthy. Bound inactivity and the total
+// transfer independently, and cancel the original stream before retrying.
+async function fetchDecoded(url,decode,{fetcher,cache,inactivityMs,totalMs,onProgress,maxBytes=96*MiB}){
+ const controller=new AbortController();
+ let idleTimer,totalTimer,reader=null,loaded=0,total=null,finished=false,lastReport=-Infinity;
+ let fail;
+ const deadline=new Promise((_,reject)=>{fail=message=>{
+  // Reject with our own precise diagnostic before AbortController causes the
+  // browser to propagate a generic "operation was aborted" DOMException.
+  reject(Error(message+' ('+Math.round(loaded/1024)+' KiB empfangen)'));
+  controller.abort();
+  reader?.cancel().catch(()=>{});
+ };});
+ const touch=()=>{clearTimeout(idleTimer);idleTimer=setTimeout(()=>fail('Kein Ladefortschritt seit '+Math.round(inactivityMs/1000)+' s'),inactivityMs);};
+ const report=(force=false)=>{const now=performance.now();if(force||now-lastReport>=250){lastReport=now;onProgress({loaded,total});}};
+ touch();totalTimer=setTimeout(()=>fail('Gesamtes Ladezeitlimit erreicht'),totalMs);
+ const consume=(async()=>{
+  const response=await fetcher(url,{cache,credentials:'same-origin',signal:controller.signal});
+  if(controller.signal.aborted)throw Error('Laden abgebrochen');
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const advertised=response.headers.get('Content-Length');
+  if(advertised!==null&&!response.headers.get('Content-Encoding')){
+   const n=Number(advertised);if(Number.isSafeInteger(n)&&n>=0)total=n;
+  }
+  if(total!==null&&total>maxBytes)throw Error('Datei ist zu groß');
+  touch();report(true);
+  const chunks=[];
+  if(response.body?.getReader){
+   reader=response.body.getReader();
+   while(true){
+    const {done,value}=await reader.read();
+    if(controller.signal.aborted)throw Error('Laden abgebrochen');
+    if(done){finished=true;break;}
+    if(!value.byteLength)continue;
+    loaded+=value.byteLength;if(loaded>maxBytes)throw Error('Datei ist zu groß');
+    chunks.push(value);touch();report();
+   }
+   reader.releaseLock();reader=null;
+  }else{
+   const bytes=new Uint8Array(await response.arrayBuffer());
+   if(controller.signal.aborted)throw Error('Laden abgebrochen');
+   loaded=bytes.byteLength;if(loaded>maxBytes)throw Error('Datei ist zu groß');
+   chunks.push(bytes);finished=true;
+  }
+  if(total!==null&&loaded!==total)throw Error('Unvollständige Datei: '+loaded+' / '+total+' Bytes');
+  report(true);clearTimeout(idleTimer);clearTimeout(totalTimer);
+  // No network access from the decoder. Preserve MIME type; the response
+  // body is already decoded by Fetch, so do not copy Content-Encoding.
+  const blob=new Blob(chunks,{type:response.headers.get('Content-Type')||''});
+  return decode(blob);
+ })();
+ try{return await Promise.race([deadline,consume]);}
+ catch(error){
+  if(error?.name==='AbortError'||error?.name==='TypeError'){
+   const received=loaded.toLocaleString('de-DE')+(total!==null?' / '+total.toLocaleString('de-DE'):'')+' Bytes';
+   throw Error('Netzwerktransfer abgebrochen ('+received+' empfangen): '+startupError(error),{cause:error});
+  }
+  throw error;
+ }
+ finally{
+  clearTimeout(idleTimer);clearTimeout(totalTimer);
+  if(!finished){controller.abort();reader?.cancel().catch(()=>{});}
+ }
+}
+export async function startupFetch(url,decode,{label=url,attempts=2,timeoutMs,inactivityMs=timeoutMs??30000,totalMs=timeoutMs??180000,delayMs=650,firstCache='no-store',bootAsset=false,fetcher=(...args)=>fetch(...args),onRetry=()=>{},onProgress=()=>{},maxBytes}={}){
  for(let attempt=0;;attempt++){
-  try{return await fetchDecoded(url,decode,{fetcher,cache:attempt===0?firstCache:'no-store',timeoutMs});}
+  try{return await fetchDecoded(bootAsset?startupAssetURL(url,attempt>0):url,blob=>decode(new Response(blob)),{fetcher,cache:attempt===0?firstCache:'no-store',inactivityMs,totalMs,onProgress,maxBytes});}
   catch(error){
    if(attempt+1>=attempts)throw explain(label,error);
-   onRetry(attempt+1);await sleep(delayMs);
+   onRetry(attempt+1,startupError(error));await sleep(delayMs);
   }
  }
 }
@@ -33,11 +95,9 @@ export function startupHealth(options={}){
  return startupFetch('/api/health',async response=>{
   const data=await response.json();
   if(data?.ok!==true)throw Error('Spielserver noch nicht bereit');
-  // Older builds don't expose the flag. Honor an explicit false, without
-  // confusing a missing build with an unsupported graphics card.
   if(data.graphics_assets===false)throw Error('Lokale Grafikdateien fehlen im Server-Build');
   return data;
- },{label:'Spielserver /api/health',attempts:5,timeoutMs:5000,delayMs:1000,...options});
+ },{label:'Spielserver /api/health',attempts:5,timeoutMs:5000,delayMs:1000,maxBytes:MiB,...options});
 }
 async function boundedLoad(loader,url,timeoutMs){
  let timer,expired=false;
@@ -48,15 +108,24 @@ async function boundedLoad(loader,url,timeoutMs){
  try{return await Promise.race([load,new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Zeitlimit beim Dekodieren erreicht'));},timeoutMs);})]);}
  finally{clearTimeout(timer);}
 }
-export async function startupAsset(loader,url,{label='Grafikdatei',timeoutMs=45000,fetcher=(...args)=>fetch(...args),onRetry=()=>{}}={}){
- try{return await boundedLoad(loader,url,timeoutMs);}
- catch(first){
-  onRetry(); // Only this failed resource is reloaded, not the whole scene.
-  try{
-   const blob=await fetchDecoded(url,r=>r.blob(),{fetcher,cache:'no-store',timeoutMs});
-   const fresh=URL.createObjectURL(blob);
-   try{return await boundedLoad(loader,fresh,timeoutMs);}
-   finally{URL.revokeObjectURL(fresh);}
-  }catch(error){throw explain(label+' ('+url+')',error);}
+export async function startupAsset(loader,url,{label='Grafikdatei',timeoutMs,inactivityMs=timeoutMs??30000,totalMs=timeoutMs??180000,decodeMs=timeoutMs??30000,delayMs=650,fetcher=(...args)=>fetch(...args),onRetry=()=>{},onProgress=()=>{},fallbackURL=null,onFallback=()=>{}}={}){
+ const load=async path=>{
+  for(let attempt=0;attempt<2;attempt++){
+   try{
+    const blob=await fetchDecoded(startupAssetURL(path,attempt>0),b=>b,{fetcher,cache:attempt?'no-store':'default',inactivityMs,totalMs,onProgress});
+    const local=URL.createObjectURL(blob);
+    try{return await boundedLoad(loader,local,decodeMs);}
+    finally{URL.revokeObjectURL(local);}
+   }catch(error){
+    if(attempt===1)throw explain(label+' ('+path+')',error);
+    onRetry(1,startupError(error));await sleep(delayMs);
+   }
+  }
+ };
+ try{return await load(url);}
+ catch(error){
+  if(!fallbackURL||fallbackURL===url)throw error;
+  onFallback(startupError(error));
+  return load(fallbackURL);
  }
 }
