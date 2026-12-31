@@ -172,8 +172,10 @@ def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
             rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':variant,'modelKey':key,'fit':dict(fit),
                          'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
                          'bounds':[[left,0,z-size[2]/2],size],'hp':100})
-    from residential_expansion import house_rows, pitch_row, clear_plot
-    additions=list(house_rows(native_profiles,terrain,[r['bounds'] for r in rows]+list(blocks),saved_sites))
+    from residential_expansion import house_rows, pitch_row, clear_plot, residential_paths
+    from town_growth import reserved_lots
+    additions=list(house_rows(native_profiles,terrain,[r['bounds'] for r in rows]+list(blocks)+list(reserved_lots(native_profiles)),saved_sites))
+    residential_paths(additions,terrain)
     rng=random.Random(41927)
     def tree(x,z):
         height=round(rng.uniform(7,12),2);width=round(rng.uniform(.65,1.15),2)
@@ -224,7 +226,7 @@ def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
     # Only suppress scenery intersecting the actual native parcel.
     rows.extend(additions)
     if native_profiles:
-        occupied=[r['bounds'] for r in rows if r['kind']!='tree']
+        occupied=[r['bounds'] for r in rows if r['kind']!='tree']+[b for r in additions for b in r.get('estateClearance',[])]
         pitch=pitch_row(native_profiles)
         if pitch and clear_plot(terrain,pitch['bounds']):occupied.append([pitch['bounds'][0],[pitch['bounds'][1][0],20.,pitch['bounds'][1][2]]])
         rows=[r for r in rows if r['kind']!='tree' or not any(overlap(*r['bounds'],*box) for box in occupied)]

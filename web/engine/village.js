@@ -19,6 +19,62 @@ import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNative
 // and exact triangle counts before separating a leaf; arbitrary custom models
 // are left intact and use the fitted procedural door instead.
 const RESIDENTIAL_KEYS=['residence-deck','residence-terrace','residence-concept'];
+// Finish only explicitly surveyed, untextured surfaces. Existing mapped
+// materials and the supplied model geometry remain unchanged. Two tiny
+// reusable textures are generated once, never during the render loop.
+const estateFinishes=new Map();
+function estateFinishTexture(kind){
+ if(estateFinishes.has(kind))return estateFinishes.get(kind);
+ const n=128,data=new Uint8Array(n*n*4);let seed=39147;
+ for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+  seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+  let v=246+((seed>>>24)-128)*.048;
+  if(kind==='wood'){
+   const lane=y%16,offset=((y>>4)%2)*64,edge=(x+offset)%128;
+   v-=lane<2||edge<1?32:5+4*Math.sin(y*.82+Math.sin(x*.058)*.5);
+  }
+  const i=(y*n+x)*4;data[i]=data[i+1]=data[i+2]=Math.max(0,Math.min(255,v));data[i+3]=255;
+ }
+ const tex=new THREE.DataTexture(data,n,n,THREE.RGBAFormat);
+ tex.colorSpace=THREE.SRGBColorSpace;tex.wrapS=tex.wrapT=THREE.RepeatWrapping;
+ tex.magFilter=THREE.LinearFilter;tex.minFilter=THREE.LinearMipmapLinearFilter;tex.generateMipmaps=true;tex.needsUpdate=true;
+ estateFinishes.set(kind,tex);return tex;
+}
+function finishResidentialSurfaces(model){
+ model.traverse(o=>{
+  const m=o.material,g=o.geometry,p=g?.attributes.position,normal=g?.attributes.normal;
+  if(!o.isMesh||!m?.isMeshStandardMaterial||m.map||m.transparent||!p||!normal)return;
+  const name=m.name,unfinished=name==='Interior_Unfurnished_Material';
+  const kind=name==='Wood__Floor'?'wood':unfinished||['Cladding_Siding_White','M_0130_Gainsboro','C01_Vanilla_Cream'].includes(name)?'plaster':null;
+  if(!kind)return;
+  // Canonical metres rather than bounding-box UVs keep grain at the
+  // same physical scale on each storey and on all exterior walls.
+  const uv=new Float32Array(p.count*2);
+  for(let i=0;i<p.count;i++){
+   const nx=Math.abs(normal.getX(i)),ny=Math.abs(normal.getY(i)),nz=Math.abs(normal.getZ(i));
+   const u=nx>nz&&nx>ny?p.getZ(i):p.getX(i),v=ny>=nx&&ny>=nz?p.getZ(i):p.getY(i);
+   uv[i*2]=u/(kind==='wood'?1.5:.85);uv[i*2+1]=v/(kind==='wood'?1.25:.85);
+  }
+  g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
+  m.map=estateFinishTexture(kind);m.needsUpdate=true;
+  if(!unfinished)return;
+  // The supplied unfurnished house uses a single brown material even
+  // on walls and ceilings. Keep its exact geometry but finish walls
+  // in warm plaster and horizontal room floors in timber.
+  const old=g.index?.array,plain=[],floor=[];
+  for(let i=0;i<(old?.length??p.count);i+=3){
+   const a=old?old[i]:i,b=old?old[i+1]:i+1,c=old?old[i+2]:i+2;
+   const y=(p.getY(a)+p.getY(b)+p.getY(c))/3;
+   const up=Math.min(normal.getY(a),normal.getY(b),normal.getY(c))>.9;
+   (up&&((y>=-.02&&y<=.18)||Math.abs(y-3.18)<.05)?floor:plain).push(a,b,c);
+  }
+  m.color.setHex(0xe4ded3);m.roughness=.87;
+  if(floor.length&&plain.length){
+   const wood=m.clone();wood.name='Residential finished timber floor';wood.color.setHex(0xb28c69);wood.map=estateFinishTexture('wood');wood.roughness=.68;
+   g.setIndex([...plain,...floor]);g.clearGroups();g.addGroup(0,plain.length,0);g.addGroup(plain.length,floor.length,1);o.material=[m,wood];
+  }
+ });
+}
 const DOOR_RANGES={
  'house-a':{'MI_Trim_MetalConcrete':[0,980,980,676]},
  'house-b':{'MI_Trim_MetalConcrete':[0,980,980,676]},
@@ -232,7 +288,8 @@ export class VillageView{
   this.interiorRoot=new THREE.Group();this.interiorRoot.name='Village furnished interiors';
   this.constructionRoot=new THREE.Group();this.constructionRoot.name='Original construction site';
   this.treeRoot.worldRenderClass='Baeume';this.buildingRoot.worldRenderClass='Haeuser';this.roadRoot.worldRenderClass='Strassen';this.interiorRoot.worldRenderClass='Ladeninterior';this.constructionRoot.worldRenderClass='Baustelle';
-  this.root.add(this.treeRoot,this.buildingRoot,this.roadRoot,this.interiorRoot,this.constructionRoot);
+  this.estateRoot=new THREE.Group();this.estateRoot.name='Residential sidewalks and entrances';this.estateRoot.worldRenderClass='Strassen';
+  this.root.add(this.treeRoot,this.buildingRoot,this.roadRoot,this.interiorRoot,this.constructionRoot,this.estateRoot);
   this.constructionAssets=new Map();this.constructionKey='';this.constructionRow=null;this.constructionOwned=[];
   this.interior=new VillageInterior(this.interiorRoot,{stableLighting});
   this.cube=new THREE.BoxGeometry(1,1,1);
@@ -475,6 +532,7 @@ export class VillageView{
       gltf=await loadVerifiedModel(isExpansion?'/assets/polyhaven/residential/':'/assets/polyhaven/world-models/',record,isExpansion?[]:city.compressed_files,{loader,reliable:isExpansion});
      }else gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
      const model=isCity&&!isExpansion?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
+     if(isExpansion)finishResidentialSurfaces(model);
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
      if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
      // Only native architectural glazing shares the vehicle probe.
@@ -483,6 +541,7 @@ export class VillageView{
       const m=o.material;
       if(!m?.isMeshStandardMaterial||!m.transparent||!/(glass|glaz|window)/i.test(m.name)||m.envMap)return;
       m.envMap=streetReflection();m.envMapIntensity=.54;
+      if(isExpansion)m.roughness=Math.min(m.roughness,.24);
       this.windowGlass.add(m);
      });
      const measured=isExpansion?null:measureBuildingEnvelope(model);
@@ -642,7 +701,7 @@ export class VillageView{
   }
   return this.constructionAssets.get(key);
  }
- setTerrain(doc){this.terrain=doc;this.parks.setTerrain(doc);this.updateConstructionSurface();}
+ setTerrain(doc){this.terrain=doc;this.parks.setTerrain(doc);this.updateConstructionSurface();this.updateEstateHeight();}
  updateConstructionSurface(){const mesh=this.constructionSurface;if(!mesh||!this.terrain)return;const a=mesh.geometry.attributes.position;for(let i=0;i<a.count;i++){a.setY(i,terrainHeight(this.terrain,a.getX(i)+mesh.position.x,a.getZ(i)+mesh.position.z)+.018-mesh.position.y);}a.needsUpdate=true;mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingSphere();}
  setConstruction(row){
   const key=row?JSON.stringify([row.bounds,row.parts]):'';
@@ -749,6 +808,41 @@ export class VillageView{
   if(index>=512)this.syncInteriors();
   return true;
  }
+ setEstatePaths(rows){
+  const paths=rows.flatMap(r=>r.estatePaths||[]),key=JSON.stringify(paths);
+  if(this.estateKey===key)return;this.estateKey=key;
+  for(const mesh of this.estateRoot.children)mesh.geometry.dispose();this.estateRoot.clear();
+  if(!paths.length)return;
+  // Resample the curved roadside ribbon once. Continuous vertices and a
+  // shared paving material keep it visually seamless and one draw call.
+  const positions=[],uvs=[],indices=[];
+  for(const path of paths){
+   if(path.points.length<2)continue;
+   const points=[];
+   for(let j=1;j<path.points.length;j++){
+    const a=path.points[j-1],b=path.points[j],n=Math.max(1,Math.ceil(Math.hypot(b[0]-a[0],b[1]-a[1])/.45));
+    for(let i=0;i<n;i++)points.push([a[0]+(b[0]-a[0])*i/n,a[1]+(b[1]-a[1])*i/n]);
+   }
+   points.push(path.points.at(-1));const base=positions.length/3,half=path.width/2;
+   for(let i=0;i<points.length;i++){
+    const a=points[Math.max(0,i-1)],b=points[Math.min(points.length-1,i+1)],p=points[i],dx=b[0]-a[0],dz=b[1]-a[1],l=Math.hypot(dx,dz)||1;
+    for(const side of [-1,1]){const x=p[0]+side*dz/l*half,z=p[1]-side*dx/l*half;positions.push(x,path.kind==='entrance'?.026:.023,z);uvs.push(x/2,-z/2);}
+    if(i>0){const n=base+i*2;indices.push(n-2,n,n-1,n-1,n,n+1);}
+   }
+  }
+  if(!positions.length)return;
+  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));geo.setIndex(indices);geo.computeVertexNormals();
+  // Force upward triangle winding regardless of road orientation.
+  if(geo.attributes.normal.getY(0)<0){for(let i=0;i<indices.length;i+=3)[indices[i+1],indices[i+2]]=[indices[i+2],indices[i+1]];geo.setIndex(indices);geo.computeVertexNormals();}
+  const mesh=new THREE.Mesh(geo,this.roads.materials.walk);mesh.name='Paved residential footpaths';mesh.userData.estateHeight=Float32Array.from(positions.filter((v,i)=>i%3===1));mesh.receiveShadow=true;this.estateRoot.add(mesh);this.updateEstateHeight();
+ }
+ updateEstateHeight(){
+  for(const mesh of this.estateRoot.children){
+   const pos=mesh.geometry.attributes.position,y=mesh.userData.estateHeight;
+   for(let i=0;i<pos.count;i++)pos.setY(i,y[i]+(this.terrain?terrainHeight(this.terrain,pos.getX(i),pos.getZ(i)):0));
+   pos.needsUpdate=true;mesh.geometry.computeVertexNormals();mesh.geometry.computeBoundingSphere();
+  }
+ }
  setRoads(roads){this.roads.set(roads);}
  syncDoors(rows,ids){
   for(const id of ids){
@@ -759,7 +853,7 @@ export class VillageView{
   return true;
  }
  set(rows,roads){
-  this.setRoads(roads||[]);
+  this.setRoads(roads||[]);this.setEstatePaths(rows);
   this.parks.set(rows.filter(r=>['park','beach','transit-stop'].includes(r.kind)));
   this.setConstruction(rows.find(r=>r.kind==='construction-site')||null);
   const buildings=rows.filter(r=>r.kind==='house'||r.kind==='shop'),active=new Set(buildings.map(r=>r.id));

@@ -7,6 +7,7 @@ No per-tick geometry generation or extra AI actors.
 import hashlib
 import json
 import math
+import struct
 from pathlib import Path
 
 HOUSE_KEYS=('residence-deck','residence-terrace','residence-concept')
@@ -18,6 +19,82 @@ SURVEYS={
 }
 PITCH_CENTER=(-17.4,-52.)
 PITCH_SIZE=(51.2,32.0)
+def model_bounds(path):
+    # Prepared GLBs have canonical positions and no remaining transforms.
+    # Their terraces/eaves can extend beyond the interactive shell dimensions.
+    with path.open('rb') as f:
+        f.seek(12);size,kind=struct.unpack('<II',f.read(8))
+        if kind!=0x4e4f534a:raise ValueError('Missing GLB JSON')
+        doc=json.loads(f.read(size))
+    accessors=[doc['accessors'][p['attributes']['POSITION']] for m in doc['meshes'] for p in m['primitives']]
+    return [[min(a['min'][i] for a in accessors) for i in range(3)],[max(a['max'][i] for a in accessors) for i in range(3)]]
+
+def visual_bounds(fit,x,z):
+    a,b=fit['modelBounds'];cx=x+fit['size'][0]/2
+    return [[cx-b[2],0,z+a[0]],[b[2]-a[2],b[1],b[0]-a[0]]]
+
+def padded(bounds,margin):
+    b,s=bounds
+    return [[b[0]-margin,0,b[2]-margin],[s[0]+2*margin,20,s[2]+2*margin]]
+
+def path_bounds(path):
+    pts=path['points'];half=path['width']/2
+    minx=min(p[0] for p in pts)-half;maxx=max(p[0] for p in pts)+half
+    minz=min(p[1] for p in pts)-half;maxz=max(p[1] for p in pts)+half
+    return [[minx,0,minz],[maxx-minx,20,maxz-minz]]
+
+def path_segments(path):
+    return [path_bounds({'points':[a,b],'width':path['width']}) for a,b in zip(path['points'],path['points'][1:]) if a!=b]
+
+
+def closest_point(point,route):
+    best=None
+    for a,b in zip(route,route[1:]):
+        dx,dz=b[0]-a[0],b[1]-a[1];l=dx*dx+dz*dz
+        if not l:continue
+        t=max(0.,min(1.,((point[0]-a[0])*dx+(point[1]-a[1])*dz)/l))
+        p=(a[0]+dx*t,a[1]+dz*t)
+        d=math.hypot(point[0]-p[0],point[1]-p[1])
+        if best is None or d<best[0]:best=(d,p)
+    return best[1] if best else tuple(route[0])
+
+def roadside_walk(terrain,lo=-50,hi=46):
+    if terrain is None:return []
+    road=next((r for r in terrain.doc.get('roads',[]) if r.get('id')=='west-country'),None)
+    if not road:return []
+    points=road['points'];walk=[];offset=road['width']/2+.70+1.10
+    for i,p in enumerate(points):
+        if not lo<=p[1]<=hi:continue
+        a,b=points[max(0,i-1)],points[min(len(points)-1,i+1)]
+        dx,dz=b[0]-a[0],b[1]-a[1];length=math.hypot(dx,dz)
+        if length<.001:continue
+        nx,nz=dz/length,-dx/length
+        if nx<0:nx,nz=-nx,-nz
+        walk.append([round(p[0]+nx*offset,3),round(p[1]+nz*offset,3)])
+    return walk
+
+def entrance_paths(bounds,visual,fit,walk):
+    if len(walk)<2:return []
+    b,s=bounds;entry=fit['entrance']
+    door=[b[0]+s[0]/2-entry['z'],b[2]+s[2]/2+entry['x']]
+    front=[min(door[0]-.12,visual[0][0]-.25),door[1]]
+    attach=closest_point(front,walk)
+    paths=[{'kind':'entrance','width':1.65,'points':[list(attach),front,door]}]
+    if math.hypot(door[0]-front[0],door[1]-front[1])>.35:
+        paths.append({'kind':'landing','width':2.05,'points':[[door[0]-.35,door[1]],door]})
+    return paths
+
+def residential_paths(houses,terrain):
+    for row in houses:row['estateClearance']=[padded(row['visualBounds'],4.0)]
+    if not houses or terrain is None:return
+    lo=min(r['visualBounds'][0][2] for r in houses)-7
+    hi=max(r['visualBounds'][0][2]+r['visualBounds'][1][2] for r in houses)+7
+    walk=roadside_walk(terrain,lo,hi)
+    if len(walk)<2:return
+    houses[0]['estatePaths']=[{'kind':'sidewalk','width':2.0,'points':walk},*houses[0].get('estatePaths',[])]
+    for row in houses:
+        row['estateClearance'].extend(b for p in row.get('estatePaths',[]) for b in path_segments(p))
+
 def load_profiles(asset_root):
     root=Path(asset_root)
     if root.name!='optional-residential':root=root/'residential'
@@ -128,7 +205,7 @@ def load_profiles(asset_root):
                           'normal':[1,0,0],'lamp':list(lamp),'zones':patches,'radius':4.})
 
         result[key]={'size':survey['size'],'nativeOnly':True,'nativeAccess':True,'nativeScale':1.,
-                     'nativeHash':r['sha256'],'expansion':True,'generatedDoor':survey.get('generatedDoor',False),
+                     'nativeHash':r['sha256'],'expansion':True,'modelBounds':model_bounds(path),'generatedDoor':survey.get('generatedDoor',False),
                      'entrance':{'usable':True,'enabled':True,'x':x,'z':z,'floor':.15,'width':width,'height':height},
                      'furniture':furniture,'rooms':rooms,'nativeObstacles':obstacles}
         if walk:result[key]['nativeWalk']=walk
@@ -146,8 +223,22 @@ def available(terrain,bounds,occupied,margin=.3):
     if any(b[0]-margin<c[0]+d[0] and b[0]+s[0]+margin>c[0] and b[2]-margin<c[2]+d[2] and b[2]+s[2]+margin>c[2] for c,d in occupied):return False
     return clear_plot(terrain,bounds)
 
+def east_of_road(terrain,bounds):
+    if terrain is None:return True
+    b,s=bounds
+    road=next((r for r in terrain.doc.get('roads',[]) if r.get('id')=='west-country'),None)
+    if not road:return False
+    # Keep every parcel on the entrance-facing side of this road so the
+    # pedestrian route never requires crossing asphalt or the house itself.
+    if b[2]<-50 or b[2]+s[2]>43:return False
+    for z in (b[2],b[2]+s[2],*(p[1] for p in road['points'] if b[2]<p[1]<b[2]+s[2])):
+        xs=[a[0]+(c[0]-a[0])*(z-a[1])/(c[1]-a[1]) for a,c in zip(road['points'],road['points'][1:]) if min(a[1],c[1])<=z<=max(a[1],c[1]) and a[1]!=c[1]]
+        if not xs or b[0]<max(xs)+road['width']/2+2.7:return False
+    return True
+
+
 def house_rows(profiles,terrain=None,occupied=(),saved=None):
-    occupied=list(occupied);saved=saved or {}
+    occupied=list(occupied);saved=saved or {};walk=roadside_walk(terrain)
     for i,key in enumerate(HOUSE_KEYS):
         if key not in profiles:continue
         fit=profiles[key];size=fit['size'];ident=f'building-extension-{i}'
@@ -158,10 +249,16 @@ def house_rows(profiles,terrain=None,occupied=(),saved=None):
             candidates=chain([saved[ident]],candidates)
         for x,z in candidates:
             bounds=[[x,0.,z-size[2]/2],size]
-            if not available(terrain,bounds,occupied):continue
-            occupied.append(bounds)
+            visual=visual_bounds(fit,x,z)
+            if not east_of_road(terrain,visual) or not available(terrain,bounds,occupied) or not available(terrain,visual,occupied,1.5):continue
+            paths=entrance_paths(bounds,visual,fit,walk)
+            path_boxes=[path_bounds(p) for p in paths]
+            # Do not route an entrance across someone else's home, yard,
+            # road construction or a saved player structure.
+            if any(not available(None,box,occupied,.10) for box in path_boxes):continue
+            occupied.extend([visual,*path_boxes])
             yield {'id':ident,'kind':'house','label':['Wohnhaus Holzdeck','Wohnhaus Terrasse','Wohnhaus Modern'][i],'variant':4+i,'modelKey':key,
-                   'fit':fit,'side':-1,'bounds':bounds,'hp':100}
+                   'fit':fit,'side':-1,'bounds':bounds,'visualBounds':visual,'estatePaths':paths,'hp':100}
             break
         else:print('Kein freier Wohnhaus-Bauplatz:',ident,flush=True)
 

@@ -9,6 +9,7 @@ Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphon
 - Eigenständiger, zweigeschossiger Tactical-Ops-Bürokomplex (84 × 64 m), Hof, getrennte Eingänge, reale Glas-/Tür-/Möbelkollisionen und zerstörbare Einbauten; Kontrollzone im Obergeschoss.
 - Gemeinsame serverseitige Navigation über Treppen, Stockwerke und Räume; statisch gebündelte Oberflächen und Leuchten, keine zusätzlichen dynamischen Schattenkarten.
 - Free World: **W** auf der Minikarte führt zum nächsten neuen Wohnhaus, **F** zum Fußballplatz. Modelle werden bei Bedarf wiederholt geladen; bei belegten Grundstücken wird ein freier Standort gewählt und gespeichert.
+- Die neuen Wohnhäuser erhalten zusammenhängende Gehwege, freie Zugänge und Abstände zu den von NPCs bebauten und reservierten Grundstücken.
 - Die beiden übrigen Wohnhäuser erhalten begehbare Treppen und nutzbare Bereiche im Obergeschoss mit Möbeln und Lichtschaltern.
 
 ## Neu in 0.17.2 – Wohngebiet und Fußballplatz
