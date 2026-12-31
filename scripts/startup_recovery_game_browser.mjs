@@ -111,6 +111,14 @@ try{
   await page.locator('#character-save').evaluate(button=>button.click());
   await page.waitForFunction(()=>document.body.classList.contains('playing'),null,{timeout:30000,polling:100});
   assert.equal(await page.locator('#phone').isVisible(),false);
+  // Open the actual settings UI; the fixture has no cacheable originals.
+  // Cache configuration still works through the real service worker.
+  await page.locator('#phone-app-settings').evaluate(button=>button.click());
+  await page.locator('#asset-cache-size').waitFor({state:'visible'});
+  await page.waitForFunction(()=>!document.getElementById('asset-cache-size').disabled,null,{timeout:20000,polling:100});
+  await page.locator('#asset-cache-size').selectOption('1');
+  await page.waitForFunction(()=>!document.getElementById('asset-cache-size').disabled&&document.getElementById('asset-cache-size').value==='1',null,{timeout:20000,polling:100});
+  assert.match(await page.locator('#asset-cache-status').textContent(),/Dateien/);
   // A genuinely missing mandatory asset is not silently treated as success.
   // The account remains signed in, and the error identifies the exact map.
   failTexture=true;

@@ -574,3 +574,7 @@ body:has(#police-case[data-phase="arrest"]:not([hidden])) :is(#touch,#cross,#int
  .police-head:has(#police-stars:not([hidden])) strong{display:none}
  .police-head:has(#police-stars:not([hidden])){grid-template-columns:16px 1fr auto;gap:2px}
 }
+
+#phone .asset-storage-card select{min-width:0;max-width:60%;padding:5px 7px;font:inherit;color:var(--sl-text,#fff);background:#262a30;border:1px solid #ffffff36;border-radius:8px}
+#phone .asset-storage-card button{margin-top:7px}
+#phone #asset-cache-status,#phone #asset-storage-persistence{overflow-wrap:anywhere}

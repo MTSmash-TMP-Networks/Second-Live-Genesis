@@ -1,6 +1,6 @@
 // Startup-only transfers: complete local bytes before decoding. The normal
-// HTTP cache is still available, but mandatory boot assets bypass the optional
-// service worker (including older installed workers that accept only ?v=).
+// HTTP cache is still available. Current workers may reuse verified boot
+// assets by content hash; direct retries (and older workers) bypass that cache.
 export function startupError(error){
  if(typeof error?.message==='string'&&error.message.trim())return error.message;
  if(typeof error==='string'&&error.trim())return error;

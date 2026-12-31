@@ -793,7 +793,7 @@ export function applyVillageStaffUniform(root,role){
  const u=root.userData;if(!u.villageNpc)return null;
  if(role==='police'||role==='firefighter')return fitServiceUniform(root,role);
  if(!['market','cafe','maintenance','beach'].includes(role))return null;
- if(!u.originalOnly&&!u.staffApronFallback){
+ if(!u.realistic&&!u.originalOnly&&!u.staffApronFallback){
   u.staffApronFallback=staffApron(role,staffApronShape.map(([y,w,z])=>[y,w,z,0]),1);
   u.body.add(u.staffApronFallback);
  }

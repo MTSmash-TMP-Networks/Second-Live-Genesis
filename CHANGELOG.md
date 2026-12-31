@@ -2,6 +2,8 @@
 
 ## 0.16.23
 
+- Add device-local 1/2/4 GiB verified disk-cache profiles, quota headroom, optional browser persistence and a storage settings panel with safe asset-only clearing. Preserve existing cache entries, reuse a reconciled LRU index, cache the five newer original player GLBs and verify cached boot assets before using them (direct network retry remains available). Free promoted placeholder meshes and unused materials without removing pose joints, cap raw avatar bytes at 32 MiB, and expire idle resident templates after 30 seconds; retain shared textures and existing near-model/detail budgets.
+
 - Size-aware transfer deadlines for large original Rocketbox avatars, retaining the 30-second inactivity cutoff and hard upper limit; show actual received MiB and percent in the character editor. Prevent healthy but slower original-model streams from being discarded after 120 seconds, and pause speculative world downloads during character editing.
 
 - Keep the Free World status, clock, weather and bus destination inside the HUD across viewport sizes and cockpit mode. Stream up to three nearby NPC original models concurrently, serialize their rig and GPU work, prioritize nearby pedestrians and retry interrupted model downloads without blocking other residents.

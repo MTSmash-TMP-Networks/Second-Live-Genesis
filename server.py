@@ -49,7 +49,7 @@ ID_RE = re.compile(r"^[0-9a-f]{32}$")
 SAFE_FILES = {"/device-access.js":"device-access.js","/audio.js":"audio.js","/capture.js":"capture.js", "/capture-quality.js":"capture-quality.js", "/capture-flow.js":"capture-flow.js", "/capture.css":"capture.css", "/engine/capture-view.bundle.js":"engine/capture-view.bundle.js", "/updater.js": "updater.js", **{f"/assets/{n}.jpg": f"assets/{n}.jpg" for n in ("wood", "wall", "fabric")},"/scanner.html": "scanner.html", "/panorama.html":"panorama.html", "/panorama.js":"panorama.js", "/panorama-flow.js":"panorama-flow.js", "/panorama.css":"panorama.css", "/game.js": "game.js", "/world-preload.js": "world-preload.js", "/favicon.ico": "favicon.ico", "/free-world-transport.js":"free-world-transport.js", "/free-world-worker.js":"free-world-worker.js", "/bootstrap.js": "bootstrap.js", "/engine/renderer.bundle.js": "engine/renderer.bundle.js", "/assets/avatars/LICENSE.txt": "assets/avatars/LICENSE.txt", "/engine/THREE-LICENSE.txt": "engine/THREE-LICENSE.txt", "/engine/RAPIER-LICENSE.txt": "engine/RAPIER-LICENSE.txt", "/game.css": "game.css", "/": "index.html", "/index.html": "index.html", "/app.js": "app.js", "/style.css": "style.css", "/manifest.webmanifest": "manifest.webmanifest", "/icon.svg": "icon.svg"}
 SAFE_FILES.update({f'/{name}': name for name in (
     'world-sync.js', 'world-socket.js', 'asset-cache.js', 'asset-cache-worker.js',
-    'engine/rocketbox_manifest.json', 'engine/vehicle-physics-worker.bundle.js', 'engine/npc-gait-worker.bundle.js',
+    'engine/rocketbox_manifest.json', 'engine/player_avatar_manifest.json', 'engine/vehicle-physics-worker.bundle.js', 'engine/npc-gait-worker.bundle.js',
     'engine/basis/basis_transcoder.js', 'engine/basis/basis_transcoder.wasm',
 )})
 
