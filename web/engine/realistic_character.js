@@ -71,7 +71,7 @@ function pump(){
    const bytes=await res.arrayBuffer();
    if(bytes.byteLength!==job.size||bytes.byteLength<20||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige Modelldatei');
    return bytes;
-  },{label:job.file,firstCache:'default',...avatarDownloadBudget(job.size),maxBytes:job.size,
+  },{label:job.file,firstCache:'default',...avatarDownloadBudget(job.size),totalMs:null,maxBytes:job.size,
    onProgress:({loaded})=>avatarProgress(job,loaded),
    onRetry:()=>avatarProgress(job,0,2),
    // First use the existing hash-aware cache. A failed transfer bypasses the
@@ -187,6 +187,13 @@ function pruneVillageTemplates(){
   templateIdleTimer=setTimeout(pruneVillageTemplates,Math.max(1,templateIdleMs-(now-idle[0].idleSince)));
   templateIdleTimer?.unref?.(); // Node tests must not be held open by an idle resource.
  }
+}
+// Template pipeline state for the loading screen; no geometry inspection.
+export function avatarPreparationStats(){
+ const items=[...villageTemplates.values()].filter(item=>!item.gltf).map(item=>({file:item.file,stage:item.stage}));
+ const seen=new Set(items.map(item=>item.file));
+ for(const job of pending.values())if(!seen.has(job.file))items.push({file:job.file,stage:'Download'});
+ return {pendingCount:items.length,pending:items.slice(0,5)};
 }
 function releaseVillageTemplate(item){
  if(!item)return;

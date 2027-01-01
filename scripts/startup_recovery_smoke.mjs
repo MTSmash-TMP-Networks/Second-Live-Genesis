@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {startupAsset,startupFetch,startupHealth,startupError,startupAssetURL,startupProgress,avatarDownloadBudget} from '../web/engine/startup_assets.js';
+import {startupAsset,startupFetch,startupHealth,startupError,startupAssetURL,startupProgress,avatarDownloadBudget,AssetTransferMonitor,assetTransferMonitor} from '../web/engine/startup_assets.js';
 
 const path='/assets/polyhaven/textures/floor.jpg',original='/assets/polyhaven/1k/textures/floor.jpg';
 const bytes=new Uint8Array([1,2,3]);
@@ -116,3 +116,28 @@ assert.equal(startupError(new Error('WebGL context creation failed')),'WebGL con
 assert.equal(startupAssetURL(path+'?v=abc'),path+'?v=abc&sl_boot=1');
 assert.match(startupProgress('Material',{loaded:1048576,total:2097152}),/1,0 MB \/ 2,0 MB/);
 console.log('Startup recovery: progressive 2 MB and slow full-size Standardfigur streams, cancel-before-retry, byte validation, service worker bypass, temporary 1K fallback, native Event and server restart passed');
+
+{
+ // Shared diagnostics use actual decoded chunks and confirmed cache hits.
+ let now=0;const m=new AssetTransferMonitor(()=>now);
+ const a=m.begin('/assets/polyhaven/world-models/prop-workbench-png.glb');
+ m.start();const b=m.begin('/assets/avatars/data/ryan_smart.glb');
+ assert.equal(m.snapshot().active,2);
+ a.response(new Response());b.response(new Response(null,{headers:{'X-SecondLive-Asset-Cache':'hit'}}));
+ a.receive(1024);b.receive(2048);now=500;
+ assert.deepEqual(m.snapshot(),{active:2,receiving:2,received:3072,rate:6144,cached:0,files:['prop-workbench-png.glb','ryan_smart.glb']});
+ b.end(true);a.end();a.receive(1);b.end(true);now=1000;
+ assert.equal(m.snapshot().received,3072);assert.equal(m.snapshot().cached,1);assert.equal(m.snapshot().active,0);assert.equal(m.snapshot().rate,0);
+ m.stop();m.start();assert.equal(m.snapshot().received,0);assert.equal(m.snapshot().cached,0);
+ assert.equal(m.begin('/api/health'),null);m.stop();
+}
+{
+ assetTransferMonitor.start();let release,decodeStarted=false;
+ const delayed=startupFetch('/assets/polyhaven/world-models/prop-workbench-png.glb',async r=>{assert.equal((await r.arrayBuffer()).byteLength,3);decodeStarted=true;await new Promise(r=>release=r);},{
+  fetcher:()=>new Response(bytes,{headers:{'X-SecondLive-Asset-Cache':'hit'}}),firstCache:'default',attempts:1});
+ await pause(5);assert.ok(decodeStarted);assert.equal(assetTransferMonitor.snapshot().active,0,'Body is complete before model decode');
+ assert.equal(assetTransferMonitor.snapshot().received,3);assert.equal(assetTransferMonitor.snapshot().cached,1);release();await delayed;
+ await assert.rejects(startupFetch('/assets/polyhaven/world-models/prop-workbench-png.glb',r=>r.arrayBuffer(),{attempts:1,inactivityMs:15,fetcher:()=>new Response(new ReadableStream({start(){}}))}),/Kein Ladefortschritt/);
+ assert.equal(assetTransferMonitor.snapshot().active,0);assetTransferMonitor.stop();
+}
+console.log('Live asset transfer diagnostics and independent body/decode lifecycle passed');

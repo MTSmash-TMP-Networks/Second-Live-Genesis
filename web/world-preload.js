@@ -252,7 +252,7 @@ export class DownloadConcurrency{
  }
 }
 export class WorldPreloader{
- constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
+ constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false,monitor=null}={}){this.monitor=monitor;this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
  async plan(snapshot,{signal,fullWorld=false,completeWorld=false,publicRadius,radius}={}){
   const selection={fullWorld,completeWorld,publicRadius,radius};
   const needs=worldAssetNeeds(snapshot,selection),kinds=['nature'];
@@ -297,28 +297,28 @@ export class WorldPreloader{
     if(background&&!backgroundAllowed())throw abortError();
     // Completed URLs are merely hints for this tab, never an in-memory copy
     // of the asset. A foreground read still verifies the normal HTTP cache.
-    const watch=activityWatch(controller.signal,this.inactivityMs,asset.label);let reader=null;
+    const watch=activityWatch(controller.signal,this.inactivityMs,asset.label),transfer=this.monitor?.begin(asset.url);let reader=null;
     const stopReader=()=>{reader?.cancel().catch(()=>{});};
     try{
      const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
-     p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';if(state)state.receiving=!p.cached;
+     transfer?.response(r);p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';if(state)state.receiving=!p.cached;
      // Fetch yields decoded bytes; Content-Length can describe compressed wire bytes.
      const header=Number(r.headers?.get?.(r.headers?.get?.('Content-Encoding')?'X-SecondLive-Decoded-Length':'Content-Length'));
      if(!p.total&&header>0)p.total=header;
      if(r.body?.getReader){
       reader=r.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
-      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;if(!p.cached)networkRead+=value.byteLength;report();}
-     }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;if(!p.cached)networkRead+=bytes.byteLength;}
+      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;transfer?.receive(value.byteLength);if(!p.cached)networkRead+=value.byteLength;report();}
+     }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;transfer?.receive(bytes.byteLength);if(!p.cached)networkRead+=bytes.byteLength;}
      if(asset.bytes&&p.loaded!==asset.bytes)throw Error(asset.label+': Dateigröße stimmt nicht mit dem Build überein.');
-     p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report(true);
+     transfer?.end(true);p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report(true);
     }catch(error){
      stopReader();
      if(!asset.fallback||controller.signal.aborted)throw watch.error(error);
      if(background){p.done=true;p.total=p.loaded;p.cached=false;report(true);break;}
      asset=asset.fallback;p.loaded=0;p.total=asset.bytes;p.cached=false;if(state)state.receiving=false;
      continue;
-    }finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
+    }finally{transfer?.end();watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
     break;
     }
   };
@@ -385,7 +385,7 @@ export class WorldPreloader{
 }
 const formatBytes=bytes=>new Intl.NumberFormat('de-DE',{maximumFractionDigits:1}).format(bytes/MiB)+' MB';
 export class WorldLoadingOverlay{
- constructor(doc){this.doc=doc;this.node=id=>doc.getElementById(id);this.root=this.node('world-loading');this.previousFocus=null;this.cancelAction=null;this.retryAction=null;this.retryFinish=null;
+ constructor(doc,{monitor=null,modelStats=()=>[]}={}){this.monitor=monitor;this.modelStats=modelStats;this.transferTimer=null;this.doc=doc;this.node=id=>doc.getElementById(id);this.root=this.node('world-loading');this.previousFocus=null;this.cancelAction=null;this.retryAction=null;this.retryFinish=null;
   this.node('world-loading-cancel')?.addEventListener('click',()=>this.cancelAction?.());this.node('world-loading-retry')?.addEventListener('click',()=>this.retryAction?.());
   this.root?.addEventListener('keydown',e=>{
    if(e.key==='Escape'&&this.cancelAction){e.preventDefault();e.stopPropagation();this.cancelAction();}
@@ -396,13 +396,30 @@ export class WorldLoadingOverlay{
    else if(e.shiftKey&&this.doc.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&this.doc.activeElement===last){e.preventDefault();first.focus();}
   });
  }
- open(title,{cancel=null}={}){
+ open(title,{cancel=null,trackTransfers=false}={}){
   if(!this.root)return;
   if(this.root.hidden)this.previousFocus=this.doc.activeElement;
   this.root.hidden=false;this.root.setAttribute('aria-busy','true');this.node('world-loading-title').textContent=title;
   this.node('world-loading-error').hidden=true;this.node('world-loading-retry').hidden=true;this.retryAction=null;
   this.setCancel(cancel);this.update({phase:'Vorbereitung',detail:'',ratio:null});
+  this.stopTransfers();
+  if(trackTransfers&&this.monitor&&this.node('world-loading-transfers')){this.monitor.start();this.node('world-loading-transfers').hidden=false;this.showTransfers();this.transferTimer=setInterval(()=>this.showTransfers(),500);}
   this.doc.exitPointerLock?.();(cancel?this.node('world-loading-cancel'):this.root).focus({preventScroll:true});
+ }
+ stopTransfers(){
+  if(this.transferTimer!==null){clearInterval(this.transferTimer);this.transferTimer=null;this.monitor?.stop();}
+  const node=this.node('world-loading-transfers');if(node)node.hidden=true;
+ }
+ showTransfers(){
+  const stats=this.monitor.snapshot(),models=this.modelStats(),count=models.reduce((n,m)=>n+(m.pendingCount??m.pending?.length??0),0);
+  const items=models.flatMap(m=>m.pending||[]),processing=items.filter(m=>m.stage!=='Download');
+  this.node('world-loading-transfer-summary').textContent=stats.active+' aktive Anfragen · '+stats.receiving+' im Empfang';
+  this.node('world-loading-transfer-rate').textContent=formatBytes(stats.rate)+'/s · '+formatBytes(stats.received)+' empfangen (inkl. Cache) · '+stats.cached+' bestätigte Cache-Treffer';
+  const active=this.node('world-loading-transfer-files');
+  active.textContent=stats.files.length?'Dateien: '+stats.files.join(', '):'';active.hidden=!stats.files.length;
+  const model=this.node('world-loading-transfer-models');
+  model.textContent=count?count+' Modelle in Vorbereitung'+(processing.length?': '+processing.slice(0,2).map(m=>m.file+' · '+m.stage).join('; '):''):'';
+  model.hidden=!count;
  }
  setCancel(action){this.cancelAction=action;const n=this.node('world-loading-cancel');if(n){const focused=this.doc.activeElement===n;n.hidden=!action;n.disabled=!action;if(!action&&focused&&!this.root.hidden)this.root.focus({preventScroll:true});}}
  update({phase,detail='',ratio=null}={}){
@@ -412,7 +429,7 @@ export class WorldLoadingOverlay{
  download(progress){
   const {completed,files,loaded,total,bytesKnown,ratio,cachedFiles=0,completeWorld=false,parallel}=progress;
   const detail=bytesKnown?formatBytes(loaded)+' / '+formatBytes(total)+' · '+completed+' / '+files+' Dateien':completed+' / '+files+' Dateien · '+formatBytes(loaded);
-  this.update({phase:completeWorld?'Gesamte Free World wird heruntergeladen':'Startbereich wird vorbereitet',detail:detail+(cachedFiles?' · '+cachedFiles+' lokal gespeichert':'')+(parallel>0&&completed<files?' · '+parallel+' parallele Anfragen':''),ratio});
+  this.update({phase:completeWorld?'Gesamte Free World wird heruntergeladen':'Startbereich wird vorbereitet',detail:detail+(cachedFiles?' · '+cachedFiles+' lokal gespeichert':'')+(this.transferTimer===null&&parallel>0&&completed<files?' · '+parallel+' parallele Anfragen':''),ratio});
  }
  retry(error,{retryLabel='Erneut versuchen',cancelLabel='Im Hotel bleiben',signal=null}={}){
   if(!this.root)return Promise.resolve(false);
@@ -421,5 +438,5 @@ export class WorldLoadingOverlay{
   const retry=this.node('world-loading-retry');retry.hidden=false;retry.textContent=retryLabel;const cancel=this.node('world-loading-cancel');cancel.textContent=cancelLabel;
   return new Promise(resolve=>{let settled=false;const cancel=()=>finish(false);const finish=value=>{if(settled)return;settled=true;signal?.removeEventListener('abort',cancel);this.retryFinish=null;this.retryAction=null;this.setCancel(null);resolve(value);};this.retryFinish=finish;this.retryAction=()=>finish(true);this.setCancel(cancelLabel===null?null:cancel);signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)finish(false);else retry.focus({preventScroll:true});});
  }
- close(){this.retryFinish?.(false);if(!this.root)return;this.root.hidden=true;this.root.setAttribute('aria-busy','false');this.setCancel(null);this.retryAction=null;const focus=this.previousFocus;this.previousFocus=null;if(focus?.isConnected&&!focus.hidden)focus.focus?.({preventScroll:true});}
+ close(){this.stopTransfers();this.retryFinish?.(false);if(!this.root)return;this.root.hidden=true;this.root.setAttribute('aria-busy','false');this.setCancel(null);this.retryAction=null;const focus=this.previousFocus;this.previousFocus=null;if(focus?.isConnected&&!focus.hidden)focus.focus?.({preventScroll:true});}
 }
