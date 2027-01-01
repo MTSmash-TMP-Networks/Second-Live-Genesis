@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.9 · Sichtbare Fahrzeugübernahme**
+**V0.17.10 · Dauerhafte Feuerwache**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.10 – Dauerhafte Feuerwache
+
+- Der geprüfte Standort der Feuerwache wird im Spielstand gespeichert und bei Neustarts vor anderen kommunalen Bauplätzen reserviert.
+- Sind die bisherigen Plätze belegt, sucht der Server zusätzliche trockene, freie Grundstücke an beiden Seiten der Hotelstraße.
+- Unveränderte Originalwache mit zwei Löschfahrzeugen, passenden Kollisionsflächen und Kartenmarkierung. Keine Standortsuche im Spielbetrieb.
 
 ## Neu in 0.17.9 – Sichtbare Fahrerübernahme
 

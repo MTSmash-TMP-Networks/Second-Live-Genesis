@@ -19,7 +19,7 @@ from village_maintenance import RepairCrew
 from medical_service import MedicalService
 from police_station import choose_police_station, police_solids
 from police_duty import PoliceDuty
-from fire_station import choose_fire_station, fire_solids
+from fire_station import choose_fire_station, fire_solids, load_reservation, save_reservation
 from service_damage import ServiceDamage
 from vehicle_prediction import prediction_packet
 from world_weather import weather_conditions
@@ -372,6 +372,7 @@ class FreeWorld:
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
             self.terrain=coastal_district(load_terrain(db,legacy_boxes).doc,SOUTH)
+            fire_reservation=load_reservation(db)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.house_fires={};self.building_ruins={}
         self.traffic=Traffic(self.terrain,self.clock,self.native_buildings.get('vehicles'))
@@ -383,6 +384,7 @@ class FreeWorld:
         self.airfield=self.traffic.airfield=Airfield(self.terrain.doc['frontier'])
         self.update_weather()
         self.init_street_furniture()
+        self._reserved_fire_station=choose_fire_station(self,legacy_boxes,fire_reservation,only_preferred=True) if fire_reservation else None
         from vehicle_handling import TireSurface
         self.traffic.tire_surfaces=TireSurface(self.terrain.doc,ROADS)
         self.village.vehicle_blocked=self.traffic.build_blocked
@@ -405,12 +407,13 @@ class FreeWorld:
         taxi_parking=(self.traffic.service.station or {}).get('taxiParking') if self.traffic.service else None
         if taxi_parking:occupied.append(taxi_parking['bounds'])
         if self.medical.station:occupied.append(self.medical.station['bounds'])
-        self.village.install_construction(self.native_buildings.get('construction'),occupied)
+        municipal_occupied=occupied+([self._reserved_fire_station['bounds']] if self._reserved_fire_station else [])
+        self.village.install_construction(self.native_buildings.get('construction'),municipal_occupied)
         self.service_damage=ServiceDamage(self)
         self.traffic.install_excavator(self)
         self.load_construction_edits()
         self.load_blasts()
-        self.police_station=choose_police_station(self,occupied)
+        self.police_station=choose_police_station(self,municipal_occupied)
         self.police_parts=list(police_solids(self.police_station))
         self.cell_locks=0
         if self.police_station:
@@ -420,15 +423,18 @@ class FreeWorld:
             self.village.police_apron=apron
             b,s=apron
             self.traffic.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'yard')
-        self.fire_station=choose_fire_station(self,occupied)
+        self.fire_station=choose_fire_station(self,occupied,self._reserved_fire_station)
         self.fire_parts=list(fire_solids(self.fire_station))
         if self.fire_station:
+            with closing(sqlite3.connect(self.path)) as db,db:save_reservation(db,self.fire_station)
             self.terrain.doc['fireStation']=self.fire_station
             apron=self.fire_parts[0]['bounds']
             self.fire_station['apron']=apron
             self.village.fire_apron=apron
             b,s=apron
             self.traffic.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'yard')
+        else:
+            print('SL-WORLD Feuerwehr: kein freies, ebenes und erreichbares Grundstück; vorhandene Bauten bleiben erhalten.',flush=True)
         self.traffic.install_police(self)
         self.traffic.install_fire_service(self)
         vehicles=frontier.ENGINE.parent/'assets'/'polyhaven'/'vehicles'

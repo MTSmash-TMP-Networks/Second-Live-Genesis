@@ -147,20 +147,21 @@ class FireService:
         # and its real branches wherever they reach the incident. Dynamic
         # collision probes still check each substep, including edited saves.
         home=c['home']
+        side=-1 if home[0]<0 else 1
         x,_,z=c['position']
         if 'hotel-south' not in self.routes:return []
         def point(x,z):return [x,self.traffic.terrain.height(x,z)+.085,z]
         if returning:
             # Follow our already validated approach in reverse order.
             # Grid planning is only needed when the way back is blocked.
-            if abs(z-home[2])<.3 and home[0]<x<0.:return [goal]
+            if abs(z-home[2])<.3 and 0.<side*x<side*home[0]:return [goal]
             if not self.trail:return []
             return [self.home_lane.get(tuple(p),p) for p in reversed(self.trail)]+[goal]
         departing=math.dist(c['position'],home)<=1.
         if departing and math.dist(goal,home)<JET_RANGE:
             # Never close the distance to a fire that's already on the apron.
-            return [point(home[0]+3.,home[2])]
-        # All available plots face east. Use the existing intersections
+            return [point(home[0]-side*3.,home[2])]
+        # Both verges join the same hotel road. Use the existing intersections
         # rather than cutting across the police yard or a player building.
         junction=self.routes['hotel-south'][-1]
         link=self.routes['hotel-link'][-1]
@@ -170,7 +171,7 @@ class FireService:
             # village approach instead and keep to its right-hand lane.
             approach=self.routes['village-south'][::-1]
             road=[junction,*approach,[approach[-1][0],goal[2]]]
-            path=[point(-3.6,home[2]),point(1.55,home[2]-3.6)]
+            path=[point(side*3.6,home[2]),point(1.55,home[2]-3.6)]
             for i,(x,z) in enumerate(road):
                 a,b=road[max(i-1,0)],road[min(i+1,len(road)-1)]
                 dx,dz=b[0]-a[0],b[1]-a[1]
@@ -198,7 +199,7 @@ class FireService:
         else:
             _,n,i=min((math.hypot(x-a,z-b),n,i) for n,path in enumerate(paths) for i,(a,b) in enumerate(path))
             route=paths[n][:i+1]
-        exit_lane=[point(-3.6,home[2]),point(0.,home[2]-3.6)] if departing else []
+        exit_lane=[point(side*3.6,home[2]),point(0.,home[2]-3.6)] if departing else []
         return exit_lane+[point(a,b) for a,b in route]
 
     def plan(self,world,c,goal,parts,returning):

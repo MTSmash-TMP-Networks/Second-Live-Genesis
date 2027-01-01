@@ -52,6 +52,6 @@ def public_bays(world):
         x, y, _ = station['origin']
         for i, slot in enumerate(station['parking'], 1):
             bays.append(dict(id=f'{prefix}-{i}', kind='public', yaw=slot['yaw'],
-                             position=[x+11., y, slot['position'][2]],
+                             position=[x+11.*(-station.get('side',-1)), y, slot['position'][2]],
                              size=[width, .06, length]))
     return bays

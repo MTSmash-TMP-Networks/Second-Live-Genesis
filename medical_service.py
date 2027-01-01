@@ -202,6 +202,8 @@ def choose_hospital(world):
     occupied = [p['bounds'] for p in world.solid_rows() if p.get('kind')!='street-furniture']
     occupied.extend(p['bounds'] for p in getattr(world,'street_furniture',{}).values())
     occupied.extend(block_bounds(b) for b in world.blocks.values())
+    fire=getattr(world,'_reserved_fire_station',None)
+    if fire:occupied.append(fire['bounds'])
     occupied.extend(site['bounds'] for site in world.terrain.doc.get('frontier',{}).get('sites',{}).values())
     service = world.traffic.service
     if service and service.station:

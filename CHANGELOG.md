@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.10
+
+- Persistenter Feuerwachen-Standort; erweiterte, kollisionsgeprüfte Standortwahl auf beiden Straßenseiten.
+- Server und Browser nutzen dieselben gedrehten Gebäude-, Zufahrts- und Stellplatzkoordinaten, ohne zusätzliche Arbeit pro Simulationstick.
+
 ## 0.17.9
 
 - Sichtbare, serverautorisierte Fahrzeugübernahme mit animierter Fahrertür, Herausziehen und Aufstehen des bisherigen NPC-Fahrers.

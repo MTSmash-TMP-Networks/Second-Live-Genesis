@@ -7,10 +7,10 @@ import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 // receive the host's precomputed scene collision packet.
 export function fireStationSolids(station,fractures={}){
  if(!station)return [];
- const [x,,z]=station.origin;
+ const [x,,z]=station.origin,f=-(station.side??-1);
  const rows=station.parts.map(([name,u,y,v,w,h,d],i)=>({
   id:'firehouse:'+name+':'+i,kind:'fire-station',hp:100,
-  bounds:[[x+v-d/2,y,z-u-w/2],[d,h,w]],...(name==='apron'?{vehicleSurface:true}:{})
+  bounds:[[x+f*v-d/2,y,z-f*u-w/2],[d,h,w]],...(name==='apron'?{vehicleSurface:true}:{})
  }));
  return splitSolids(rows,fractures,()=>'firehouse');
 }
@@ -285,7 +285,7 @@ export class FireStationView{
   this.station=station;
   const root=this.root=new THREE.Group();
   root.name=root.worldRenderClass='Feuerwache';
-  root.position.set(...station.origin);root.rotation.y=HALF_PI;
+  root.position.set(...station.origin);root.rotation.y=station.yaw??HALF_PI;
   this.structureKey='firehouse';
   this.model=build(root,station);
   syncStationDamage(this);

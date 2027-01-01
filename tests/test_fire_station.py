@@ -1,8 +1,12 @@
 """Public entry, equipment, vehicle clearances and saved plots in Free World."""
 import tempfile
+import sqlite3
+import json
+import math
+from pathlib import Path
 import unittest
 
-from fire_station import choose_fire_station
+from fire_station import choose_fire_station, fire_solids, station_at
 from free_traffic import vehicle_solid_intersects
 from free_world import FreeWorld
 from game_accounts import DEFAULT_AVATAR
@@ -80,4 +84,86 @@ class FireStationTests(unittest.TestCase):
         self.assertIsNotNone(other)
         for site in (w.police_station, self.site):
             self.assertFalse(overlap(*site['bounds'], *other['bounds']))
-        self.assertIsNone(choose_fire_station(w, [[[-30., 0., 65.], [30., 8., 85.]]]))
+        west=[[-30.,0.,60.],[30.,8.,90.]]
+        alternate=choose_fire_station(w,[west])
+        self.assertIsNotNone(alternate)
+        self.assertEqual(alternate['side'],1)
+        self.assertFalse(overlap(*west,*alternate['bounds']))
+        # Never destroy or overlap saved builds even if both verges are full.
+        self.assertIsNone(choose_fire_station(w,[west,[[0.,0.,60.],[30.,8.,90.]]]))
+
+class FireStationMigrationTests(unittest.TestCase):
+    def test_existing_world_with_villa_and_blocked_west_verge(self):
+        from residential_expansion import load_profiles
+        from free_world import block_bounds
+        profiles={'village':load_profiles(Path(__file__).resolve().parents[1]/'optional-residential')}
+        self.assertIn('residence-concept',profiles['village'])
+        now=[100.]
+        with tempfile.TemporaryDirectory() as tmp:
+            def start():
+                w=FreeWorld(tmp,lambda:now[0],wall=lambda:0.,native_buildings=profiles)
+                self.addCleanup(w.stop_simulation)
+                return w
+            old=start()
+            self.assertTrue(old.fire_station)
+            old.stop_simulation()
+            # Simulate previously saved structures along every original plot.
+            # No blocks cover the road or the east verge.
+            with sqlite3.connect(old.path) as db:
+                for z in range(65,151,15):
+                    db.execute('INSERT INTO blocks(owner,slot,cell,dims,hp) VALUES(?,?,?,?,?)',
+                               ('old',0,json.dumps([-50,0,2*z]),json.dumps([2,4,2]),100))
+            w=start()
+            site=w.fire_station
+            self.assertIsNotNone(site)
+            self.assertEqual(site['side'],1)
+            self.assertEqual(len(w.blocks),6)
+            self.assertTrue(all(b['hp']==100 for b in w.blocks.values()))
+            self.assertTrue(all(not overlap(*site['bounds'],*block_bounds(b)) for b in w.blocks.values()))
+            self.assertEqual(w.terrain.doc['fireStation'],site)
+            self.assertIn('firehouse',w.fire_sites)
+            self.assertEqual(w.fire_parts,list(fire_solids(site)))
+            for i,bay in enumerate(site['parking'],1):
+                car=w.traffic.cars['fire-engine-'+str(i)]
+                self.assertEqual(car['position'],bay['position'])
+                self.assertEqual(w.traffic.tire_surfaces.at(*[car['position'][j] for j in (0,2)]),'yard')
+                for k in range(25):
+                    p=[bay['position'][0]-k*.4,.085,bay['position'][2]]
+                    for part in w.fire_parts:
+                        self.assertFalse(vehicle_solid_intersects(p,bay['yaw'],part,car),(k,part['id']))
+            for name in ('fire-engine-1','fire-engine-2'):
+                bay=next(p for p in w.public_parking if p['id']==name)
+                self.assertLess(bay['position'][0],site['origin'][0])
+            self.assertTrue(w.traffic.fire_service.road_path(w.traffic.cars['fire-engine-1'],[0.,0.,100.],False)[0][0]>0)
+            crew=w.traffic.cars['fire-engine-1']
+            w.blast_fires.append((1,now[0],(0.,0.,46.),True))
+            parts=w.traffic.static(w)
+            stages=[]
+            for _ in range(1000):
+                now[0]+=.05
+                w.traffic.fire_service.tick(w,now[0],.05,parts)
+                phase=crew['fireDuty']
+                if not stages or phase!=stages[-1]:stages.append(phase)
+                if phase=='standby' and 'returning' in stages:break
+            self.assertEqual(stages,['responding','spraying','returning','standby'],crew['position'])
+            self.assertFalse(w.blast_fires)
+            self.assertLess(math.dist(crew['position'],crew['home']),.16)
+            w.stop_simulation()
+            # Same saved station is retained across restarts and other services
+            # cannot take the municipal lot.
+            again=start()
+            self.assertEqual(again.fire_station,site)
+            for other in (again.medical.station,again.police_station,again.traffic.service.station):
+                if other:self.assertFalse(overlap(*site['bounds'],*other['bounds']))
+            self.assertEqual(len(again.blocks),6)
+            self.assertIn('fire-engine-1',again.traffic.cars)
+            self.assertIn('fire-engine-2',again.traffic.cars)
+
+    def test_mirrored_collision_parts_match_original(self):
+        west=list(fire_solids(station_at(132)))
+        east=list(fire_solids(station_at(132,1)))
+        for a,b in zip(west,east):
+            p,s=a['bounds'];q,t=b['bounds']
+            self.assertEqual(s,t)
+            self.assertAlmostEqual(q[0],-p[0]-s[0])
+            self.assertAlmostEqual(q[2],264-p[2]-s[2])
