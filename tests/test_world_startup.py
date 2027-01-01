@@ -1,5 +1,9 @@
 """Initial world work and changes to a door must not interrupt live drivers."""
+import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -56,6 +60,35 @@ class WorldStartupTests(unittest.TestCase):
                 with patch.object(index, 'nearby', return_value=list(index)):
                     self.assertTrue(transport.install(100.))
                 self.assertEqual(local_home, transport.home)
+
+    def test_world_wal_survives_short_writers_without_holding_a_transaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = FreeWorld(tmp, lambda: 100., wall=lambda: 650.)
+            wal = Path(str(world.path) + '-wal')
+            try:
+                # The HTTP thread can open the world and the main thread
+                # later shuts it down. Writers retain private connections.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pool.submit(world.enter, 'guest', dict(slot=0, nickname='Test', avatar=DEFAULT_AVATAR)).result()
+                keeper = world._wal_keeper
+                self.assertFalse(keeper.in_transaction)
+                key = next(iter(world.street_furniture))
+                for hp in (94, 88):
+                    self.assertTrue(world.damage_street_furniture(key, 6))
+                    self.assertGreater(wal.stat().st_size, 0)
+                    with closing(sqlite3.connect(world.path)) as db:
+                        self.assertEqual(db.execute('SELECT hp FROM street_furniture WHERE id=?', (key,)).fetchone(), (hp,))
+                with closing(sqlite3.connect(world.path)) as db:
+                    self.assertEqual(db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone(), (0, 0, 0))
+                world.save_day_offset(123.)
+            finally:
+                world.stop_simulation()
+            world.stop_simulation()
+            self.assertIsNone(world._wal_keeper)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                keeper.execute('SELECT 1')
+            with closing(sqlite3.connect(world.path)) as db:
+                self.assertEqual(db.execute('SELECT day_offset FROM world_clock WHERE id=1').fetchone(), (123.,))
 
     def test_live_join_uses_scheduler_and_idle_join_catches_up(self):
         with tempfile.TemporaryDirectory() as tmp:

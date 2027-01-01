@@ -142,21 +142,25 @@ export function backgroundAssetPlan(plan){
 export function backgroundAllowed({connection=globalThis.navigator?.connection,hidden=globalThis.document?.hidden}={}){
  return !hidden&&!connection?.saveData&&!['slow-2g','2g'].includes(connection?.effectiveType);
 }
-function activityWatch(signal,milliseconds,label){
+function activityWatch(signal,milliseconds,label,waitingForTransfer=null){
  const controller=new AbortController();let timer,timedOut=false;
- const cancel=()=>controller.abort(),touch=()=>{clearTimeout(timer);timer=setTimeout(()=>{timedOut=true;controller.abort();},milliseconds);};
+ const cancel=()=>controller.abort(),touch=()=>{clearTimeout(timer);timer=setTimeout(expire,milliseconds);};
+ function expire(){
+  if(!controller.signal.aborted&&waitingForTransfer?.()){touch();return;}
+  timedOut=true;controller.abort();
+ }
  signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();else touch();
  return {signal:controller.signal,touch,stop(){clearTimeout(timer);signal?.removeEventListener('abort',cancel);},error(error){return timedOut&&!signal?.aborted?Error(label+': Kein Ladefortschritt. Bitte erneut versuchen.'):error;}};
 }
-// Bound idle time and overall time separately so a healthy but slow
-// initial transfer can complete without altering real-time game deadlines.
-async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fetcher=(...args)=>fetch(...args),inactivityMs=45000,totalMs=120000,priority='high'}={}){
+// The read-only preparation can run while hotel models are still streaming.
+// Limit its decoded size and idle time. Entry and preview keep their deadlines.
+async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fetcher=(...args)=>fetch(...args),inactivityMs=45000,totalMs=120000,priority='high',maxBytes=Infinity}={}){
  const joining=path==='/api/free-world';
  const label=joining?'Weltbeitritt':path==='/api/hotel/preview'?'Fenstervorschau':'Weltvorbereitung';
  checkAbort(signal);
  const overall=new AbortController(),cancel=()=>overall.abort();
  let totalExpired=false,reader=null,receiving=false,complete=false;
- const deadline=setTimeout(()=>{totalExpired=true;overall.abort();},totalMs);
+ const deadline=Number.isFinite(totalMs)?setTimeout(()=>{totalExpired=true;overall.abort();},totalMs):null;
  signal?.addEventListener('abort',cancel,{once:true});
  const watch=activityWatch(overall.signal,inactivityMs,label);
  const stopReader=()=>{reader?.cancel().catch(()=>{});};
@@ -165,6 +169,12 @@ async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fet
    headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(data)});
   checkAbort(watch.signal);watch.touch();receiving=true;
   let result;
+  const checkSize=bytes=>{
+   if(bytes<=maxBytes)return;
+   const error=Error(label+': Antwort zu groß.');
+   if(!response.ok)error.status=response.status;
+   throw error;
+  };
   if(response.body?.getReader){
    reader=response.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
    const decoder=new TextDecoder();let text='',loaded=0,lastReport=-Infinity;
@@ -174,7 +184,9 @@ async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fet
     checkAbort(watch.signal);
     if(done){complete=true;break;}
     if(!value.byteLength)continue;
-    watch.touch();loaded+=value.byteLength;text+=decoder.decode(value,{stream:true});
+    loaded+=value.byteLength;
+    checkSize(loaded);
+    watch.touch();text+=decoder.decode(value,{stream:true});
     const now=performance.now();
     // Content-Length is the compressed size; decoded bytes cannot give a
     // valid percentage. Limit DOM updates to four per second.
@@ -183,8 +195,13 @@ async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fet
    text+=decoder.decode();
    try{result=JSON.parse(text);}catch(error){if(response.ok)throw error;}
   }else{
-   try{result=await response.json();}catch(error){if(response.ok)throw error;}
-   checkAbort(watch.signal);
+   if(Number.isFinite(maxBytes)&&response.arrayBuffer){
+    const body=await response.arrayBuffer();checkAbort(watch.signal);checkSize(body.byteLength);
+    try{result=JSON.parse(new TextDecoder().decode(body));}catch(error){if(response.ok)throw error;}
+   }else{
+    try{result=await response.json();}catch(error){if(response.ok)throw error;}
+    checkAbort(watch.signal);
+   }
   }
   if(!response.ok){const e=Error(result?.error||label+' nicht erreichbar (HTTP '+response.status+')');e.status=response.status;throw e;}
   return result;
@@ -200,9 +217,14 @@ async function fetchWorldJSON(path,data,{headers={},signal,onProgress=()=>{},fet
   if(!complete)stopReader();reader?.releaseLock();
  }
 }
-export async function fetchWorldPreparation({lease,...options}={}){
- const result=await fetchWorldJSON('/api/free-world/prepare',lease===undefined?{}:{lease},options);
- if(!finitePosition(result?.spawn)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.blocks)||!Array.isArray(result.vehicles))throw Error('Ungültige Weltvorbereitung');
+export async function fetchWorldPreparation({lease,assetPlan=false,...options}={}){
+ const data=lease===undefined?{}:{lease};
+ if(assetPlan)data.assetPlan=true;
+ const result=await fetchWorldJSON('/api/free-world/prepare',data,{totalMs:null,maxBytes:32*MiB,...options});
+ // Older hosts return a full snapshot for either request. A plan must never
+ // be used to construct the scene, even if a proxy returns the wrong body.
+ if(!finitePosition(result?.spawn)||!result.terrain||!Array.isArray(result.scenery)||!Array.isArray(result.vehicles)||
+    (result.assetPlan===true?!assetPlan:!Array.isArray(result.blocks)))throw Error('Ungültige Weltvorbereitung');
  return result;
 }
 export async function fetchWorldEntry({lease,...options}={}){
@@ -312,10 +334,21 @@ export class WorldPreloader{
     if(background&&!backgroundAllowed())throw abortError();
     // Completed URLs are merely hints for this tab, never an in-memory copy
     // of the asset. A foreground read still verifies the normal HTTP cache.
-    const watch=activityWatch(controller.signal,this.inactivityMs,asset.label),transfer=this.monitor?.begin(asset.url);let reader=null;
+    const transfer=this.monitor?.begin(asset.url);
+    let reader=null,waiting=true,lastBytes=networkRead;
+    // A browser can queue this request behind other originals. While
+    // awaiting headers, allow another interval on real batch progress or
+    // a shared read of this URL. A stalled body always uses its own clock.
+    const watch=activityWatch(controller.signal,this.inactivityMs,asset.label,()=>{
+     if(!waiting)return false;
+     const moving=state&&networkRead>lastBytes;
+     lastBytes=networkRead;
+     return transfer?.sharedProgress?.()||moving;
+    });
     const stopReader=()=>{reader?.cancel().catch(()=>{});};
     try{
-     const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});watch.touch();
+     const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});
+     waiting=false;checkAbort(watch.signal);watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
      transfer?.response(r);p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';if(state)state.receiving=!p.cached;
      // Fetch yields decoded bytes; Content-Length can describe compressed wire bytes.
@@ -323,7 +356,7 @@ export class WorldPreloader{
      if(!p.total&&header>0)p.total=header;
      if(r.body?.getReader){
       reader=r.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
-      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;transfer?.receive(value.byteLength);if(!p.cached)networkRead+=value.byteLength;report();}
+      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;if(!value.byteLength)continue;watch.touch();p.loaded+=value.byteLength;transfer?.receive(value.byteLength);if(!p.cached)networkRead+=value.byteLength;report();}
      }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;transfer?.receive(bytes.byteLength);if(!p.cached)networkRead+=bytes.byteLength;}
      if(asset.bytes&&p.loaded!==asset.bytes)throw Error(asset.label+': Dateigröße stimmt nicht mit dem Build überein.');
      transfer?.end(true);p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report(true);
@@ -433,7 +466,7 @@ export class WorldLoadingOverlay{
  showTransfers(){
   const stats=this.monitor.snapshot(),models=this.modelStats(),count=models.reduce((n,m)=>n+(m.pendingCount??m.pending?.length??0),0);
   const items=models.flatMap(m=>m.pending||[]),processing=items.filter(m=>m.stage!=='Download');
-  this.node('world-loading-transfer-summary').textContent=stats.active+' aktive Anfragen · '+stats.receiving+' im Empfang';
+  this.node('world-loading-transfer-summary').textContent='Dateidownloads · '+stats.active+' aktive Anfragen · '+stats.receiving+' im Empfang';
   this.node('world-loading-transfer-rate').textContent=formatBytes(stats.rate)+'/s · '+formatBytes(stats.received)+' empfangen (inkl. Cache) · '+stats.cached+' bestätigte Cache-Treffer';
   const active=this.node('world-loading-transfer-files');
   active.textContent=stats.files.length?'Dateien: '+stats.files.join(', '):'';active.hidden=!stats.files.length;
