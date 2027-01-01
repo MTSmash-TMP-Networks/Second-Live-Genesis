@@ -14,7 +14,10 @@ export {advanceVillageGait} from './npc_gait_math.js';
 
 const base='/assets/avatars/data/',pending=new Map(),cache=new Map(),queue=[];
 const avatarByteBudget=32*1024*1024;
-let cachedAvatarBytes=0;
+let cachedAvatarBytes=0,activeAvatarTransfers=0;
+// The full-world byte preloader already downloads original files in parallel.
+// Keep late avatar requests bounded while parsing and GPU uploads are serialized.
+const maxAvatarTransfers=6;
 function retainAvatarBytes(file,bytes){
  const previous=cache.get(file);if(previous){cachedAvatarBytes-=previous.byteLength;cache.delete(file);}
  if(bytes.byteLength>avatarByteBudget)return;
@@ -50,8 +53,7 @@ async function villageNpcOverrides(){
 const villageBounds=new Map(),villageTemplates=new Map();
 let templateClock=0,templateIdleTimer=null,worldAvatarQueue=Promise.resolve();
 const templateIdleMs=30000;
-// Unique network transfers start immediately. Only parsing, rig fitting
-// and GPU preparation occupy this serialized, frame-friendly work queue.
+// Rig fitting and GPU preparation occupy a serialized, frame-friendly work queue.
 function worldAvatarWork(task){
  const job=worldAvatarQueue.then(task);
  worldAvatarQueue=job.then(()=>{},()=>{}).then(()=>new Promise(resolve=>setTimeout(resolve,150)));
@@ -63,9 +65,10 @@ function avatarProgress(job,loaded,attempt=job.attempt){
  for(const u of job.users)if(!u.disposed)u.realisticProgress=job.progress;
 }
 function pump(){
- while(queue.length){
+ while(queue.length&&activeAvatarTransfers<maxAvatarTransfers){
   const job=queue.shift();
   if([...job.users].every(u=>u.disposed)){pending.delete(job.file);job.reject(Error('Avatar no longer needed'));continue;}
+  activeAvatarTransfers++;
   const url=base+job.file+'?v='+job.version;
   startupFetch(url,async res=>{
    const bytes=await res.arrayBuffer();
@@ -80,7 +83,7 @@ function pump(){
    .then(bytes=>{
     retainAvatarBytes(job.file,bytes);
     job.resolve(bytes);
-   }).catch(job.reject).finally(()=>{pending.delete(job.file);});
+   }).catch(job.reject).finally(()=>{pending.delete(job.file);activeAvatarTransfers--;pump();});
  }
 }
 function requestModel(entry,u){
@@ -91,7 +94,7 @@ function requestModel(entry,u){
  }
  let job=pending.get(entry.file);
  if(!job){
-  job={file:entry.file,size:entry.size,version:entry.sha256?.slice(0,16)||'0.12.0',users:new Set(),attempt:1,progress:{loaded:0,total:entry.size,attempt:1}};
+  job={file:entry.file,size:entry.size,version:(entry.sha256||entry.sha)?.slice(0,16)||'0.12.0',users:new Set(),attempt:1,progress:{loaded:0,total:entry.size,attempt:1}};
   job.promise=new Promise((resolve,reject)=>{job.resolve=resolve;job.reject=reject;});
   pending.set(entry.file,job);queue.push(job);
  }

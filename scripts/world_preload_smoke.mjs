@@ -6,7 +6,7 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,DownloadConcurrency,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,DownloadConcurrency,foregroundPreloadOptions,foregroundGraphicsOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -125,11 +125,11 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   world:{files:[...manifests.world.files,...records(['shop-b','construction-frame','prop-shelf'])]},
   residential:{files:records(['residence-concept','football-field'])},
   vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'taxi-lod1-png.glb',bytes:19},{file:'taxi-lod2-png.glb',bytes:20}]},
-  avatars:{models:[{file:'ryan_smart.glb',size:13017120}]},playerAvatars:{models:[{file:'player-jason.glb',size:99,sha256:'a'.repeat(64)}]},
+  avatars:{models:[{file:'ryan_smart.glb',size:13017120,sha:'a'.repeat(40)}]},playerAvatars:{models:[{file:'player-jason.glb',size:99,sha256:'a'.repeat(64)}]},
   npcOverrides:{models:[{file:'npc-01-aaaaaaaaaaaa.glb',size:77,sha256:'b'.repeat(64)}]}};
  const opts=foregroundPreloadOptions(),all=worldAssetNeeds(whole,opts),assets=buildWorldAssetPlan(whole,full,opts);
  assert.ok(all.world.includes('residence-concept'));
- for(const path of ['residence-concept-png.glb','football-field-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','taxi-lod1-png.glb','taxi-lod2-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=0.12.0','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
+ for(const path of ['residence-concept-png.glb','football-field-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','taxi-lod1-png.glb','taxi-lod2-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=aaaaaaaaaaaaaaaa','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
   assert.ok(assets.some(a=>a.url.includes(path)),path);
  assert.equal(assets.length,new Set(assets.map(a=>a.url)).size);
 }
@@ -175,6 +175,17 @@ for(const plan of [
  assert.equal(local.radius,125,'Private block budget must remain bounded');
 }
 assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan stays small');
+{
+ const distant={...snapshot,spawn:[0,0,146],scenery:[
+  {bounds:[[-6,0,100],[12,8,12]],modelKey:'house-a'},
+  {bounds:[[350,0,100],[12,8,12]],modelKey:'residence-concept'}
+ ],hospital:{origin:[350,0,146]},vehicles:[]};
+ const bytes=worldAssetNeeds(distant,foregroundPreloadOptions()),graphics=worldAssetNeeds(distant,foregroundGraphicsOptions());
+ assert.equal(bytes.publicRadius,Infinity);assert.equal(graphics.publicRadius,160);
+ assert.ok(bytes.world.includes('residence-concept')&&bytes.service.includes('hospital'));
+ assert.ok(graphics.world.includes('house-a')&&!graphics.world.includes('residence-concept')&&graphics.service.includes('hospital'));
+ assert.equal(graphics.completeWorld,true,'Strict local original readiness retained');
+}
 assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
 assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));
@@ -253,6 +264,14 @@ await preloader.download(plan);assert.equal(requests.length,plan.length*2,'foreg
  let bytes=0;
  for(let t=1000;t<=16000;t+=1000){const active=fast.target;bytes+=active*MB;fast.observe(t,bytes,active,active,100);}
  assert.equal(fast.target,24,'Fast links can grow to 24 active requests, never above');
+ // Reproduce the live regression: a previously successful 24-request
+ // window later collapses to 0.1 MiB/s. It must not stay at 24.
+ for(let t=17000;t<=31000;t+=1000){
+  bytes+=100*1024;fast.observe(t,bytes,Math.max(fast.target,4),Math.max(fast.target,4),100);
+ }
+ assert.equal(fast.target,2,'Sustained slow transfers reduce the window regardless of probe state');
+ for(let t=32000;t<=56000;t+=1000){const active=fast.target;bytes+=active*MB;fast.observe(t,bytes,active,active,100);}
+ assert.ok(fast.target>2,'Recovered capacity is probed again');
 }
 
 // Complete-world downloads preserve unique URLs and all original bytes.
@@ -308,7 +327,7 @@ await assert.rejects(stalledManifest.plan(snapshot),/Kein Ladefortschritt/);
  let active=0,peak=0;const fetched=[],warm=new WorldPreloader({fetcher:async (url,options)=>{assert.equal(options.headers?.['X-SecondLive-Preload'],'background');assert.equal(options.cache,'default');fetched.push(url);active++;peak=Math.max(peak,active);await pause(2);active--;return new Response(new Uint8Array(1));}});
  const assets=Array.from({length:14},(_,i)=>({url:'/assets/polyhaven/background-'+i+'.glb',bytes:1,label:'Model '+i}));
  warm.plan=async()=>assets;warm.idle=async()=>{};
- await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.map(a=>a.url));assert.equal(peak,assets.length);
+ await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.map(a=>a.url));assert.equal(peak,2,"Hotel background downloads are bounded to protect interactive rendering");
  warm.backgroundAt=-Infinity;await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.map(a=>a.url));
  warm.backgroundAt=-Infinity;await warm.warmBackground(snapshot);assert.equal(fetched.length,14,'completed assets must not be downloaded again in idle passes');
 }
@@ -464,7 +483,7 @@ function hallEntryContext(){
  const c=entryContext(),finalGate=deferred();
  c.prepareFreeWorld=async hall=>{c.worldPreparation={hall,controller:new AbortController(),phase:'graphics',completeWorld:true};c.order.push('prepare');};
  c.freeRequest=async()=>{c.order.push('enter');return {lease:'world',position:[0,0,0],blocks:[]};};
- c.worldAssetNeeds=worldAssetNeeds;c.foregroundPreloadOptions=foregroundPreloadOptions;
+ c.worldAssetNeeds=worldAssetNeeds;c.foregroundPreloadOptions=foregroundPreloadOptions;c.foregroundGraphicsOptions=foregroundGraphicsOptions;c.freeView.village.setModelPreparationRange=()=>{};
  c.freeView.prepareSpawn=async opts=>{assert.equal(opts.maxWaitMs,90000);c.order.push('final-assets');await finalGate.promise;};
  const p=c.enter();await pause(0);
  assert.deepEqual(c.order,['prepare','enter','snapshot','stream','final-assets']);assert.equal(c.lobbyTransition,true);

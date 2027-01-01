@@ -46,7 +46,7 @@ export {modelTextureStats} from './model_texture_loader.js';
 export {avatarPreparationStats} from './realistic_character.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
 import {WorldGpuTimer} from './world_gpu_timer.js';
-import {withOffscreenShadowCasters} from './world_render_pass.js';
+import {withOffscreenShadowCasters,withHiddenWorldMatrices} from './world_render_pass.js';
 import {npcPaletteCounters} from './npc_skin_palette.js';
 export { FREE_LAYOUT, FreeWorldView, freeBounds, freeRay, freePlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeSkyState, freeModelPlacement, freeBox, freeNearbyObstacles, validSceneIndex, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, WORLD_PERFORMANCE_PROFILES } from './free_world.js';
 import { NeighborRoomView, HallFacadeViews, hotelOpenings } from './hotel_connections.js';
@@ -1213,7 +1213,7 @@ export class RoomRenderer {
      if(!this.worldGpuTimer)this.worldGpuTimer=new WorldGpuTimer(this.renderer.getContext());
      if(this.worldGpuScene!==scene){this.worldGpuScene=scene;this.worldGpuTimer.reset();}
      const shadowPass=!!worldScene.userData.worldShadowPending;
-     let occludedStatic=0,hidden=[];
+     let occludedStatic=0,hidden=[],hiddenMatrixRoots=0;
      const paletteBefore={...npcPaletteCounters};
      this.worldGpuTimer.begin(shadowPass);
      try{
@@ -1224,14 +1224,17 @@ export class RoomRenderer {
       hidden=this.cullOffscreenWorldActors(worldScene,restoreForShadows);
       // Static occlusion retains its original conservative eligibility.
       if(!shadowPass&&!flashlight)occludedStatic=worldScene.userData.cullStaticWorld?.(this.camera)||0;
-      withOffscreenShadowCasters(this.renderer,scene,hidden,()=>this.renderer.render(scene,this.camera));
+      withHiddenWorldMatrices(worldScene.userData.worldMatrixCullRoots?.(),count=>{
+       hiddenMatrixRoots=count;
+       return withOffscreenShadowCasters(this.renderer,scene,hidden,()=>this.renderer.render(scene,this.camera));
+      });
      }
      finally{this.worldGpuTimer.end();worldScene.userData.restoreStaticWorld?.();for(const root of hidden)root.visible=true;info.autoReset=autoReset;}
      const submitted=performance.now()-start,now=performance.now(),gpu=this.worldGpuTimer.snapshot();
      this.sampleWorldDrawSources(scene,now);
      const previous=this.worldStats;
      this.worldStats={submitMs:submitted,calls:info.render.calls,triangles:info.render.triangles,
-      drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,occludedStatic,
+      drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,occludedStatic,hiddenMatrixRoots,
       geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height,
       shadowPass,gpu,
       npcPaletteUploads:npcPaletteCounters.updates-paletteBefore.updates,

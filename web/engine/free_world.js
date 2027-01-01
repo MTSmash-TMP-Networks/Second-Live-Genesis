@@ -754,6 +754,7 @@ export class FreeWorldView{
   this.scene=new THREE.Scene();this.worldOcclusion=new WorldOcclusion();
   this.scene.userData.cullStaticWorld=camera=>this.worldOcclusion.apply(camera,this.harbor?.userData.occlusionWalls,this.village?.forest,this.harbor?.userData.occlusionMeshes);
   this.scene.userData.restoreStaticWorld=()=>this.worldOcclusion.restore();
+  this.scene.userData.worldMatrixCullRoots=()=>[this.village?.buildingRoot,this.village?.interiorRoot];
   this.scene.userData.prepareTreeImpostor=()=>{for(const tile of this.village?.forest.tiles.values()||[])if(tile.impostor)return tile.impostor;return null;};
   this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,WORLD_PERFORMANCE_PROFILES[1].fogNear,WORLD_PERFORMANCE_PROFILES[1].fogFar);
   // This world root is permanently at the identity transform. Three.js
@@ -916,7 +917,7 @@ export class FreeWorldView{
    const job=this.textureJobs.get(key);job?.promise.finally(()=>signal?.removeEventListener('abort',cancel)).catch(()=>{});
    observe('Eigene Blocktextur',()=>this.textureJobs.get(key)?.status||'error',()=>this.textureJobs.get(key)?.error||'Textur nicht verfügbar',true);
   }
-  const started=performance.now(),observedInteriors=new Set();let essentialReadyAt=null;
+  const started=performance.now(),observedInteriors=new Set(),observedBuildings=new Set();let essentialReadyAt=null;
   // The initial loading screen may wait for slow original bytes without
   // aborting a healthy transfer. The explicit post-join lease stays bounded.
   let progressAt=started,lastReady=-1,lastTransfer=modelTransferProgress();
@@ -927,6 +928,13 @@ export class FreeWorldView{
    if(failed){const error=Error(failed.label+': '+(failed.error()||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable;throw error;}
    const isReady=t=>String(t.status()).startsWith('ready')||t.status()==='legacy';
    if(completeWorld){
+    // A cached template is not yet a playable building. Wait for every
+    // entry-area instance, including its furnishings, before releasing input.
+    for(const entry of this.village.pendingBuildingInstances?.()||[]){
+     if(observedBuildings.has(entry))continue;
+     observedBuildings.add(entry);
+     observe('Gebäude · '+entry.key,()=>entry.installationError?'error':entry.imported||entry.ruin?'ready':/^(fallback|error|profile-mismatch|degraded)/.test(this.village.modelStatus[entry.key]||'')?this.village.modelStatus[entry.key]:'loading',()=>entry.installationError||this.village.modelErrors[entry.key]);
+    }
     // Houses create their furniture only after the facade has been installed.
     for(const {root} of this.village.interior?.entries?.values()||[]){
      const u=root.userData;if(!u.interiorReady||observedInteriors.has(root))continue;
@@ -955,7 +963,7 @@ export class FreeWorldView{
    if(a)this.replacePeerDetail(a,true);
    // Preserve the full renderer profile. These calls prepare visibility and
    // shader state around the spawn; they do not advance a player session.
-   this.updateSky(now,player,false);this.village.updateRange(player,this.viewRange?.radius||radius);
+   this.updateSky(now,player,false);
    await new Promise((resolve,reject)=>{
     const cancel=()=>{clearTimeout(timer);signal?.removeEventListener('abort',cancel);reject(new DOMException('Laden abgebrochen','AbortError'));};
     const timer=setTimeout(()=>{signal?.removeEventListener('abort',cancel);resolve();},80);signal?.addEventListener('abort',cancel,{once:true});

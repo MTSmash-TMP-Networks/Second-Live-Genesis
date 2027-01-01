@@ -3,7 +3,7 @@
 const MiB=1024*1024,GiB=1024*MiB;
 const CACHE_PROFILES=new Set([1,2,4]),META_CACHE='second-live-asset-settings-v1';
 const ASSET_KEY='/.__second_live_asset__/';
-const ASSET_CACHE_LIMITS=Object.freeze({name:'second-live-assets-v1',bytes:2*GiB,files:4096,fileBytes:64*MiB,writers:2,manifestMs:2000,manifestBackoffMs:30000,cacheWaitMs:1500});
+const ASSET_CACHE_LIMITS=Object.freeze({name:'second-live-assets-v1',bytes:2*GiB,files:4096,fileBytes:64*MiB,writers:2,manifestMs:2000,manifestBackoffMs:30000,cacheWaitMs:1500,transferIdleMs:30000});
 const POLY='/assets/polyhaven/',AVATARS='/assets/avatars/data/',AUDIO='/assets/vehicle-audio/';
 const AVATAR_MANIFEST='/engine/rocketbox_manifest.json',PLAYER_MANIFEST='/engine/player_avatar_manifest.json';
 const POLY_FOLDERS=new Set(['vehicles','premium-vehicles','nature','vegetation','service-models','world-models','residential']);
@@ -278,13 +278,14 @@ class AssetCacheRuntime{
   });
   return this.status();
  }
- async store(cache,key,response,entry,epoch=this.epoch){
+ async store(cache,key,response,entry,epoch=this.epoch,transfer=null){
   // At most two verified writes, never unbounded buffering of asset streams.
   const data=new Uint8Array(entry.bytes);let length=0;
   if(response.body?.getReader){
    const reader=response.body.getReader();
-   try{while(true){const {done,value}=await reader.read();if(done)break;if(length+value.byteLength>data.length){reader.cancel().catch(()=>{});return;}data.set(value,length);length+=value.byteLength;}}finally{reader.releaseLock();}
+   try{while(true){const {done,value}=await reader.read();if(done)break;if(length+value.byteLength>data.length){reader.cancel().catch(()=>{});return;}data.set(value,length);length+=value.byteLength;if(transfer)transfer.at=Date.now();}}finally{reader.releaseLock();}
   }else{const body=await response.arrayBuffer();if(body.byteLength>data.length)return;data.set(new Uint8Array(body));length=body.byteLength;}
+  if(transfer)transfer.reading=false;
   if(length!==entry.bytes||epoch!==this.epoch||!await this.verify(data.buffer,entry))return;const bytes=data.buffer;
   await this.enqueue(async()=>{
    const budget=await this.storageBudget();if(epoch!==this.epoch||entry.bytes>budget)return;
@@ -310,27 +311,40 @@ class AssetCacheRuntime{
   if(!this.subtle||request.cache==='no-store')return this.fetcher(request);
   let entries;try{entries=await this.manifest(assetManifest(path));}catch{return this.fetcher(request);}
   const entry=entries.get(path),version=new URL(request.url).searchParams.get('v');
-  if(!entry||entry.bytes>this.limits.fileBytes||entry.algorithm==='sha256'&&/^[a-f0-9]{12,64}$/.test(version||'')&&!entry.hash.startsWith(version))return this.fetcher(request);
+  if(!entry||entry.bytes>this.limits.fileBytes||/^[a-f0-9]{12,64}$/.test(version||'')&&!entry.hash.startsWith(version))return this.fetcher(request);
   const cache=await this.cache();if(!cache)return this.fetcher(request);
   const key=this.key(entry);
   // Firefox propagates reload to subresource requests. A refreshed manifest
   // already proves these bytes are unchanged; keep the verified hash hit.
   const hit=await this.cached(cache,key,entry,boot);if(hit)return hit;
   const pending=this.pending.get(key);
-  if(pending){await cacheWithin(pending,this.limits.cacheWaitMs);const shared=await this.cached(cache,key,entry,boot);return shared||this.fetcher(request);}
-  const epoch=this.epoch;let finish;const done=new Promise(resolve=>finish=resolve);this.pending.set(key,done);this.stats.misses++;
+  if(pending){
+   // Slow but advancing network data is different from stalled disk I/O.
+   // Join the verified transfer instead of restarting the same model every
+   // 1.5 seconds. Once the stream ends, retain the bounded disk wait.
+   while(!pending.completed&&pending.reading&&Date.now()-pending.at<this.limits.transferIdleMs&&!request.signal.aborted){
+    await cacheWithin(pending.done,this.limits.cacheWaitMs);
+   }
+   if(request.signal.aborted)throw new DOMException('Aborted','AbortError');
+   if(!pending.completed&&!pending.reading)await cacheWithin(pending.done,this.limits.cacheWaitMs);
+   const shared=await this.cached(cache,key,entry,boot);return shared||this.fetcher(request);
+  }
+  const epoch=this.epoch;let resolve;
+  const transfer={at:Date.now(),reading:true,completed:false,done:new Promise(r=>resolve=r)};
+  const finish=()=>{transfer.completed=true;resolve();};
+  this.pending.set(key,transfer);this.stats.misses++;
   let response;
-  // A SHA-addressed request checked against the current manifest may use
+  // A SHA-256 or Git-blob SHA-addressed request checked against the current manifest may use
   // the fresh native HTTP cache even when a persistent-cache write was busy.
-  const immutable=entry.algorithm==='sha256'&&/^[a-f0-9]{12,64}$/.test(version||'')&&entry.hash.startsWith(version);
+  const immutable=/^[a-f0-9]{12,64}$/.test(version||'')&&entry.hash.startsWith(version);
   const cacheMode=immutable&&request.cache==='default'?'default':'no-cache';
   try{response=await this.fetcher(new Request(request,{cache:cacheMode}));}catch(error){finish();this.pending.delete(key);throw error;}
   if(!response.ok||response.status!==200||response.type==='opaque'||response.headers.has('Content-Range')||/\b(?:private|no-store)\b/i.test(response.headers.get('Cache-Control')||'')||this.writers>=this.limits.writers||Date.now()<this.writeRetryAt){finish();this.pending.delete(key);return response;}
   const advertised=Number(response.headers.get('Content-Length'));
   if(!response.headers.get('Content-Encoding')&&advertised&&advertised!==entry.bytes){finish();this.pending.delete(key);return response;}
   let copy;try{copy=response.clone();}catch{finish();this.pending.delete(key);return response;}
-  this.writers++;
-  const job=this.store(cache,key,copy,entry,epoch).catch(()=>{
+  this.writers++;transfer.at=Date.now();
+  const job=this.store(cache,key,copy,entry,epoch,transfer).catch(()=>{
    // Storage denial/quota errors are optional-cache failures, never game errors.
    this.writeRetryAt=Date.now()+60000;
   }).finally(()=>{this.writers--;finish();this.pending.delete(key);});

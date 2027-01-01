@@ -29,6 +29,11 @@ try{
  page.on('console',m=>{if(m.type()==='error'&&/WebGL|shader|ReferenceError/.test(m.text()))errors.push(m.text());});
  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html');
  await page.waitForFunction(()=>window.initialized);
+ const residency=await page.evaluate(()=>window.verifyHiddenWorldMatrices());
+ console.log('Preloaded building residency:',JSON.stringify(residency));
+ assert.equal(residency.nativeVisits,2000);assert.equal(residency.optimizedVisits,0);
+ assert.equal(residency.hiddenDifferences,0);assert.equal(residency.revealedDifferences,0);assert.equal(residency.webgl,0);
+
  for(const count of (process.env.CROWD_COUNTS||'1,8,16').split(',').map(Number)){
   const {originals,preparation}=await page.evaluate(n=>window.prepareCrowd(n),count);
   console.log(JSON.stringify({count,preparation}));

@@ -226,3 +226,39 @@ window.verifyNpcLighting=async()=>{
  }
 };
 window.initialized=true;
+
+// Real WebGL image comparison of the preloaded, hidden-building optimization.
+// An offscreen branch remains allocated, its original meshes and shadows
+// return exactly when shown, and visible scene content is never simplified.
+window.verifyHiddenWorldMatrices=async()=>{
+ const {withHiddenWorldMatrices}=await import('../web/engine/world_render_pass.js');
+ const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(45,1,.1,100),bank=new THREE.Group(),hidden=new THREE.Group();
+ scene.background=new THREE.Color(0x617890);camera.position.set(6,5,8);camera.lookAt(0,0,0);
+ const box=new THREE.BoxGeometry(1,1,1),mat=new THREE.MeshStandardMaterial({color:0xc46b33}),ground=new THREE.PlaneGeometry(20,20);
+ const visible=new THREE.Mesh(box,mat),later=new THREE.Mesh(box,mat),floor=new THREE.Mesh(ground,mat);
+ visible.position.set(-1,.5,0);later.position.set(1,.5,0);visible.castShadow=later.castShadow=true;floor.rotation.x=-Math.PI/2;floor.receiveShadow=true;
+ bank.add(visible,hidden);hidden.add(later);hidden.visible=false;scene.add(bank,floor,new THREE.AmbientLight(0xffffff,.5));
+ let visits=0;
+ for(let i=0;i<2000;i++){
+  const node=new THREE.Object3D();hidden.add(node);
+  const update=node.updateMatrixWorld;node.updateMatrixWorld=function(force){visits++;return update.call(this,force);};
+ }
+ const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(4,8,2);sun.castShadow=true;sun.shadow.mapSize.set(128,128);scene.add(sun,sun.target);
+ const target=new THREE.WebGLRenderTarget(128,128),previous=renderer.getRenderTarget(),pixels=new Uint8Array(128*128*4);
+ const grab=optimized=>{
+  sun.shadow.needsUpdate=true;
+  const render=()=>renderer.render(scene,camera);
+  if(optimized)withHiddenWorldMatrices([bank],render);else render();
+  renderer.readRenderTargetPixels(target,0,0,128,128,pixels);return pixels.slice();
+ };
+ const diff=(a,b)=>a.reduce((n,value,i)=>n+Number(value!==b[i]),0);
+ try{
+  renderer.setRenderTarget(target);grab(false);visits=0;
+  const before=grab(false),nativeVisits=visits;visits=0;
+  const after=grab(true),optimizedVisits=visits;
+  // World and door/mesh transformations may change while outside the range.
+  bank.position.x=.2;later.position.y=1.1;grab(true);
+  hidden.visible=true;const revealed=grab(true),reference=grab(false);
+  return {nativeVisits,optimizedVisits,hiddenDifferences:diff(before,after),revealedDifferences:diff(revealed,reference),webgl:renderer.getContext().getError()};
+ }finally{renderer.setRenderTarget(previous);box.dispose();ground.dispose();mat.dispose();sun.shadow.map?.dispose();target.dispose();}
+};

@@ -62,6 +62,29 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
  assert.equal(f.runtime.stats.hits,2);
 }
 {
+ // Slow, advancing model response must stay joined beyond the optional
+ // cache wait used for disk reads/writes. No duplicate network transfer.
+ const f=fixture({limits:{cacheWaitMs:15,transferIdleMs:1000}});
+ const fetch=f.runtime.fetcher;
+ f.runtime.fetcher=async request=>{
+  if(new URL(request.url).pathname!==url)return fetch(request);
+  f.calls.push({path:url});
+  let i=0;
+  const stream=new ReadableStream({async pull(controller){
+   await new Promise(resolve=>setTimeout(resolve,30));
+   if(i===payload.length)controller.close();else controller.enqueue(payload.slice(i,++i));
+  }});
+  return new Response(stream,{headers:{'Content-Type':'model/gltf-binary'}});
+ };
+ const first=await f.fetch();
+ const firstBody=first.arrayBuffer();
+ const second=await f.fetch();
+ assert.deepEqual(new Uint8Array(await second.arrayBuffer()),payload);
+ assert.deepEqual(new Uint8Array(await firstBody),payload);
+ await f.drain();
+ assert.equal(f.calls.filter(r=>r.path===url).length,1,'healthy slow transfers stay deduplicated');
+}
+{
  const f=fixture({body:Uint8Array.of(9,9,9,9)});await(await f.fetch()).arrayBuffer();await f.drain();
  assert.equal(f.cache.rows.size,0,'equal-length corrupt bytes must never poison the content-addressed cache');
  await(await f.fetch()).arrayBuffer();await f.drain();assert.equal(f.calls.filter(r=>r.path===url).length,2);
@@ -118,6 +141,18 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
  const avatars=assetManifestEntries('/engine/rocketbox_manifest.json',{models:[{file:'noah_smart.glb',size:4,sha:gitsha}]});
  const entry=avatars.get('/assets/avatars/data/noah_smart.glb');assert.equal(entry.algorithm,'git-sha1');assert.equal(await fixture().runtime.verify(payload.buffer,entry),true);
  assert.equal(await fixture().runtime.verify(Uint8Array.of(4,3,2,1).buffer,entry),false);
+ // Rocketbox's Git-blob hash is also a content address. Keep the browser's
+ // native cache usable even if the bounded verified-cache writer is busy.
+ const avatarURL='/assets/avatars/data/noah_smart.glb?v='+gitsha.slice(0,16),calls=[];
+ const cache=new MemoryCache(),jobs=[];
+ const runtime=new AssetCacheRuntime({origin,cacheStorage:{open:async()=>cache},subtle:webcrypto.subtle,fetcher:async request=>{
+  if(new URL(request.url).pathname==='/engine/rocketbox_manifest.json')return Response.json({models:[{file:'noah_smart.glb',size:4,sha:gitsha}]});
+  calls.push(request.cache);return new Response(payload);
+ }});
+ const res=await runtime.respond(new Request(origin+avatarURL),job=>jobs.push(job));await res.arrayBuffer();await Promise.all(jobs);
+ assert.deepEqual(calls,['default'],'matching Git hash uses native HTTP cache');
+ const hit=await runtime.respond(new Request(origin+avatarURL));assert.equal(hit.headers.get('X-SecondLive-Asset-Cache'),'hit');
+
 }
 {
  // A cache-only manifest fetch/stream can stall independently from a valid

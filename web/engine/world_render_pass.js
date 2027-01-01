@@ -15,3 +15,23 @@ export function withOffscreenShadowCasters(renderer,scene,hidden,render){
  try{return render();}
  finally{map.render=original;}
 }
+
+// Three updates matrixWorld recursively even beneath invisible branches.
+// Fully preloaded buildings/interiors now have many resident offscreen
+// meshes. During a render they cannot contribute to camera OR shadow lists.
+// Skip the hidden subtrees of explicitly opted-in, independent world banks;
+// do not touch actors, skeletons, light targets, physics or external queries.
+// Mark a skipped root dirty so its entire hierarchy is correct on reveal.
+const deferHiddenMatrix=function(){this.matrixWorldNeedsUpdate=true;};
+export function withHiddenWorldMatrices(parents,render){
+ const deferred=[];
+ for(const parent of parents||[])for(const root of parent?.children||[]){
+  if(root.visible||!root.children?.length)continue;
+  const own=Object.hasOwn(root,'updateMatrixWorld'),original=root.updateMatrixWorld;
+  root.updateMatrixWorld=deferHiddenMatrix;deferred.push({root,own,original});
+ }
+ try{return render(deferred.length);}
+ finally{for(const {root,own,original} of deferred){
+  if(own)root.updateMatrixWorld=original;else delete root.updateMatrixWorld;
+ }}
+}

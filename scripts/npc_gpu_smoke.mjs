@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {retainUnchangedNpcPalette,npcPaletteCounters} from '../web/engine/npc_skin_palette.js';
 import {WorldGpuTimer} from '../web/engine/world_gpu_timer.js';
-import {withOffscreenShadowCasters} from '../web/engine/world_render_pass.js';
+import {withOffscreenShadowCasters,withHiddenWorldMatrices} from '../web/engine/world_render_pass.js';
 import {skipZeroNpcLight} from '../web/engine/npc_pbr_lighting.js';
 
 const root=new THREE.Group(),bones=Array.from({length:52},(_,i)=>{
@@ -61,3 +61,36 @@ assert.ok(shader.fragmentShader.includes('if ( all( equal( directLight.color, ve
 assert.ok(shader.fragmentShader.includes('BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material )'));
 assert.equal(shader.fragmentShader.replace('\n\tif ( all( equal( directLight.color, vec3( 0.0 ) ) ) ) return;\n',''),THREE.ShaderChunk.lights_physical_pars_fragment);
 console.log('Native physical shader retained verbatim apart from the exact zero-light branch');
+
+// Preloaded, intentionally invisible buildings do not need matrix updates
+// during either the main or sunlight pass. On reveal they must match Three
+// exactly even after movement of both ancestor and child while hidden.
+{
+ const scene=new THREE.Scene(),bank=new THREE.Group(),visible=new THREE.Group(),hidden=new THREE.Group();
+ scene.add(bank);bank.add(visible,hidden);hidden.visible=false;
+ const reference=hidden.clone();reference.visible=true;
+ const referenceBank=new THREE.Group();referenceBank.add(reference);
+ let visits=0;
+ for(let i=0;i<2000;i++){
+  const o=new THREE.Object3D();o.position.set(i/10,1,2);hidden.add(o);
+  reference.add(o.clone());
+  const update=o.updateMatrixWorld;o.updateMatrixWorld=function(force){visits++;return update.call(this,force);};
+ }
+ hidden.matrixAutoUpdate=false;hidden.updateMatrix();reference.matrixAutoUpdate=false;reference.updateMatrix();
+ scene.updateMatrixWorld(true);visits=0;
+ for(let frame=0;frame<60;frame++){
+  bank.position.x=referenceBank.position.x=frame;
+  hidden.children[100].position.y=reference.children[100].position.y=frame/5;
+  withHiddenWorldMatrices([bank],()=>scene.updateMatrixWorld());
+  referenceBank.updateMatrixWorld(true);
+ }
+ assert.equal(visits,0,'120,000 invisible descendant updates avoided');
+ assert.equal(hidden.updateMatrixWorld,THREE.Object3D.prototype.updateMatrixWorld);
+ hidden.visible=true;
+ withHiddenWorldMatrices([bank],()=>scene.updateMatrixWorld());
+ for(let i=0;i<hidden.children.length;i++)assert.deepEqual(hidden.children[i].matrixWorld.elements,reference.children[i].matrixWorld.elements);
+ hidden.visible=false;
+ assert.throws(()=>withHiddenWorldMatrices([bank],()=>{throw Error('render failure');}),/render failure/);
+ assert.equal(hidden.updateMatrixWorld,THREE.Object3D.prototype.updateMatrixWorld);
+ console.log('Invisible preloaded branches: 120,000 updates avoided, exact matrices on reveal and exception restoration');
+}
