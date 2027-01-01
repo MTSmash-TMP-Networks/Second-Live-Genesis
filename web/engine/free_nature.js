@@ -5,7 +5,8 @@ import {lakeShader} from './lake_surface_shader.js';
 export {lakeShader};
 import {streetMaterial,wetStreet,roadPaint,snowSurface} from './street_finish.js';
 import {Reflector} from 'three/addons/objects/Reflector.js';
-import {VegetationView} from './free_vegetation.js';
+import {VegetationView,vegetationClearance} from './free_vegetation.js';
+import {GrassField,grassLawn,loadGrassField} from './grass_field.js';
 import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask} from './free_terrain.js';
 
 function random(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
@@ -306,7 +307,8 @@ export class RoadGrade{
 }
 
 export class NatureSurface{
- constructor(root,ground,forest){
+ constructor(root,ground,forest,lawnMaterial){
+  this.lawnMaterial=lawnMaterial;
   this.root=root;this.ground=ground;this.forest=forest;this.flat=ground.geometry;this.flatMaterial=ground.material;
   this.details=new THREE.Group();this.details.name='Trails, lakes and country roads';root.add(this.details);
   const grass=ground.material.map.clone();grass.repeat.set(1,1);grass.needsUpdate=true;
@@ -342,7 +344,13 @@ export class NatureSurface{
    try{const t=await loader.loadAsync(path);t.colorSpace=srgb?THREE.SRGBColorSpace:THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=4;return t;}catch{return null;}
   };
   const read=key=>load(manifest.textures?.[key]?.color);
-  const [grass,forest,rock,path,bark,barkNormal,leaf,pine]=await Promise.all([read('grass'),read('forest'),read('rock'),read('path'),read('bark'),load(manifest.textures?.bark?.normal,false),load(manifest.foliage?.leaf),load(manifest.foliage?.pine)]);
+  const [base,forest,rock,path,bark,barkNormal,leaf,pine]=await Promise.all([manifest.grassField?loadGrassField(manifest.grassField):read('grass'),read('forest'),read('rock'),read('path'),read('bark'),load(manifest.textures?.bark?.normal,false),load(manifest.foliage?.leaf),load(manifest.foliage?.pine)]);
+  const grass=manifest.grassField?base.ground:base;
+  if(manifest.grassField){
+   this.grassField=new GrassField(this.vegetation.root,base,this.vegetation.uniforms,this.snowCover);
+   grassLawn(this.lawnMaterial,grass);
+   this.resetGrass();
+  }
   if(grass){grass.repeat.set(2.5,2.5);this.groundMaterial.map.dispose();this.groundMaterial.map=grass;this.groundMaterial.needsUpdate=true;}
   if(forest){this.uniforms.natureForest.value.dispose();this.uniforms.natureForest.value=forest;}
   if(rock){this.uniforms.natureRock.value.dispose();this.uniforms.natureRock.value=rock;}
@@ -351,8 +359,9 @@ export class NatureSurface{
  }
  set(doc,packet=null){
   // Preserve the current obstruction set when a full snapshot refreshes terrain.
-  const boxes=this.vegetation.boxes,roads=this.vegetation.roads;this.clear();this.doc=doc;
-  this.vegetation.setObstacles(boxes,roads);this.vegetation.set(doc);
+  const boxes=this.vegetation.boxes,roads=this.vegetation.roads,layout=this.grassLayout;
+  this.clear();this.doc=doc;this.grassLayout=layout;
+  this.vegetation.setObstacles(boxes,roads);this.vegetation.set(doc);this.resetGrass();
   const visual=decodeTerrainVisual(doc,packet),g=terrainGeometry(doc,visual),p=g.attributes.position,blend=[];
   if(!visual)for(let i=0;i<p.count;i++){
    const x=p.getX(i),y=p.getY(i),z=p.getZ(i);
@@ -425,11 +434,20 @@ export class NatureSurface{
    mesh.name='Hiking trail';mesh.receiveShadow=true;mesh.renderOrder=1;this.details.add(mesh);
   }
  }
- setObstacles(boxes,roads){this.vegetation.setObstacles(boxes,roads);}
+ setObstacles(boxes,roads,layout){
+  this.vegetation.setObstacles(boxes,roads);this.grassLayout=layout;this.resetGrass();
+ }
+ resetGrass(){
+  if(!this.doc||!this.grassField)return;
+  const {lawns=[],clear=[]}=this.grassLayout||{},plots=new Set(lawns);
+  const boxes=this.vegetation.boxes.filter(box=>!plots.has(box)).concat(clear);
+  this.grassField.reset(this.doc,vegetationClearance(this.doc,boxes,this.vegetation.roads),lawns);
+ }
  update(now,day,weather,horizon,lightDir,player){
   for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
   this.vegetation.update(now,player,weather,this.performance?.vegetation??1);
   this.snowCover.value=weather.cover||0;
+  this.grassField?.update(player);
   const wet=Math.max(0,Math.min(1,weather.wetness??weather.rain??0));
   wetStreet(this.roadMaterials.asphalt,wet);
   this.roadMaterials.shoulder.color.setScalar(1-.20*wet);
@@ -439,6 +457,7 @@ export class NatureSurface{
   this.ground.geometry=this.flat;this.ground.material=this.flatMaterial;
   for(const mesh of [...this.details.children]){mesh.geometry.dispose();mesh.removeFromParent();mesh.dispose?.();}
   this.trailKey=null;this.trails?.clear();this.trailMask=null;
+  this.grassField?.clear();this.grassLayout=null;
   this.lakes.length=0;this.grades.length=0;this.vegetation.clear();this.doc=null;
  }
 }

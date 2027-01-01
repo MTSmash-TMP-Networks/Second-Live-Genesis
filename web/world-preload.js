@@ -114,8 +114,11 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
    add(AVATARS+record.file+'?v='+((record.sha256||record.sha)?.slice(0,16)||'0.12.0'),record.size,'Person · '+record.file,1);
   }
  }
- const nature=manifests.nature;
+ const nature=manifests.nature,field=nature?.grassField;
+ if(field?.file==='grass-field.bin'&&/^[a-f0-9]{64}$/.test(field.sha256))
+  add(PREFIX+'nature/grass-field.bin?v='+field.sha256.slice(0,12),field.bytes,'Grasflächen',3);
  for(const key of ['grass','forest','rock','path','bark']){
+  if(field&&key==='grass')continue;
   const entry=nature?.textures?.[key];if(!entry)continue;
   for(const path of [entry.color,...(key==='bark'?[entry.normal]:[])])if(path){const file=path.split('/').pop(),e=modelRecord(nature,file)||modelRecord(nature,path)||modelRecord(nature,path.replace(PREFIX,''));add(path,e?.bytes,'Gelände · '+key,3);}
  }

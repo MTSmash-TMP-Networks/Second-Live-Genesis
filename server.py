@@ -21,6 +21,8 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import stat
+import struct
 import sys
 import sqlite3
 import threading
@@ -469,6 +471,32 @@ def capture_error_body(exc):
     return result
 
 
+@contextmanager
+def open_grass_field(path):
+    """Keep the same validated descriptor through hashing and transmission."""
+    with ExitStack() as opened:
+        source = None
+        try:
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            opened.callback(os.close, directory)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            opened.callback(os.close, fd)
+            info = os.fstat(fd)
+            limit = 4 * 1024 * 1024
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 256 < info.st_size <= 256 + 2 * limit:
+                # SLGRASS1 contains 240 bytes of geometry after the header.
+                magic, jpg, png = struct.unpack('<8sII', os.pread(fd, 16, 0))
+                if (magic == b'SLGRASS1' and 3 <= jpg <= limit and 8 <= png <= limit
+                        and 256 + jpg + png == info.st_size
+                        and os.pread(fd, 3, 256) == b'\xff\xd8\xff'
+                        and os.pread(fd, 8, 256 + jpg) == b'\x89PNG\r\n\x1a\n'):
+                    source = opened.enter_context(os.fdopen(fd, 'rb', closefd=False))
+        except (OSError, struct.error, AttributeError, NotImplementedError):
+            # Missing/invalid pack or no safe no-follow support on this host.
+            pass
+        yield source
+
+
 def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, world_capture=False, legacy_capture=False, navigation_workers=None):
     updater = updater or UpdateBridge(None, "")
     game = GameStore(store.path) # preserve the original legacy world unchanged in personal mode
@@ -484,6 +512,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         free_world.navigation_workers=navigation_workers
         free_world.village.navigation_workers=navigation_workers
     village_assets = VillageAssetStore(store.path, WEB / 'assets' / 'village')
+    grass_field = store.path / 'world-grass' / 'grass-field.bin'
     world_transition = threading.RLock()
     asset_etags = {}
     asset_etag_lock = threading.Lock()
@@ -578,7 +607,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.17.23"
+        server_version = "SecondLive/0.17.24"
 
         def log_message(self, fmt, *args):
             if urlsplit(self.path).path in ('/api/client-performance','/api/tactical-ops'):
@@ -609,7 +638,8 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             result = "failed"
             try:
                 self.end_headers()
-                self.wfile.write(body)
+                if getattr(self, "command", None) != "HEAD":
+                    self.wfile.write(body)
                 result = "sent"
             except (ConnectionError, TimeoutError):
                 # The response has already started. Do not send a second
@@ -667,11 +697,12 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 asset_etags[str(filepath)] = (key, etag)
             return etag
 
-        def send_file(self, filepath, content_type, cache_control="no-store"):
+        def send_file(self, filepath, content_type, cache_control="no-store", *, source=None):
             # Stream originals or their precompressed, byte-exact HTTP
             # representation. No live compression, buffers or pacing sleeps.
             with ExitStack() as opened:
-                source = opened.enter_context(filepath.open('rb'))
+                if source is None:
+                    source = opened.enter_context(filepath.open('rb'))
                 stat = os.fstat(source.fileno())
                 original_size = stat.st_size
                 original_etag = self.asset_file_etag(filepath, source, stat)
@@ -726,7 +757,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 try:
                     self.end_headers()
                     self.wfile.flush()
-                    if stat.st_size:
+                    if stat.st_size and getattr(self, "command", None) != "HEAD":
                         source.seek(0)
                         self.connection.sendfile(source, offset=0, count=stat.st_size)
                 except (ConnectionError, TimeoutError):
@@ -1010,6 +1041,11 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 return False
             return True
 
+        def do_HEAD(self):
+            if unquote(urlsplit(self.path).path) == "/assets/polyhaven/nature/grass-field.bin":
+                return self.do_GET()
+            self.send_error(501, "Unsupported method ('HEAD')")
+
         def do_GET(self):
             path = unquote(urlsplit(self.path).path)
             if path == '/api/free-world/socket':
@@ -1080,6 +1116,13 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             elif path.startswith("/assets/polyhaven/"):
                 root = (WEB / "assets" / "polyhaven").resolve()
                 rel = path.removeprefix("/assets/polyhaven/")
+                if rel == "nature/grass-field.bin":
+                    with open_grass_field(grass_field) as source:
+                        if source is None:
+                            self.send_json(404, {"error": "Asset nicht gefunden"})
+                        else:
+                            self.send_file(grass_field, "application/octet-stream", "public, max-age=3600", source=source)
+                    return
                 # A native upgrade can retain the retired bundle on disk.
                 if rel.startswith("residential/"):
                     self.send_json(404, {"error": "Nicht gefunden"})
@@ -1094,9 +1137,20 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 if not typ or not filepath.is_relative_to(root) or not filepath.is_file():
                     self.send_json(404, {"error": "Asset nicht gefunden"})
                     return
+                if rel == "nature/manifest.json":
+                    with open_grass_field(grass_field) as source:
+                        if source is not None:
+                            info = os.fstat(source.fileno())
+                            digest = self.asset_file_etag(grass_field, source, info).strip('"')
+                            record = {"file": grass_field.name, "bytes": info.st_size, "sha256": digest}
+                            manifest = json.loads(filepath.read_bytes())
+                            manifest["grassField"] = record
+                            manifest.setdefault("files", []).append({**record, "file": "nature/" + grass_field.name})
+                            self.send_json(200, manifest)
+                            return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.23", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.24", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):

@@ -792,7 +792,7 @@ export class FreeWorldView{
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest,this.village.parks.materials.lawn);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   // Register only architectural/terrain receivers, not every NPC, car or
   // vegetation instance. New streamed GLBs are registered at attachment.
   this.aircraftReceivers=new AircraftReceivers();
@@ -1012,6 +1012,7 @@ export class FreeWorldView{
    }while(performance.now()<fitUntil);
   }
   this.step(0,player,null,false);
+  if(completeWorld)await this.nature.grassField?.prepare(player,signal);
  }
  async prepareResidentGraphics(position,prepare){
   // World membership and actor identity are not changed by warm-up. Temporarily
@@ -1190,6 +1191,7 @@ export class FreeWorldView{
   this.village.updateConstructionSurface();
   this.village.parks?.setTerrain(doc);
   this.nature.vegetation.rebuildSites();
+  this.nature.grassField?.invalidate(changed,this.terrain);
  }
  setWeatherObstacles(rows){this.groundRows=rows;this.weather.setObstacles(rows);}
  setVegetationObstacles(rows,roads){
@@ -1201,13 +1203,21 @@ export class FreeWorldView{
    const [[x,y,z],[w,h,d]]=lot.bounds;
    boxes.push([[lot.side>0?x+w:x-5.4,y,z],[5.4,h,d]]);
   }
-  const key=JSON.stringify([boxes,roads||[]]);
+  // The park as a whole remains off limits to wild shrubs. Short lawn
+  // grass only needs to avoid the paths and furniture on the slab.
+  const lawns=[],clear=[];
+  for(const row of rows)if(row.kind==='park'||row.kind==='beach'){
+   if(row.kind==='park')lawns.push(row.bounds);
+   clear.push(...(row.paths||[]));
+   for(const part of row.colliders||[])if(part.bounds)clear.push(part.bounds);
+  }
+  const key=JSON.stringify([boxes,roads||[],lawns,clear]);
   // Falling streetlights and colliding cars do not move houses, trees or
   // roads. Don't restart the 300m vegetation clearance generator because an
   // unrelated authoritative scene revision re-emitted unchanged scenery.
   if(key===this.vegetationObstacleKey)return;
   this.vegetationObstacleKey=key;
-  this.nature.setObstacles(boxes,roads||[]);
+  this.nature.setObstacles(boxes,roads||[],{lawns,clear});
  }
  updateSky(now,player,scoped=false,cockpit=false){
   const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=(this.skyDirectionScratch??=new THREE.Vector3()).set(...s.direction).normalize();

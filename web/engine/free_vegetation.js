@@ -31,7 +31,7 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
  const grid=new Map(),size=8;
  const add=(x0,z0,x1,z1,test)=>{
   for(let x=Math.floor(x0/size);x<=Math.floor(x1/size);x++)for(let z=Math.floor(z0/size);z<=Math.floor(z1/size);z++){
-   const key=x+':'+z;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(test);
+   const key=x+4096*z;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(test);
   }
  };
  const rect=(x,z,w,d,m)=>{const x0=x-m,z0=z-m,x1=x+w+m,z1=z+d+m;add(x0,z0,x1,z1,(px,pz)=>px>=x0&&px<=x1&&pz>=z0&&pz<=z1);};
@@ -51,7 +51,11 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
  if(doc.harbor)rect(-78,244,190,132,0);
  // Hotel arrival apron and taxi bay.
  rect(-9,125,19,25,1);
- return (x,z)=>(grid.get(Math.floor(x/size)+':'+Math.floor(z/size))||[]).some(test=>test(x,z));
+ return (x,z)=>{
+  const tests=grid.get(Math.floor(x/size)+4096*Math.floor(z/size));
+  if(tests)for(let i=0;i<tests.length;i++)if(tests[i](x,z))return true;
+  return false;
+ };
 }
 export function* plantSitesProgress(doc,boxes=[],roads=[]){
  if(!doc)return [];

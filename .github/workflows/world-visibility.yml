@@ -5,6 +5,11 @@ on:
       - 'web/engine/free_world.js'
       - 'web/engine/village_landscape.js'
       - 'web/engine/free_nature.js'
+      - 'web/engine/grass_*.js'
+      - 'web/engine/free_vegetation.js'
+      - 'scripts/grass_*.mjs'
+      - 'scripts/bundle_grass.py'
+      - 'tests/test_grass_pack.py'
       - 'web/engine/world_occlusion.js'
       - 'web/engine/tree_impostor*.js'
       - 'web/engine/baked_trim.js'
@@ -28,6 +33,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: python scripts/bundle_grass.py --self-test
+      - run: python -m unittest discover -s tests -p test_grass_pack.py -v
+      - run: node scripts/grass_sites_smoke.mjs
       - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3 playwright-core@1.58.2
       - run: |
           node_modules/.bin/esbuild scripts/world_visibility_browser_entry.mjs --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/visibility-browser.js

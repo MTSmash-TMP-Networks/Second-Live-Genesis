@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import {WORLD_PERFORMANCE_PROFILES,worldViewRange,worldRenderFar,drivingWorldProfile} from '../web/engine/free_world.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
-window.runWorldVisibility=rows=>{
+import {grassBrowser} from './grass_browser.mjs';
+window.runWorldVisibility=async rows=>{
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
  const profile=WORLD_PERFORMANCE_PROFILES[1],driving=drivingWorldProfile(profile);
@@ -26,5 +27,6 @@ window.runWorldVisibility=rows=>{
  });
  check(renderer.getContext().getError()===0,'no WebGL errors');
  const advanced=advancedVisibility(renderer);
- renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced};
+ const grass=await grassBrowser(renderer);
+ renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass};
 };
