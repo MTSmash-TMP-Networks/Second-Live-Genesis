@@ -31,6 +31,7 @@ import {meleePhase} from './combat_visual.js';
 import {createCharacter,animateCharacter,disposeCharacter,normalizeCharacter,CHARACTER_OPTIONS} from './character.js';
 import {PLAYER_AVATAR_CATALOG} from './rocketbox_look.js';
 import {prepareRealistic} from './realistic_character.js';
+import {modelTransferProgress} from './model_texture_loader.js';
 import {NpcGaitClient} from './npc_gait_client.js';
 import {builderAction,applyBuilderPose,stowBuilderTool} from './builder_pose.js';
 import {applyParachute,clearParachute} from './parachute.js';
@@ -916,6 +917,10 @@ export class FreeWorldView{
    observe('Eigene Blocktextur',()=>this.textureJobs.get(key)?.status||'error',()=>this.textureJobs.get(key)?.error||'Textur nicht verfügbar',true);
   }
   const started=performance.now(),observedInteriors=new Set();let essentialReadyAt=null;
+  // The initial loading screen may wait for slow original bytes without
+  // aborting a healthy transfer. The explicit post-join lease stays bounded.
+  let progressAt=started,lastReady=-1,lastTransfer=modelTransferProgress();
+  const idlePreparation=completeWorld&&maxWaitMs===undefined;
   while(true){
    aborted();const now=performance.now();
    const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
@@ -930,6 +935,8 @@ export class FreeWorldView{
     }
    }
    const pending=tasks.filter(t=>!isReady(t)),ready=tasks.length-pending.length;
+   const transfer=modelTransferProgress();
+   if(ready>lastReady||transfer!==lastTransfer){lastReady=ready;lastTransfer=transfer;progressAt=now;}
    const waiting=pending.find(t=>!t.streamable)||pending[0];
    onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld||completeWorld?' Komponenten in der Welt':' Komponenten im Startbereich')+(waiting?' · '+waiting.label:''),ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
@@ -942,7 +949,7 @@ export class FreeWorldView{
      onProgress({phase:'Welt bereit',detail:'Personenmodelle werden im Spiel weiter geladen',ratio:1});break;
     }
    }else essentialReadyAt=null;
-   if(now-started>(maxWaitMs??(fullWorld||completeWorld?300000:120000)))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
+   if(now-(idlePreparation?progressAt:started)>(maxWaitMs??(fullWorld||completeWorld?300000:120000)))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
    const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
    const a=actors.find(a=>foregroundAvatarStatus(a)==='loading'&&a.g.userData.realisticStatus!=='loading'&&now>=(a.g.userData.realisticRetryAt||0));
    if(a)this.replacePeerDetail(a,true);
@@ -964,7 +971,7 @@ export class FreeWorldView{
    .filter(a=>distance(a)<=(completeWorld?Math.max(28,this.performance.driverRadius+4):30)).sort((a,b)=>distance(a)-distance(b))
    .flatMap(a=>[a.driver,a.passenger]).filter(Boolean).slice(0,completeWorld?Infinity:3);
   if(cabins.length){
-   const until=completeWorld?started+(maxWaitMs??300000):performance.now()+6000;
+   const until=completeWorld?(idlePreparation?performance.now():started)+(maxWaitMs??300000):performance.now()+6000;
    for(const [i,g] of cabins.entries()){
     if(performance.now()>=until){if(completeWorld)throw Error('Fahrzeuginsassen noch nicht vollständig vorbereitet.');break;}
     aborted();

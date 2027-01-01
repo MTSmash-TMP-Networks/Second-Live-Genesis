@@ -27,6 +27,23 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
  assert.deepEqual(requests.map(([u,c])=>[u.includes('sl_retry=1'),c]),[[false,'default'],[true,'no-store']]);
 }
 {
+ // An uninterrupted original transfer may exceed the old total timeout
+ // (3x the idle timeout). It must finish on the preloaded canonical URL.
+ const requests=[],progress=[];let sent=0,parses=0;
+ const manifest={...record,file:'traffic-light-png.glb',sha256:'a'.repeat(64)};
+ const result=await loadVerifiedModel(base,manifest,[],{
+  timeout:100,loader:{parseAsync:async bytes=>{parses++;assert.deepEqual(new Uint8Array(bytes),new Uint8Array(raw));return group();}},
+  fetcher:async(url,options)=>{
+   requests.push([url,options.cache,options.headers?.['X-SecondLive-Boot-Asset']]);
+   return new Response(new ReadableStream({async pull(c){
+    await pause(55);c.enqueue(new Uint8Array(raw,sent,3));sent+=3;progress.push(sent);if(sent===24)c.close();
+   }}),{headers:{'Content-Length':'24'}});
+  }
+ });
+ assert.equal(result.scene.userData.textureMode,'PNG');assert.equal(parses,1);
+ assert.equal(progress.length,8);assert.deepEqual(requests,[[base+manifest.file+'?v=aaaaaaaaaaaa','default','1']]);
+}
+{
  // Bad HTTP response and a stalled PNG parser are both bounded.
  let tries=0;
  await assert.rejects(loadVerifiedModel(base,record,[],{timeout:20,fetcher:async()=>{tries++;return new Response('missing',{status:404});}}),/HTTP 404/);

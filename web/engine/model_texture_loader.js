@@ -7,6 +7,8 @@ import {startupFetch} from './startup_assets.js';
 
 let decoder=null,rendererRef=null,disabled=false,decodeQueue=Promise.resolve();
 const failures=new Map(),loaded=new Map(),pendingModels=new Set();
+let transferProgress=0;
+export function modelTransferProgress(){return transferProgress;}
 export function configureModelTextureCompression(renderer){
  if(typeof window==='undefined'||rendererRef===renderer)return;
  decoder?.dispose();decoder=null;rendererRef=renderer;disabled=false;decodeQueue=Promise.resolve();failures.clear();loaded.clear();
@@ -48,7 +50,10 @@ async function verifiedBytes(base,record,fetcher,timeout,verifyHash=false,progre
  const url=base+record.file+'?v='+encodeURIComponent(String(record.sha256||'').slice(0,12));
  if(progress)Object.assign(progress,{file:record.file,stage:'Download',loaded:0,total:record.bytes,attempt:1});
  const inactivityMs=timeout===12000?30000:timeout;
- const totalMs=timeout===12000?Math.max(120000,Math.min(900000,30000+Math.ceil(record.bytes/(24*1024))*1000)):timeout*3;
+ // Manifest-sized originals are bounded by byte count and inactivity, not
+ // by a minimum throughput. Even a very slow advancing transfer is valid.
+ // The parser still has its independent deadline below.
+ const totalMs=null;
  return startupFetch(url,async response=>{
   const raw=await response.arrayBuffer();
   if(raw.byteLength!==record.bytes||new DataView(raw).getUint32(0,true)!==0x46546c67)throw Error('Invalid model GLB length or header');
@@ -58,7 +63,7 @@ async function verifiedBytes(base,record,fetcher,timeout,verifyHash=false,progre
    if(hex!==record.sha256)throw Error('GLB-Prüfsumme stimmt nicht überein');
   }
   return raw;
- },{label:record.file,bootAsset:base.startsWith('/assets/polyhaven/'),fetcher,firstCache:'default',inactivityMs,totalMs,maxBytes:record.bytes,onProgress:({loaded})=>{if(progress)progress.loaded=loaded;},onRetry:()=>{if(progress){progress.loaded=0;progress.attempt++;}}});
+ },{label:record.file,bootAsset:base.startsWith('/assets/polyhaven/'),canonicalBoot:true,fetcher,firstCache:'default',inactivityMs,totalMs,maxBytes:record.bytes,onProgress:({loaded})=>{if(progress){if(loaded>progress.loaded)transferProgress++;progress.loaded=loaded;}},onRetry:()=>{if(progress){progress.loaded=0;progress.attempt++;}}});
 }
 function disposeLateModel(gltf){
  const resources=new Set();
