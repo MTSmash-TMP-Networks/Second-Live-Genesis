@@ -28,6 +28,7 @@ class ParkingRecoveryTests(unittest.TestCase):
         self.actor['position'] = self.t.safe_exit(self.world,self.car,'player')
         self.assertIsNotNone(self.actor['position'])
         self.t.enter(self.world,'player',self.actor,{'id':self.car['id']},self.now)
+        self.now=max(self.now,self.car.get('takeoverUntil',0.))+.01
 
     def leave(self):
         self.enter()

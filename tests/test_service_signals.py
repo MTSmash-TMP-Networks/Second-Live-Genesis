@@ -152,6 +152,8 @@ class ServiceSignalTests(unittest.TestCase):
             self.assertIsNotNone(p)
             w.players['observer']['position']=p
             self.request('observer','vehicle_enter',id=key)
+            # Driving becomes available after the acknowledged NPC exit.
+            self.now=max(self.now,car.get('takeoverUntil',0.))+.01
             self.assertTrue(self.drive('observer',seq,horn=True)['applied'])
             self.assertEqual(car['input'],[.5,-.4])
             def sounding():

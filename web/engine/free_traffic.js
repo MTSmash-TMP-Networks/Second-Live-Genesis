@@ -3390,9 +3390,9 @@ export class TrafficView{
   }
   return false;
  }
- takeDriver(id,avatar){
+ takeDriver(id,avatar,ejection=false){
   const car=this.cars.get(id);
-  if(!car?.driver||car.signature!==JSON.stringify(avatar))return null;
+  if(!car?.driver||(ejection&&!car.driverNpc)||car.signature!==JSON.stringify(avatar))return null;
   // The patrol partner and driver can share an appearance. A returning
   // officer's driverCar reference cannot vacate an occupied driver seat.
   if(car.row.police&&car.row.npc&&car.row.avatar)return null;
@@ -3737,7 +3737,8 @@ export class TrafficView{
     else if(signature)a.signature='';
    }
    if(a.driver){
-    a.driver.visible=driverVisible&&driverModelReady&&!(r.id===own&&first&&role!=='passenger');
+    a.driverNpc=!!r.npc;
+    a.driver.visible=driverVisible&&driverModelReady&&!(r.takeover&&r.takeover.age+Math.max(0,now-a.receivedAt)/1000<r.takeover.duration)&&!(r.id===own&&first&&role!=='passenger');
     if(driverNear&&driverModelReady&&!(r.id===own&&first&&role!=='passenger'))promoteDriver(a.driver);
     // Fit safety vests on the upright avatar before lowering the hips.
     // Once attached to the spine, the vest follows the seated pose.

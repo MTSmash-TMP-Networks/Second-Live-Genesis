@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.8 · Ungebremste Modell-Downloads**
+**V0.17.9 · Sichtbare Fahrzeugübernahme**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.9 – Sichtbare Fahrerübernahme
+
+- Beim Übernehmen eines besetzten Pkw öffnet sich die Fahrertür, der NPC wird herausgezogen und steht anschließend wieder auf.
+- Die Übernahme ist für alle Spieler synchron; während der 2,25 Sekunden langen Sequenz bleibt die Fahrzeugsteuerung gesperrt.
+- Fahreridentität und Lebenspunkte bleiben erhalten; normale Einstiege und Fahrgastwechsel bleiben unverändert.
 
 ## Neu in 0.17.8 – Downloadlimits entfernt
 
