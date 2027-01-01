@@ -140,24 +140,29 @@ export function nativeWalkColliders(row){
   return [lo,lo.map((v,i)=>Math.max(...pieces.map(p=>p.bounds[0][i]+p.bounds[1][i]))-v)];
  };
  let previous=p.base;
- const steps=p.steps.map(([x0,z0,x1,z1,top])=>{
+ const steps=p.steps.map(([x0,z0,x1,z1,top],i)=>{
   const a=point(x0,z0),c=point(x1,z1);
   const bounds=[[Math.min(a[0],c[0]),b[1]+previous,Math.min(a[1],c[1])],[Math.abs(a[0]-c[0]),top-previous,Math.abs(a[1]-c[1])]];
-  previous=top;return {bounds};
+  previous=top;return {bounds,...(p.stepPolygons?{axes:[0,2,1],poly:p.stepPolygons[i].map(q=>point(...q))}:{})};
  });
  const slab=p.triangles.map(tri=>{
   const poly=tri.map(q=>point(...q)),x0=Math.min(...poly.map(q=>q[0])),z0=Math.min(...poly.map(q=>q[1]));
   return {bounds:[[x0,b[1]+p.bottom,z0],[Math.max(...poly.map(q=>q[0]))-x0,p.upper-p.bottom,Math.max(...poly.map(q=>q[1]))-z0]],axes:[0,2,1],poly};
  });
  const common={kind:'building-solid',hp:100,building:row.id};
- return [{...common,id:row.id+':native-stairs',bounds:extent(steps),pieces:steps,stairAxis:p.axis===0?2:0,stairBase:b[1]+p.base},
+ const result=[{...common,id:row.id+':native-stairs',bounds:extent(steps),pieces:steps,stairAxis:p.axis===0?2:0,stairBase:b[1]+p.base,...(p.stepPolygons?{turningStair:true}:{})},
   {...common,id:row.id+':native-upper-floor',bounds:extent(slab),pieces:slab,nativeFloor:true,stairLanding:steps.at(-1).bounds}];
+ if(p.basePatches?.length){
+  const pieces=p.basePatches.map(([x0,z0,x1,z1])=>{const a=point(x0,z0),c=point(x1,z1);return {bounds:[[Math.min(a[0],c[0]),b[1],Math.min(a[1],c[1])],[Math.abs(a[0]-c[0]),p.base,Math.abs(a[1]-c[1])]]};});
+  result.push({...common,id:row.id+':native-ground-floor',bounds:extent(pieces),pieces,nativeFloor:true});
+ }
+ return result;
 }
 export function stairSurface(part,x,z,limit=Infinity){
  let top=-Infinity;
- for(const {bounds:[b,s]} of part.pieces){
-  const h=b[1]+s[1];
-  if(h<=limit+.025&&x>=b[0]-.008&&x<=b[0]+s[0]+.008&&z>=b[2]-.008&&z<=b[2]+s[2]+.008)top=Math.max(top,h);
+ for(const piece of part.pieces){
+  const [b,s]=piece.bounds;const h=b[1]+s[1];
+  if(h<=limit+.025&&x>=b[0]-.008&&x<=b[0]+s[0]+.008&&z>=b[2]-.008&&z<=b[2]+s[2]+.008)if(!part.turningStair||villagePrismOverlap([x-.005,h-.01,z-.005],[.01,.02,.01],piece))top=Math.max(top,h);
  }
  // Keep the 25 mm landing seam in sync with village_structure.stair_surface.
  if(!Number.isFinite(top)&&part.stairAxis!==undefined){
@@ -194,6 +199,7 @@ export function walkerPrismOverlap(a,s,part){
    return villagePrismOverlap(a,s,q);
   });
  }
+ if(part.turningStair){const foot=a[1]-.015;return part.pieces.some(p=>p.bounds[0][1]+p.bounds[1][1]>foot+.301&&villagePrismOverlap(a,s,p));}
  if(part.stairAxis===undefined){
   if(part.nativeFloor&&part.stairLanding){
    const x=a[0]+s[0]/2,y=a[1]-.015,z=a[2]+s[2]/2,top=part.bounds[0][1]+part.bounds[1][1],[b,t]=part.stairLanding;
@@ -216,7 +222,7 @@ export function walkerPrismOverlap(a,s,part){
 }
 export function villageColliders(row){
  if(burnedOut(row))return [];
- const parts=villageFaces(row).flatMap((f,i)=>f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
+ const parts=villageFaces(row).flatMap((f,i)=>row.fit?.expansion&&i===0?[]:f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
   f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutBuildingOpenings({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
   [cutBuildingOpenings({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
  const door=villageDoorPart(row);if(door&&door.hp>0&&!row.door.open)parts.push(door);

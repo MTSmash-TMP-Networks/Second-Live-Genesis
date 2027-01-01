@@ -123,7 +123,7 @@ def load_profiles(asset_root):
         # whole bounding box (which also includes balconies and terraces).
         if key=='residence-deck':
             placements=[('sofa',2.2,-2.5,2.0,.91,.85),('coffee',1.8,-1.15,1.0,.46,.60),
-                        ('media',2.2,.15,1.4,1.2,.43),('bed',-4.1,1.7,1.5,.85,2.0),
+                        ('media',2.2,.15,1.4,1.2,.43),('bed',4.65,2.9,1.5,.85,2.0),
                         ('kitchen',3.9,2.6,1.9,.94,.65),('chair',.4,-2.8,.52,.96,.52),
                         ('dining',-.55,-2.8,1.2,.82,1.2)]
             lamp=[1.6,2.47,-1.6];switch=[-1.0,1.3,4.03];zones=[[-5.9,-3.9,5.9,3.9]]
@@ -135,9 +135,9 @@ def load_profiles(asset_root):
             lamp=[2.6,2.65,-.2];switch=[-2.30,1.3,3.1];zones=[[-4.2,-4.1,4.2,3.9]]
         else:
             placements=[('sofa',-3.5,-2.0,2.0,.91,.82),('coffee',-3.5,-.6,1.1,.46,.60),
-                        ('media',-3.5,.8,1.4,1.15,.42),('bed',-1.6,-4.0,1.5,.85,2.0),
-                        ('kitchen',5.1,-4.4,1.4,.94,.65),('dining',1.0,1.0,1.2,.82,1.2),
-                        ('chair',2.0,1.0,.52,.96,.52)]
+                        ('media',-3.5,.8,1.4,1.15,.42),('bed',-5.0,-4.6,1.5,.85,1.5),
+                        ('kitchen',5.1,-4.4,1.4,.94,.65),('dining',4.3,1.5,1.2,.82,1.2),
+                        ('chair',5.3,1.5,.52,.96,.52)]
             lamp=[-3.0,1.93,-1.5];switch=[.8,1.3,2.02];zones=[[-6,-5.7,6,2.1]]
         furniture=[{'index':512+i,'type':kind,'center':[px,.15,pz],'size':[w,h,d],'yaw':0.}
                    for i,(kind,px,pz,w,h,d) in enumerate(placements)]
@@ -154,7 +154,7 @@ def load_profiles(asset_root):
             wall('hall-east-b',-.20,-.44,.09,3.04)
             wall('bedroom-divider',-4.20,-1.69,-2.16,-1.51)
             obstacles.append({'node':'terrace-hall_Leaf','bounds':[[-.10,.15,-1.33],[.085,2.0,.89]],
-                              'hinge':[-.0575,-1.33],'generated':True})
+                              'hinge':[-.0575,-.44],'generated':True})
             rooms[0]['zones']=[[.1,-4.1,4.2,3.9]]
             rooms.append({'index':1,'storey':0,'floor':.15,'switch':[-2.25,1.30,-1.58],
                           'normal':[-1,0,0],'lamp':[-3.15,2.66,-3.0],
@@ -164,50 +164,108 @@ def load_profiles(asset_root):
             rooms.append({'index':1,'storey':0,'floor':.15,'switch':[.8,1.3,1.94],
                           'normal':[0,0,1],'lamp':[3.3,1.95,-1.7],
                           'zones':[[.5,-5.7,6,2.1]],'radius':4.2})
+        # Surveyed floor polygons, not the rectangular damage envelope.
+        # Coordinates are metres on the original GLB. The same patches are
+        # used for physical support and the visible finished slab.
+        def rect(x0,z0,x1,z1):
+            return [[x0,z0],[x1,z0],[x1,z1],[x0,z1]]
+        def rectangles_to_triangles(patches):
+            return [tri for a,b,c,d in patches for tri in ([[a,b],[c,b],[c,d]],[[a,b],[c,d],[a,d]])]
+        cuts=[];rails=[]
         if key=='residence-deck':
-            # Stair tread measurements from Mesh399..411 in the supplied GLB.
-            steps=[[-1.18,round(10.97-i*.224-8.52,3),-.40,round(11.21-i*.224-8.52,3),
-                    round(.33+i*.179,3)] for i in range(13)]
             upper=2.66
+            # The original has the treads and upstairs walls, but almost
+            # no slab. Avoid flooring the open terrace or the stair shaft.
+            patches=[(-6.48,-3.83,-1.18,4.05),(-.40,-1.77,6.20,4.05),
+                     (-1.18,-3.83,-.40,-.42),(-1.18,2.70,-.40,4.05),
+                     (-.40,-3.83,-.15,-1.77)]
+            base=[(-6.48,-3.83,-.15,4.05),(-.15,-1.77,6.20,4.05)]
+            steps=[[-1.18,round(10.97-i*.224-8.52,3),-.40,round(11.21-i*.224-8.52,3),
+                    round(.326+i*.1797,3)] for i in range(13)]
             steps.append([-1.18,-.42,-.40,-.24,upper])
-            # Upper slab surrounds the actual stairwell; leave its aperture open.
-            triangles=[]
-            for a,b,c,d in [(-6.48,-4.0,-1.18,4.05),(-.40,-4.0,6.45,4.05),
-                            (-1.18,-4.0,-.40,-.42),(-1.18,2.70,-.40,4.05)]:
-                triangles.extend([[[a,b],[c,b],[c,d]],[[a,b],[c,d],[a,d]]])
-            walk={'axis':2,'base':.15,'bottom':2.46,'upper':upper,'steps':steps,'triangles':triangles}
-            furniture.extend([{'index':530,'type':'bed','center':[2.2,upper,1.7],'size':[1.5,.85,2.0],'yaw':0.},
-                              {'index':531,'type':'dresser','center':[3.7,upper,-1.25],'size':[1.25,1.05,.55],'yaw':0.}])
-            rooms.append({'index':1,'storey':1,'floor':upper,'switch':[-.28,upper+1.1,-.50],
-                          'normal':[1,0,0],'lamp':[2.3,upper+2.3,1.4],
-                          'zones':[[-5.7,-3.8,5.7,3.8]],'radius':4.8})
+            walk={'axis':2,'base':.15,'bottom':2.48,'upper':upper,'steps':steps}
+            room_bed=(-4.4,1.7);dresser=(-5.6,-2.4);lamp=(-4.0,4.05,1.1)
+            # Original landing spans x=-3.5..-.4; open access into both
+            # wings without closing the existing stairwell.
+            approach=[[-1.72,4.07],[-1.72,3.38],[-.79,3.15],[-.79,2.84]]
+            route=[[-.79,2.84],*[[ (a+c)/2,(b+d)/2] for a,b,c,d,h in steps],[-.79,-.67],[-2.2,-.67],[-3.4,.15]]
+        elif key=='residence-terrace':
+            upper=3.18
+            # Use the actual U-shaped original stair. Measured polygons
+            # describe the six winders rather than their overlapping AABBs.
+            polys=[rect(-1.05,-1.61-j*.27,-.15,-1.34-j*.27) for j in range(6)]
+            polys += [[[-1.05,-2.96],[-.15,-3.48],[-.15,-2.96]],
+                      [[-1.05,-2.96],[-.53,-3.86],[-.15,-3.86],[-.15,-3.48]],
+                      [[-1.05,-3.86],[-.53,-3.86],[-1.05,-2.96]],
+                      [[-1.57,-3.86],[-1.05,-3.86],[-1.05,-2.96]],
+                      [[-1.95,-3.48],[-1.95,-3.86],[-1.57,-3.86],[-1.05,-2.96]],
+                      [[-1.95,-3.48],[-1.05,-2.96],[-1.95,-2.96]]]
+            polys += [rect(-1.95,-2.96+j*.27,-1.05,-2.69+j*.27) for j in range(6)]
+            heights=[.214,.389,.563,.738,.912,1.087,1.261,1.436,1.610,1.784,1.959,2.133,2.308,2.482,2.657,2.831,3.006,3.18]
+            steps=[[min(p[0] for p in poly),min(p[1] for p in poly),max(p[0] for p in poly),max(p[1] for p in poly),h] for poly,h in zip(polys,heights)]
+            # The last tread is the original landing; fill the erroneous
+            # straight-stair cut and keep only the actual U-stair opening.
+            patches=[(-4.20,-4.05,-2.10,2.85),(.15,-4.05,4.22,4.03),
+                     (-2.10,-4.05,.15,-3.90),(-2.10,-1.34,.15,2.85)]
+            base=[(-4.20,-4.05,-.15,2.85),(-.15,-4.05,4.22,4.03)]
+            walk={'axis':2,'base':.15,'bottom':2.93,'upper':upper,'steps':steps,'stepPolygons':polys}
+            approach=[[-2.90,2.96],[-2.90,1.70],[-.95,1.70],[-.95,.7],[-.6,.7],[-.6,-1.1]]
+            route=[[-.60,-1.10],*[[sum(p[0] for p in poly)/len(poly),sum(p[1] for p in poly)/len(poly)] for poly in polys],[-1.5,-1.15],[-1.5,-.65]]
+            # The supplied front leaf opens into a closed room. Open the
+            # surveyed partition into the central hallway, with a real jamb.
+            cuts=[{'min':[-2.25,.04,1.05],'max':[-1.91,2.20,2.06]},
+                  {'min':[-1.47,.04,1.19],'max':[-.39,2.20,1.46]}]
+            wall('hall-transverse-west',-1.99,1.25,-1.47,1.40)
+            wall('hall-transverse-east',-.39,1.25,-.20,1.40)
+            obstacles=[o for o in obstacles if o['node']!='hall-west-b']
+            wall('hall-west-lower',-2.16,-.58,-1.99,1.05)
+            wall('hall-west-upper',-2.16,2.06,-1.99,2.74)
+            room_bed=(2.0,1.90);dresser=(3.6,2.9);lamp=(2.0,5.75,1.70)
         else:
-            # Measured actual top/underside of each supplied upper slab.
-            # The asset preparation cuts only the new stair opening.
-            if key=='residence-terrace':
-                x0,x1,z0,z1,upper,bottom,n=2.65,3.75,1.20,-3.10,3.18,2.93,17
-                patches=[(.20,-4.05,2.65,3.0),(3.75,-4.05,4.35,3.0),(2.65,-4.05,3.75,z1),(2.65,z0,3.75,3.0)]
-                bed=(1.35,-3.0);dresser=(1.2,1.95);lamp=(1.7,5.9,-.6)
-            else:
-                x0,x1,z0,z1,upper,bottom,n=3.0,4.10,-.8,-4.5,2.24,2.10,12
-                patches=[(2.45,-5.7,3.0,2.0),(4.1,-5.7,5.8,2.0),(3.0,-5.7,4.10,z1),(3.0,z0,4.1,2.0)]
-                bed=(4.95,-3.1);dresser=(4.8,.9);lamp=(4.95,4.00,-1.7)
+            upper=2.24
+            # Central void is *inside* the building. A new staircase uses
+            # this opening, not a flight outside the rear facade.
+            x0,x1,z0,z1=-2.46,-1.06,-5.58,-1.64
+            n=13
             steps=[]
             for j in range(n):
                 a=z0+(z1-z0)*j/n;c=z0+(z1-z0)*(j+1)/n
-                steps.append([x0,round(c,4),x1,round(a,4),round(.15+(upper-.15)*(j+1)/n,4)])
-            triangles=[]
-            for a,b,c,d in patches:triangles.extend([[[a,b],[c,b],[c,d]],[[a,b],[c,d],[a,d]]])
-            walk={'axis':2,'base':.15,'bottom':bottom,'upper':upper,'steps':steps,'triangles':triangles,'generated':True}
-            furniture.extend([{'index':530,'type':'bed','center':[bed[0],upper,bed[1]],'size':[1.35,.85,1.8],'yaw':0.},
-                              {'index':531,'type':'dresser','center':[dresser[0],upper,dresser[1]],'size':[1.0,1.05,.48],'yaw':0.}])
-            rooms.append({'index':len(rooms),'storey':1,'floor':upper,'switch':[x1+.12,upper+1.1,z1-.25],
-                          'normal':[1,0,0],'lamp':list(lamp),'zones':patches,'radius':4.})
-
+                steps.append([x0,round(a,4),x1,round(c,4),round(.15+(upper-.15)*(j+1)/n,4)])
+            # Complete the missing central rear floor, leave the shaft
+            # open, retain both wings and their real balcony entrances.
+            patches=[(-6.48,-6.84,-2.46,4.13),(-1.06,-5.55,2.60,2.0),
+                     (2.60,-6.84,6.48,4.13),(-2.46,-1.64,-1.06,2.0),
+                     (-2.46,-5.70,-1.06,-5.58),(-8.40,-1.54,-6.48,.75),(6.48,-1.54,8.40,.75)]
+            base=[(-6.48,-5.58,6.48,2.0),(-6.48,2.0,-2.73,4.13),
+                  (2.73,2.0,6.48,4.13),(-8.40,-1.54,-6.48,.75),(6.48,-1.54,8.40,.75)]
+            # Remove the orphan outside staircase; the intact back wing
+            # now has a proper access from the central upper corridor.
+            cuts=[{'min':[6.69,-1.68,-8.19],'max':[8.30,2.23,-4.49]},
+                  {'min':[-2.47,2.085,-5.58],'max':[-1.05,2.27,-1.64]}]
+            walk={'axis':2,'base':.15,'bottom':2.10,'upper':upper,'steps':steps,'generated':True}
+            approach=[[0.,1.95],[0.,.5],[0.,-5.42],[-.79,-5.42]]
+            route=[[-.79,-5.42],* [[(a+c)/2,(b+d)/2] for a,b,c,d,h in steps],[-1.76,-1.42],[-.55,-1.15],[.4,-1.15]]
+            room_bed=(4.8,2.9);dresser=(5.8,1.7);lamp=(4.8,4.08,2.85)
+            # Guard both long edges without obstructing the upper landing.
+            for rail_x in (x0-.045,x1+.045):
+                rails.append([rail_x,z0+.05,rail_x,z1-.05])
+                wall('stair-rail-'+str(rail_x),rail_x-.035,z0+.05,rail_x+.035,z1-.05,upper,.95)
+        walk['triangles']=rectangles_to_triangles(patches)
+        walk['patches']=patches
+        walk['route']=route
+        walk['approach']=approach
+        walk['rails']=rails
+        walk['basePatches']=base
+        # Only the actual supported floor receives new furniture/light.
+        # Avoid positioning beds in the stairwell or outside a rear wall.
+        furniture.extend([{'index':530,'type':'bed','center':[room_bed[0],upper,room_bed[1]],'size':[1.35,.85,1.8],'yaw':0.},
+                          {'index':531,'type':'dresser','center':[dresser[0],upper,dresser[1]],'size':[1.0,1.05,.48],'yaw':0.}])
+        rooms.append({'index':len(rooms),'storey':1,'floor':upper,'switch':[room_bed[0]-.85,upper+1.1,room_bed[1]-.7],
+                      'normal':[1,0,0],'lamp':list(lamp),'zones':patches,'radius':4.})
         result[key]={'size':survey['size'],'nativeOnly':True,'nativeAccess':True,'nativeScale':1.,
                      'nativeHash':r['sha256'],'expansion':True,'modelBounds':model_bounds(path),'generatedDoor':survey.get('generatedDoor',False),
                      'entrance':{'usable':True,'enabled':True,'x':x,'z':z,'floor':.15,'width':width,'height':height},
-                     'furniture':furniture,'rooms':rooms,'nativeObstacles':obstacles}
+                     'furniture':furniture,'rooms':rooms,'nativeObstacles':obstacles,'architectureCuts':cuts}
         if walk:result[key]['nativeWalk']=walk
     return result
 
@@ -275,7 +333,7 @@ def pitch_row(profiles,center=PITCH_CENTER):
         parts.append({'id':'football:'+f['node'],'type':'football-fixture','kind':'park-part','hp':100,
                       'node':f['node'],'bounds':[[x+b[0],max(.04,b[1]),z+b[2]],s]})
     return {'id':'football-field','kind':'park','label':'Fußballplatz','modelKey':'football-field',
-            'modelHash':profile['nativeHash'],'position':[x,0,z],
+            'modelHash':profile['nativeHash'],'position':[x,0,z],'hp':100,
             'bounds':[[x-w/2,0,z-d/2],[w,.04,d]],'paths':[],'colliders':parts}
 
 def clear_plot(terrain,bounds):

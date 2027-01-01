@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.4
+
+- Originalmodell-spezifische Wohnhauskorrekturen: sichtbare und physische Böden, Durchgänge, Treppen und Obergeschosse; abgestimmte Möblierung.
+- Fußballplatz: unabhängige sichtbare Grundfläche, Wegweiser und klar sichtbarer F-Marker mit Entfernungsanzeige; Straßenverbindung auf geeigneten Grundstücken.
+- Reale GLB-WebGL-Regressionstests für die Obergeschosse und den Fußballplatz.
+
 ## 0.17.3
 
 - Tactical Ops: eigener 84 × 64 m großer Bürokomplex mit zwei Etagen, Außenhof, Fenstern, Inneneinrichtung, gemeinsamem Kollisions- und Navigationsprofil sowie zerstörbaren Einbauten.

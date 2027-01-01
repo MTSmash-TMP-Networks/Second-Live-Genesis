@@ -227,6 +227,18 @@ export class PublicParks {
    const group=new THREE.Group();group.name=row.label;this.root.add(group);
    if(row.modelKey==='football-field'){
     this.footballGroup={group,row,installed:false};
+    // Keep an actual visible signed pitch site even before the original
+    // file finishes downloading. The foundation is below the model's turf.
+    this.build(group,{...row,colliders:[]});
+    const [x,y,z,yaw]=row.sign||[row.position[0],0,row.bounds[0][2]+row.bounds[1][2],0];
+    const canvas=document.createElement('canvas');canvas.width=512;canvas.height=128;
+    const c=canvas.getContext('2d');c.fillStyle='#206741';c.fillRect(0,0,512,128);c.strokeStyle='#e7e9dd';c.lineWidth=7;c.strokeRect(6,6,500,116);
+    c.fillStyle='#fff';c.font='bold 54px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText('FUSSBALLPLATZ',256,65,476);
+    const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+    const sign=new THREE.Mesh(new THREE.PlaneGeometry(3.2,.8),new THREE.MeshStandardMaterial({map,side:THREE.DoubleSide,roughness:.8}));
+    sign.position.set(x,1.8,z);sign.rotation.y=yaw;group.add(sign);this.signs.push(sign);
+    for(const a of [-1.25,1.25]){const pole=new THREE.Mesh(this.cube,this.materials.metal);pole.scale.set(.09,1.8,.09);pole.position.set(x+a*Math.cos(yaw),.9,z-a*Math.sin(yaw));group.add(pole);}
+
    }else if(row.kind==='beach'&&typeof window!=='undefined'){
     for(const type of Object.keys(beachFiles)){
      const parts=row.colliders.filter(part=>part.type===type);
@@ -270,7 +282,7 @@ export class PublicParks {
     o.material=o.material.clone();o.userData.footballMaterial=true;o.userData.baseTint=o.material.color.clone();
     this.label(o,part);
    });
-   entry.group.add(model);entry.installed=true;
+   entry.group.add(model);entry.installed=true;entry.loading=false;
   }).catch(error=>{
    console.warn('Football field could not load',error);
    // Do not issue another download from every render frame.
@@ -328,7 +340,7 @@ export class PublicParks {
   const surface=(bounds,mat,y)=>{
    const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);
   };
-  if(row.kind==='park')surface(row.bounds,'lawn',.025);
+  if(row.kind==='park')surface(row.bounds,'lawn',row.modelKey==='football-field'?.012:.025);
   const shades=new Map(),posts=[];
   if(row.kind==='transit-stop'&&row.platform){
    const {position,board,yaw}=row.platform;

@@ -574,6 +574,49 @@ export class VillageView{
   // The cut is performed in the fitted canonical coordinate system,
   // before the entire building is rotated and placed on its street plot.
   const apertureGeometry=applyNativeAperture(fitted,row.fit?.apertureRepair);
+  if(row.fit?.expansion){
+   // Correct only the measured local architectural apertures, once on
+   // model installation; do not touch unrelated materials or geometry.
+   for(const cut of row.fit.architectureCuts||[]){
+    const low=new THREE.Vector3(...cut.min),high=new THREE.Vector3(...cut.max),box=new THREE.Box3(low,high);
+    const targets=[];fitted.traverse(o=>{if(o.isMesh&&o.name!=='front_door'&&new THREE.Box3().setFromObject(o).intersectsBox(box))targets.push(o.name);});
+    for(const node of targets)apertureGeometry.push(...applyNativeAperture(fitted,{...cut,node,keepIndexed:true}));
+   }
+   const stair=row.fit.nativeWalk;
+   if(stair?.patches?.length){
+    const timber=new THREE.MeshStandardMaterial({name:'Residential surveyed floor',color:0xb28c69,roughness:.72,map:estateFinishTexture('wood')});
+    // A one millimetre visual offset avoids fighting an existing original
+    // floor while keeping render and physical support within tolerance.
+    const addSlab=(patches,bottom,top)=>{
+     for(const [x0,z0,x1,z1] of patches){
+      const geo=new THREE.BoxGeometry(x1-x0,top-bottom,z1-z0),uv=geo.attributes.uv;
+      const pos=geo.attributes.position,n=geo.attributes.normal;
+      for(let i=0;i<uv.count;i++){
+       uv.setXY(i,(Math.abs(n.getX(i))>.5?pos.getZ(i):pos.getX(i))/(1.5),
+        (Math.abs(n.getY(i))>.5?pos.getZ(i):pos.getY(i))/1.25);
+      }
+      geo.translate((x0+x1)/2,(bottom+top)/2,(z0+z1)/2);
+      const mesh=new THREE.Mesh(geo,timber);mesh.name='Surveyed physical floor';mesh.castShadow=mesh.receiveShadow=true;
+      fitted.add(mesh);apertureGeometry.push(geo);
+     }
+    };
+    addSlab(stair.basePatches||[],.005,stair.base+.002);
+    addSlab(stair.patches,stair.bottom,stair.upper+.002);
+    const railBox=(x,y,z,w,h,d)=>{
+     const g=new THREE.BoxGeometry(w,h,d),m=new THREE.Mesh(g,this.entryWood);
+     m.name='Residential stair guard';m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;
+     fitted.add(m);apertureGeometry.push(g);
+    };
+    for(const [x,z0,,z1] of stair.rails||[]){
+     const length=z1-z0;
+     railBox(x,stair.upper+.95,(z0+z1)/2,.075,.075,length);
+     const count=Math.ceil(length/.32);
+     for(let i=0;i<=count;i++)railBox(x,stair.upper+.46,z0+length*i/count,.045,.92,.045);
+    }
+    // Material is owned by this building, not the shared original template.
+    apertureGeometry.push({dispose:()=>timber.dispose()});
+   }
+  }
   if(row.fit?.generatedDoor){
    const d=row.fit.entrance,leaf=new THREE.Group();
    leaf.name='front_door';leaf.position.set(d.x-d.width/2,d.floor,d.z);
@@ -591,8 +634,8 @@ export class VillageView{
   if(row.fit?.nativeWalk?.generated){
    const stair=row.fit.nativeWalk;let previous=stair.base;
    for(const [x0,z0,x1,z1,top] of stair.steps){
-    const g=new THREE.BoxGeometry(x1-x0,top-previous,z1-z0);
-    const mesh=new THREE.Mesh(g,this.entryWood);mesh.position.set((x0+x1)/2,(previous+top)/2,(z0+z1)/2);
+    const g=new THREE.BoxGeometry(x1-x0,top-stair.base,z1-z0);
+    const mesh=new THREE.Mesh(g,this.entryWood);mesh.name='Surveyed stair tread';mesh.position.set((x0+x1)/2,(stair.base+top)/2,(z0+z1)/2);
     mesh.castShadow=mesh.receiveShadow=true;fitted.add(mesh);apertureGeometry.push(g);previous=top;
    }
   }

@@ -44,5 +44,8 @@ for(const team of ['red','blue']){
  console.log(team,'match finished',game.round,game.score,'shots',shots);
 }
 const html=await readFile('web/index.html','utf8');for(const id of ['tactical-select','tactical-red','tactical-blue','tactical-hud','tactical-return'])assert.ok(html.includes('id="'+id+'"'));
-assert.match(html,/0\.17\.3/);
+const version=html.match(/WORLD GENESIS \/ (\d+\.\d+\.\d+)/)?.[1];
+const server=await readFile('server.py','utf8');
+assert.ok(version,'Missing displayed release version');
+assert.equal(version,server.match(/server_version = "SecondLive\/(\d+\.\d+\.\d+)"/)?.[1]);
 console.log('Hotel portal, two complete NPC matches, movement, collision, friendly-fire, weapon ammo, HUD verified:',steps,'steps, CPU peak',peak.toFixed(2),'ms');
