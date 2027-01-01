@@ -13,7 +13,7 @@ from scipy.spatial.transform import Rotation
 SOURCES = {
     'residence-deck': ('double_storey_gabled_house_with_timber_deck.glb', [8.52,.36,-21.92], -90, 1., [0.9,-999,-29.4,14.4,999,-13.1]),
     'residence-terrace': ('gabled_house_with_timber_terrace.glb', [4.65,.11,-4.45], 0, 1., [-1,-999,-10,11.5,999,1.0]),
-    'residence-concept': ('concept_large_double_storey_house.glb', [14.075,5.55,-30.8], 0, 1.25, [6.8,4.0,-37.4,21.35,999,-24.4]),
+    'residence-concept': ('concept_large_double_storey_house.glb', [14.075,5.55,-30.8], 0, 1.25, [-999,-999,-999,999,999,999]),
     'football-field': ('football_field.glb', [1.32,-2.84,-35.99], 0, 1., [-24.3,-999,-51.95,26.85,999,-19.95]),
 }
 def read_glb(path):
@@ -76,7 +76,7 @@ def prepare(key,source,out):
         elif isinstance(value,list):
             for v in value:texcoords(v,result)
     rot=Rotation.from_euler('y',angle,degrees=True).as_matrix()
-    batches={}
+    batches={}; ground=[]; features={}
     # Preserve the individual sports fixtures; spatial segments of the cage
     # are individually destructible. The pitch/floor itself stays walkable.
     def walk(i,parent):
@@ -95,6 +95,7 @@ def prepare(key,source,out):
                 # Keep only the actual house or pitch, rather than a second
                 # surrounding landscape or incompatible embedded road network.
                 ok=np.all(pos[ids]>=clip[:3],axis=(1,2))&np.all(pos[ids]<=clip[3:],axis=(1,2))
+                if key=='residence-concept' and n.get('name','').startswith('Mesh682_'):continue
                 if key=='residence-terrace' and n.get('name') in ('Object_27','Object_35','Object_37','Object_39'):continue
                 if key=='football-field' and n.get('name') not in ('Object_9','Object_14','Object_15','Object_16'):continue
                 if not np.any(ok):continue
@@ -115,6 +116,27 @@ def prepare(key,source,out):
                 norm=source_array(attrs['NORMAL'])@np.linalg.inv(mat[:3,:3])@rot.T
                 norm/=np.maximum(np.linalg.norm(norm,axis=1)[:,None],1e-10)
                 coords=(pos-anchor)@rot.T*scale; coords[:,1]+=.15 if key!='football-field' else .04
+                if key=='residence-concept':
+                    node=n.get('name','')
+                    group=node.split('_')[0]
+                    if group in ('Mesh1','Mesh675','Mesh678','Mesh680','Mesh681','Mesh220','Mesh221','Mesh228','Mesh4'):
+                        # Exact source surface triangles, projected onto the
+                        # exterior parcel; exclude vertical faces/undersides.
+                        tris=coords[ids]
+                        normal=np.cross(tris[:,1]-tris[:,0],tris[:,2]-tris[:,0])
+                        valid=(normal[:,1]>.00001)&(normal[:,1]>np.hypot(normal[:,0],normal[:,2])*.35)
+                        if group=='Mesh4':valid&=(tris[:,:,1].max(1)<=.16)&(tris[:,:,2].min(1)>2.0)
+                        ground.extend(tris[valid].tolist())
+                    # The villa's two front stairways are authored in
+                    # architectural meshes, not in the grass/drive nodes.
+                    front=coords[ids]
+                    valid=(front[:,:,1].max(1)<=.25)&(front[:,:,2].min(1)>2.)&(front[:,:,2].max(1)<12.5)
+                    front=front[valid]
+                    if len(front):
+                        nrm=np.cross(front[:,1]-front[:,0],front[:,2]-front[:,0])
+                        ground.extend(front[nrm[:,1]>.00001].tolist())
+                    if group in ('Mesh223','Mesh224','Mesh680','Mesh221','Mesh228','Mesh230'):
+                        features.setdefault(group,[]).append(coords[ids].reshape(-1,3))
                 data=np.column_stack([coords,norm,*[source_array(attrs[a]) for a in attributes[2:]]]).astype('<f4')
                 if len(ids)>1800 and key!='football-field':
                     # Tiny ornamental facets can share a vertex in a 15 mm
@@ -170,7 +192,47 @@ def prepare(key,source,out):
     with target.open('wb') as f:
         f.write(struct.pack('<4sIIII',b'glTF',2,28+len(js)+len(blob),len(js),0x4e4f534a));f.write(js);f.write(struct.pack('<II',len(blob),0x004e4942));f.write(blob)
     print(key,'triangles',count,'bytes',target.stat().st_size,flush=True)
-    return {'file':target.name,'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'bytes':target.stat().st_size,'provider':'local-licensed','fixtures':[{ 'node':k,'bounds':[b.round(4).tolist(),np.maximum(.05,e-b).round(4).tolist()]} for k,(b,e) in sorted(fixture_bounds.items())]}
+    extra={}
+    if key=='residence-concept':
+        from scipy.ndimage import distance_transform_edt
+        # A quarter-metre surface cache is built offline, not during rendering
+        # or world ticks. The surrounding skirt blends the surveyed yard to
+        # the game terrain. Preserve authored architectural heights.
+        step=.25; x0,z0=-25.,-30.; nx,nz=149,201
+        grade=np.full((nz,nx),np.nan)
+        for tri in np.asarray(ground):
+            a,c,d=tri; u=c-a;v=d-a;det=u[0]*v[2]-u[2]*v[0]
+            if abs(det)<1e-10:continue
+            for j in range(max(0,int(np.ceil((tri[:,2].min()-z0)/step))),min(nz-1,int(np.floor((tri[:,2].max()-z0)/step)))+1):
+                for i in range(max(0,int(np.ceil((tri[:,0].min()-x0)/step))),min(nx-1,int(np.floor((tri[:,0].max()-x0)/step)))+1):
+                    xx=x0+i*step-a[0];zz=z0+j*step-a[2]
+                    f=(xx*v[2]-zz*v[0])/det;g=(u[0]*zz-u[2]*xx)/det
+                    if f>=-1e-7 and g>=-1e-7 and f+g<=1.0000001:
+                        h=a[1]+f*u[1]+g*v[1]+4.
+                        grade[j,i]=max(grade[j,i],h) if np.isfinite(grade[j,i]) else h
+        assert np.isfinite(grade).sum()>5000
+        dist,idx=distance_transform_edt(~np.isfinite(grade),return_indices=True)
+        filled=grade[tuple(idx)]
+        # Keep the lower storey free of terrain; upper courtyard and garage
+        # are at their authored elevations. The interior slabs are separate.
+        zz,xx=np.meshgrid(z0+np.arange(nz)*step,x0+np.arange(nx)*step,indexing='ij')
+        inside=(abs(xx)<8.6)&(zz>-7.1)&(zz<4.2)
+        filled[inside]=np.minimum(filled[inside],3.98)
+        # Grade naturally toward the front/rear/sides, never onto the road.
+        fade=np.clip(1-dist*step/3.,0,1)
+        filled=np.maximum(0,filled)*fade
+        # Base heights under the main structure and garage, where source
+        # landscaping intentionally has openings.
+        filled[inside]=3.98
+        # Both authored side stairways rise ~1.8 m from the front path.
+        # The raster grades the sub-tread surface; the GLB retains the
+        # original treads, railings and all material details.
+        stair=(np.abs(np.abs(xx)-2.5)<=.45)&(zz>=5.2)&(zz<=8.4)
+        filled[stair]=np.clip(4.12-(zz[stair]-5.2)*.64,2.31,4.12)
+        extra={'estateGrade':{'origin':[x0,z0],'step':step,'size':[nx,nz],
+               'heights':np.rint(filled*100).astype(int).reshape(-1).tolist()},
+               'features':{name:[np.concatenate(rows).min(0).round(3).tolist(),np.concatenate(rows).max(0).round(3).tolist()] for name,rows in features.items()}}
+    return {**extra,'file':target.name,'sha256':hashlib.sha256(target.read_bytes()).hexdigest(),'bytes':target.stat().st_size,'provider':'local-licensed','fixtures':[{ 'node':k,'bounds':[b.round(4).tolist(),np.maximum(.05,e-b).round(4).tolist()]} for k,(b,e) in sorted(fixture_bounds.items())]}
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('source',type=Path);parser.add_argument('output',type=Path);args=parser.parse_args()
     args.output.mkdir(parents=True,exist_ok=True)

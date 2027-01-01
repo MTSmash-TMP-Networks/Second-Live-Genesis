@@ -172,10 +172,12 @@ def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
             rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':variant,'modelKey':key,'fit':dict(fit),
                          'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
                          'bounds':[[left,0,z-size[2]/2],size],'hp':100})
-    from residential_expansion import house_rows, pitch_row, clear_plot, residential_paths
+    from residential_expansion import house_rows, pitch_row, clear_plot, residential_paths, install_estate_grade
     from town_growth import reserved_lots
+    if terrain is not None:terrain.doc.pop('estateGrade',None)
     additions=list(house_rows(native_profiles,terrain,[r['bounds'] for r in rows]+list(blocks)+list(reserved_lots(native_profiles)),saved_sites))
     residential_paths(additions,terrain)
+    install_estate_grade(additions,terrain,native_profiles)
     rng=random.Random(41927)
     def tree(x,z):
         height=round(rng.uniform(7,12),2);width=round(rng.uniform(.65,1.15),2)

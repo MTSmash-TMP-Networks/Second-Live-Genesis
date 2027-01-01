@@ -40,6 +40,34 @@ function estateFinishTexture(kind){
  tex.magFilter=THREE.LinearFilter;tex.minFilter=THREE.LinearMipmapLinearFilter;tex.generateMipmaps=true;tex.needsUpdate=true;
  estateFinishes.set(kind,tex);return tex;
 }
+// The original graphite lever belongs to a different source material
+// batch than the front leaf. Isolate its exact 24 triangles once, without
+// regenerating any part of the building or cloning the entire source bank.
+function attachTerraceEntranceHandle(root,owned){
+ const leaf=root.getObjectByName('front_door');if(!leaf)return;
+ let handle=null;
+ root.traverse(o=>{
+  if(handle||!o.isMesh||o.material?.name!=='Drainage_Graphite_Material')return;
+  const g=o.geometry,p=g.attributes.position,index=g.index?.array;if(!p||!index)return;
+  const selected=[],keep=[];
+  const inside=i=>p.getX(i)>=-2.656&&p.getX(i)<=-2.543&&p.getY(i)>=1.014&&p.getY(i)<=1.166&&p.getZ(i)>=3.191&&p.getZ(i)<=3.249;
+  for(let i=0;i<index.length;i+=3){
+   const a=index[i],b=index[i+1],c=index[i+2];
+   (inside(a)&&inside(b)&&inside(c)?selected:keep).push(a,b,c);
+  }
+  if(!selected.length)return;
+  const remainder=g.clone();remainder.setIndex(keep);o.geometry=remainder;owned.push(remainder);
+  const h=new THREE.BufferGeometry(),verts=[...new Set(selected)],map=new Map(verts.map((v,i)=>[v,i]));
+  for(const [name,a] of Object.entries(g.attributes)){
+   const values=new a.array.constructor(verts.length*a.itemSize);
+   verts.forEach((v,i)=>{for(let j=0;j<a.itemSize;j++)values[i*a.itemSize+j]=a.array[v*a.itemSize+j];});
+   h.setAttribute(name,new THREE.BufferAttribute(values,a.itemSize,a.normalized));
+  }
+  h.setIndex(selected.map(v=>map.get(v)));h.computeBoundingSphere();handle=new THREE.Mesh(h,o.material);
+  handle.name='Original entrance lever';handle.castShadow=true;handle.receiveShadow=true;owned.push(h);
+ });
+ if(handle)leaf.add(handle);
+}
 function finishResidentialSurfaces(model){
  model.traverse(o=>{
   const m=o.material,g=o.geometry,p=g?.attributes.position,normal=g?.attributes.normal;
@@ -617,6 +645,7 @@ export class VillageView{
     apertureGeometry.push({dispose:()=>timber.dispose()});
    }
   }
+  if(row.modelKey==='residence-terrace')attachTerraceEntranceHandle(fitted,apertureGeometry);
   if(row.fit?.generatedDoor){
    const d=row.fit.entrance,leaf=new THREE.Group();
    leaf.name='front_door';leaf.position.set(d.x-d.width/2,d.floor,d.z);
@@ -629,7 +658,12 @@ export class VillageView{
    const [b,s]=item.bounds,[hx,hz]=item.hinge;
    const geo=new THREE.BoxGeometry(...s);geo.translate(b[0]+s[0]/2-hx,s[1]/2,b[2]+s[2]/2-hz);
    const leaf=new THREE.Mesh(geo,this.entryWood);leaf.name=item.node;leaf.position.set(hx,b[1],hz);
-   leaf.castShadow=true;leaf.receiveShadow=true;fitted.add(leaf);apertureGeometry.push(geo);
+   leaf.castShadow=true;leaf.receiveShadow=true;
+   // Attach a lever to the generated leaf, never the static wall.
+   const across=s[0]>s[2]?0:2,free=across===0?(hx<b[0]+s[0]/2?b[0]+s[0]-.13:b[0]+.13):(hz<b[2]+s[2]/2?b[2]+s[2]-.13:b[2]+.13);
+   const gripGeo=new THREE.BoxGeometry(across===0?.12:.12,.05,across===0?.12:.12);
+   const grip=new THREE.Mesh(gripGeo,this.entryMetal);grip.position.set(across===0?free-hx:b[0]+s[0]/2-hx,.98,across===2?free-hz:b[2]+s[2]/2-hz);leaf.add(grip);
+   fitted.add(leaf);apertureGeometry.push(geo,gripGeo);
   }
   if(row.fit?.nativeWalk?.generated){
    const stair=row.fit.nativeWalk;let previous=stair.base;

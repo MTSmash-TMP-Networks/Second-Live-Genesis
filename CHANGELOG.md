@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.5
+
+- Concept-Villa: vollständiges Originaldach, Nebengebäude, Innenhof, Garten und Zufahrt aus dem lizenzierten Quellmodell; Standortmigration und statisches, gemeinsam genutztes Höhenprofil.
+- Terrassenhaus: Originaltürgriff an der Türangel, vermessene Innenraumöffnungen, benutzbare Türen und überprüfte Raumwege.
+- Keine zusätzlichen NPCs oder dynamischen Geometrieberechnungen; Originaltexturen bleiben erhalten.
+
 ## 0.17.4
 
 - Originalmodell-spezifische Wohnhauskorrekturen: sichtbare und physische Böden, Durchgänge, Treppen und Obergeschosse; abgestimmte Möblierung.

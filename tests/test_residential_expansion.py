@@ -65,7 +65,7 @@ class ResidentialExpansionTests(unittest.TestCase):
         for row in self.houses:
             b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2;side=row['door']['side'];profile=row['fit']['nativeWalk']
             self.assertTrue(any(r['storey']==1 for r in row['rooms']))
-            world=self.world;h=profile['base']
+            world=self.world;h=b[1]+profile['base']
             row['door']['open']=True
             for key in row.get('roomDoors',{}):self.structure.pose_room_door(key,True)
             for a,c in zip(profile['approach'],profile['approach'][1:]):
@@ -78,20 +78,28 @@ class ResidentialExpansionTests(unittest.TestCase):
                 x=cx+side*lz;z=cz-side*lx
                 y=world.village.walk_height(x,z,h)
                 expected=profile['base'] if i==0 else profile['steps'][i-1][-1] if i<=len(profile['steps']) else profile['upper']
-                self.assertAlmostEqual(y,expected,places=3,msg=row['id'])
+                self.assertAlmostEqual(y,b[1]+expected,places=3,msg=row['id'])
                 self.assertFalse(world.blocked([x,y,z]),(row['id'],lx,lz,y))
                 h=y
-            self.assertAlmostEqual(h,profile['upper'])
+            self.assertAlmostEqual(h,b[1]+profile['upper'])
             for lx,lz in reversed(route):
                 x=cx+side*lz;z=cz-side*lx
                 h=world.village.walk_height(x,z,h)
                 self.assertFalse(world.blocked([x,h,z]),(row['id'],lx,lz,h))
-            self.assertAlmostEqual(h,profile['base'])
+            self.assertAlmostEqual(h,b[1]+profile['base'])
+            for room_route in row['fit'].get('roomAccessRoutes',[]):
+                for a,c in zip(room_route['points'],room_route['points'][1:]):
+                    for i in range(21):
+                        lx,lz=[a[k]+(c[k]-a[k])*i/20 for k in range(2)]
+                        x,z=cx+side*lz,cz-side*lx
+                        y=b[1]+room_route['floor']
+                        self.assertFalse(world.blocked([x,y,z]),(row['id'],'room access',lx,lz,y))
+                        self.assertAlmostEqual(world.village.walk_height(x,z,y),y,places=3)
             # Every upper-floor patch has physical support; no invisible
             # rectangular slab extends across the real staircase.
             for x0,z0,x1,z1 in profile['patches']:
                 x=cx+side*(z0+z1)/2;z=cz-side*(x0+x1)/2
-                self.assertAlmostEqual(world.village.walk_height(x,z,profile['upper']),profile['upper'],places=3)
+                self.assertAlmostEqual(world.village.walk_height(x,z,b[1]+profile['upper']),b[1]+profile['upper'],places=3)
 
     def test_visual_footprints_tree_clearance_and_paths(self):
         from residential_expansion import path_bounds,closest_point
@@ -109,6 +117,12 @@ class ResidentialExpansionTests(unittest.TestCase):
             self.assertFalse(any(intersects_area(visual,b,1.49) for b in other))
             path=next(p for p in row['estatePaths'] if p['kind']=='entrance')
             self.assertFalse(any(intersects_area(path_bounds(path),b) for b in reserved+other))
+            if row['fit'].get('estateFeatures'):
+                features=row['fit']['estateFeatures'];self.assertIn('Mesh223',features);self.assertIn('Mesh224',features);self.assertIn('Mesh680',features)
+                self.assertTrue(any(p['kind']=='driveway' for p in row['estatePaths']))
+                grade=self.world.terrain.doc['estateGrade'];self.assertGreater(max(grade['heights']),500)
+                self.assertEqual(len(grade['heights']),grade['size'][0]*grade['size'][1])
+                continue
             self.assertAlmostEqual(path['points'][-1][1],row['door']['z'],places=4)
             self.assertLess(__import__('math').dist(path['points'][0],closest_point(path['points'][0],walks[0]['points'])),.01)
             self.assertGreaterEqual(path['width'],1.6)
