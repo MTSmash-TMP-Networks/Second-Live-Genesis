@@ -3122,6 +3122,10 @@ export function publicShuttleModel(row){
   shell(black,[0,.95,-2.565],[.82,.54,.06]);
   shell(paint,[0,2.29,.58],[1.94,.39,3.98]);
   shell(black,[0,.61,2.52],[1.96,.21,.17]);
+  for(const x of [-.95,.95]){
+   for(const z of [-1.34,-.36,.55,1.52,2.42])shell(paint,[x,1.8,z],[.06,.73,.11]);
+   for(const y of [.96,1.21,1.44])shell(black,[x,y,1.07],[.04,.04,2.84]);
+  }
  }
  add(black,[0,.60,.64],[1.81,.12,3.63]);
  add(black,[0,2.18,.55],[1.82,.045,3.80]);
@@ -3135,9 +3139,6 @@ export function publicShuttleModel(row){
  add(black,[-.99,1.27,-.55],[.028,.044,.18]);
  for(const y of [.96,.688])add(black,[-.988,y,-.81],[.024,.065,.84]);
  for(const side of [-1,1]){
-  const x=side*.95;
-  for(const z of [-1.34,-.36,.55,1.52,2.42])shell(paint,[x,1.8,z],[.06,.73,.11]);
-  for(const y of [.96,1.21,1.44])shell(black,[x,y,1.07],[.04,.04,2.84]);
   add(glass,[side*.935,1.76,1.04],[.028,.53,2.62]);
   add(black,[side*.953,1.765,1.04],[.028,.022,2.58]);
   add(black,[side*.987,1.75,-1.43],[.18,.034,.037]);

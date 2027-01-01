@@ -55,6 +55,12 @@ window.prepareCrowd=async count=>{
  const {peerAppearance}=await import('../web/engine/free_world.js');
  for(const a of rows){a.appearance=peerAppearance(a.target);a.signature=JSON.stringify([a.appearance,a.target.life]);}
  view.sync(rows.map(a=>a.target));
+ // GPU checks render directly before the first simulation step. Admit
+ // the prepared originals as the live visibility pass would do.
+ for(const a of rows){
+  if(!a.g.userData.realistic||a.g.userData.fallbackMeshes)throw Error('Missing original crowd rig');
+  view.peerVisible(a,true);
+ }
  const rigs=rows.map(a=>a.g.userData.realistic),buffers=new Set(),clips=new Set(),skeletons=new Set();
  let logicalBytes=0;
  for(const r of rigs){
