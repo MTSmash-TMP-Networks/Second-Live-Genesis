@@ -46,7 +46,7 @@ const manifests=new Map([
  [prefix+'service-models/manifest.json',{files:[record(fuel),record(workshop)]}],
  [prefix+'vehicles/manifest.json',{files:[record(taxi)]}],
 ]);
-const missingManifests=[],manifestHits=new Map(),normalAssets=[fuel,workshop,taxi,grass];
+const missingManifests=[],retiredRequests=[],manifestHits=new Map(),normalAssets=[fuel,workshop,taxi,grass];
 // The built-in bus must not request the absent premium manifest, even when closest.
 const snapshot={spawn:[0,0,0],serviceStation:{origin:[4,0,0]},vehicles:[
  {id:'bus-1',kind:'suv',assetModel:'city-shuttle',publicBus:true,position:[2,0,0]},
@@ -55,6 +55,7 @@ const requestPlan=file=>({url:file.path,bytes:file.body.length,label:file.path.s
 let active=0,peakActive=0;
 const server=createServer((req,res)=>{
  const url=new URL(req.url,'http://fixture'),pathname=url.pathname;
+ if(pathname.startsWith(prefix+'residential/'))retiredRequests.push(pathname);
  // Match the production renderer's WebAssembly allowance (Meshopt/Rapier).
  res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'");
  if(pathname==='/bootstrap.js'||pathname==='/updater.js'){
@@ -144,12 +145,11 @@ try{
  assert.ok([...manifestHits.values()].every(hits=>hits===2),'Manifests must still be refreshed for a new plan');
  // The new foreground profile must include map-wide originals and avatars,
  // and the subsequent pass should hit HTTP cache even when the map is larger.
- const distantVilla=asset(prefix+'residential/residence-concept-png.glb',modelBytes('villa'));
- const pitch=asset(prefix+'residential/football-field-png.glb',modelBytes('football'));
+ const distantHouse=asset(prefix+'world-models/house-b-png.glb',modelBytes('house'));
+ const distantShop=asset(prefix+'world-models/shop-a-png.glb',modelBytes('shop'));
  const avatar=asset('/assets/avatars/data/ryan_smart.glb',modelBytes('avatar'));
  const bus=asset(prefix+'vehicles/school-bus.glb',modelBytes('bus'),{gzip:true});
- manifests.set(prefix+'world-models/manifest.json',{files:[]});
- manifests.set(prefix+'residential/manifest.json',{files:[record(distantVilla),record(pitch)]});
+ manifests.set(prefix+'world-models/manifest.json',{files:[record(distantHouse),record(distantShop)]});
  manifests.set(prefix+'vegetation/manifest.json',{models:{},files:[]});
  manifests.set('/engine/rocketbox_manifest.json',{models:[{file:'ryan_smart.glb',size:avatar.body.length}]});
  manifests.set('/engine/player_avatar_manifest.json',{models:[]});
@@ -161,16 +161,22 @@ try{
  manifests.set(prefix+'premium-vehicles/manifest.json',{files:premiumCars.map(record)});
  const oldManifest=manifests.get(prefix+'vehicles/manifest.json');
  manifests.delete(prefix+'vehicles/manifest.json');
+ // During an upgrade an old snapshot can still list all four retired rows.
+ const stale=['residence-deck','residence-terrace','residence-concept','football-field'].map(modelKey=>({
+  modelKey,kind:modelKey==='football-field'?'park':'house',bounds:[[0,0,0],[20,10,20]]}));
  const whole={...snapshot,vehicles:[snapshot.vehicles[0],{kind:'taxi',assetModel:'luxury-suv',position:[5,0,0]},
-  {kind:'sedan',assetModel:'grand-tourer',position:[900,0,800]}],scenery:[{kind:'house',modelKey:'residence-concept',bounds:[[900,0,900],[20,10,20]]},{kind:'park',modelKey:'football-field',bounds:[[1200,0,1200],[100,1,70]]}]};
+  {kind:'sedan',assetModel:'grand-tourer',position:[900,0,800]}],scenery:[...stale,
+  {kind:'house',modelKey:'house-b',bounds:[[900,0,900],[20,10,20]]},
+  {kind:'shop',modelKey:'shop-a',bounds:[[1200,0,1200],[12,8,12]]}]};
  const prepared=await page.evaluate(async snapshot=>{
   const h=globalThis.preloadTest,p=new h.module.WorldPreloader(),options=h.module.foregroundPreloadOptions();
   const plan=await p.plan(snapshot,options);await p.download(plan,options);await p.download(plan,options);
   return {urls:plan.map(x=>x.url),count:p.completed.size};
  },whole);
  assert.ok(!missingManifests.includes(prefix+'vehicles/manifest.json'),'Complete load must not attempt the removed vehicle manifest');
+ assert.deepEqual(retiredRequests,[],'Old scenery must not request the retired manifest or GLBs');
  manifests.set(prefix+'vehicles/manifest.json',oldManifest);
- for(const file of [distantVilla,pitch,avatar,bus,...premiumCars]){
+ for(const file of [distantHouse,distantShop,avatar,bus,...premiumCars]){
   assert.ok(prepared.urls.some(url=>url.startsWith(file.path+'?')),file.path);
   assert.equal(file.requests,1,'Full-world source must be in the browser cache');
  }

@@ -21,14 +21,7 @@ export function terrainHeight(doc,x,z){
  const {half:h,step:s,heights:a}=doc,n=Math.round(h*2/s)+1,rows=a.length/n;
  const u=Math.max(0,Math.min(n-1,(x+h)/s)),v=Math.max(0,Math.min(rows-1,(z+h)/s)),i=Math.min(n-2,Math.floor(u)),j=Math.min(rows-2,Math.floor(v)),f=u-i,g=v-j,k=j*n+i;
  const A=a[k],B=a[k+1],C=a[k+n],D=a[k+n+1];
- const base=(f+g<=1?A+(B-A)*f+(C-A)*g:D+(C-D)*(1-f)+(B-D)*(1-g))/100;
- const e=doc.estateGrade;if(!e)return base;
- const [cx,cz]=e.center,[ox,oz]=e.origin,[nx,nz]=e.size,d=e.step;
- const p=(z-cz-ox)/d,q=(cx-x-oz)/d;
- if(p<0||q<0||p>nx-1||q>nz-1)return base;
- const ix=Math.min(nx-2,Math.floor(p)),iz=Math.min(nz-2,Math.floor(q)),r=p-ix,t=q-iz,k2=iz*nx+ix,b=e.heights;
- const a0=b[k2],b0=b[k2+1],c0=b[k2+nx],d0=b[k2+nx+1];
- return Math.max(base,(r+t<=1?a0+(b0-a0)*r+(c0-a0)*t:d0+(c0-d0)*(1-r)+(b0-d0)*(1-t))/100);
+ return (f+g<=1?A+(B-A)*f+(C-A)*g:D+(C-D)*(1-f)+(B-D)*(1-g))/100;
 }
 export function frontierLine(points,value,column=1){
  for(let i=1;i<points.length;i++){

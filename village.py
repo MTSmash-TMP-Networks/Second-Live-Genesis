@@ -156,7 +156,7 @@ def local_solids(solid_rows,x0,z0,x1,z1):
 def overlap(a,s,b,t):
     return all(x<y+v and x+u>y for x,u,y,v in zip(a,s,b,t))
 
-def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
+def make_scenery(terrain=None,native_profiles=None):
     native_profiles=native_profiles or {}
     rows=[]
     for side,x in enumerate((-80,-50)):
@@ -172,12 +172,6 @@ def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
             rows.append({'id':f'building-{side}-{i}','kind':kind,'variant':variant,'modelKey':key,'fit':dict(fit),
                          'label':('MARKT' if side==0 else 'CAFE') if kind=='shop' else '',
                          'bounds':[[left,0,z-size[2]/2],size],'hp':100})
-    from residential_expansion import house_rows, pitch_row, clear_plot, residential_paths, install_estate_grade
-    from town_growth import reserved_lots
-    if terrain is not None:terrain.doc.pop('estateGrade',None)
-    additions=list(house_rows(native_profiles,terrain,[r['bounds'] for r in rows]+list(blocks)+list(reserved_lots(native_profiles)),saved_sites))
-    residential_paths(additions,terrain)
-    install_estate_grade(additions,terrain,native_profiles)
     rng=random.Random(41927)
     def tree(x,z):
         height=round(rng.uniform(7,12),2);width=round(rng.uniform(.65,1.15),2)
@@ -226,11 +220,8 @@ def make_scenery(terrain=None,native_profiles=None,blocks=(),saved_sites=None):
             b,s=row['bounds'];b[1]=round(terrain.height(b[0]+s[0]/2,b[2]+s[2]/2),4)
     # Do not renumber any trees when a native building has a deeper plot.
     # Only suppress scenery intersecting the actual native parcel.
-    rows.extend(additions)
-    if native_profiles:
-        occupied=[r['bounds'] for r in rows if r['kind']!='tree']+[b for r in additions for b in r.get('estateClearance',[])]
-        pitch=pitch_row(native_profiles)
-        if pitch and clear_plot(terrain,pitch['bounds']):occupied.append([pitch['bounds'][0],[pitch['bounds'][1][0],20.,pitch['bounds'][1][2]]])
+    if any(key in native_profiles for key in BUILDING_LAYOUT['village']):
+        occupied=[r['bounds'] for r in rows if r['kind']!='tree']
         rows=[r for r in rows if r['kind']!='tree' or not any(overlap(*r['bounds'],*box) for box in occupied)]
     return rows
 
@@ -252,14 +243,12 @@ class Village:
             saved={i:(hp,due) for i,hp,due in db.execute('SELECT id,hp,regrow_at FROM village_state')}
             wall_now=self.wall_clock()
             from free_terrain import clear_road_tree
-            db.execute('CREATE TABLE IF NOT EXISTS residential_sites(id TEXT PRIMARY KEY,x REAL NOT NULL,z REAL NOT NULL)')
-            sites={i:(x,z) for i,x,z in db.execute('SELECT id,x,z FROM residential_sites')}
-            for row in make_scenery(terrain,native_profiles,blocks,sites):
+            for row in make_scenery(terrain,native_profiles):
                 # Roadside clearance is deterministic and does not delete or
                 # reset the saved damage/regrowth data of existing tree IDs.
                 if terrain is not None and clear_road_tree(terrain.doc,row):continue
                 key=row['id'];b,s=row['bounds']
-                if row.get('fit',{}).get('nativeOnly') and not row['fit'].get('expansion'):
+                if row.get('fit',{}).get('nativeOnly'):
                     # Do not put an enlarged original building through an
                     # existing user construction outside the previous parcel.
                     side=int(key.split('-')[1]);center_z=b[2]+s[2]/2
@@ -273,11 +262,6 @@ class Village:
                     hp=-1 if any(overlap(b,s,*box) for box in blocks) else row['hp']
                     db.execute('INSERT INTO village_state(id,hp) VALUES(?,?)',(key,hp))
                 else:hp=saved[key][0]
-                if row.get('fit',{}).get('expansion'):
-                    # A blocked preferred plot in earlier versions stored -1
-                    # forever. Preserve damage, but activate the new clear plot.
-                    if hp<0:hp=100;db.execute('UPDATE village_state SET hp=100 WHERE id=?',(key,))
-                    db.execute('INSERT OR REPLACE INTO residential_sites VALUES(?,?,?)',(key,b[0],b[2]+s[2]/2))
                 if hp>=0:
                     row['hp']=hp;self.rows[key]=row
                     if row['kind']=='tree' and hp==0:

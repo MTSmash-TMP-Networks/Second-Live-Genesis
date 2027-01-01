@@ -1,4 +1,3 @@
-import {loadVerifiedModel} from './model_texture_loader.js';
 import {CurvedImpacts} from './curved_impact.js';
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
@@ -210,8 +209,7 @@ export class PublicParks {
   this.key=key;
   this.impacts.clear();restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
   for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
-  this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();if(o.userData.footballMaterial)o.material.dispose();});
-  this.footballGroup=null;
+  this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
   this.batches.clear();this.fixtures.clear();this.debris=null;
   this.lines=null;this.signs=[];this.root.clear();
   if(!rows.some(row=>row.kind==='beach')){
@@ -225,21 +223,7 @@ export class PublicParks {
     this.fixtures.set(part.id,{part,hp,labels:[]});
    }
    const group=new THREE.Group();group.name=row.label;this.root.add(group);
-   if(row.modelKey==='football-field'){
-    this.footballGroup={group,row,installed:false};
-    // Keep an actual visible signed pitch site even before the original
-    // file finishes downloading. The foundation is below the model's turf.
-    this.build(group,{...row,colliders:[]});
-    const [x,y,z,yaw]=row.sign||[row.position[0],0,row.bounds[0][2]+row.bounds[1][2],0];
-    const canvas=document.createElement('canvas');canvas.width=512;canvas.height=128;
-    const c=canvas.getContext('2d');c.fillStyle='#206741';c.fillRect(0,0,512,128);c.strokeStyle='#e7e9dd';c.lineWidth=7;c.strokeRect(6,6,500,116);
-    c.fillStyle='#fff';c.font='bold 54px sans-serif';c.textAlign='center';c.textBaseline='middle';c.fillText('FUSSBALLPLATZ',256,65,476);
-    const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
-    const sign=new THREE.Mesh(new THREE.PlaneGeometry(3.2,.8),new THREE.MeshStandardMaterial({map,side:THREE.DoubleSide,roughness:.8}));
-    sign.position.set(x,1.8,z);sign.rotation.y=yaw;group.add(sign);this.signs.push(sign);
-    for(const a of [-1.25,1.25]){const pole=new THREE.Mesh(this.cube,this.materials.metal);pole.scale.set(.09,1.8,.09);pole.position.set(x+a*Math.cos(yaw),.9,z-a*Math.sin(yaw));group.add(pole);}
-
-   }else if(row.kind==='beach'&&typeof window!=='undefined'){
+   if(row.kind==='beach'&&typeof window!=='undefined'){
     for(const type of Object.keys(beachFiles)){
      const parts=row.colliders.filter(part=>part.type===type);
      if(parts.length)pending.push(this.beach(group,type,parts));
@@ -253,41 +237,6 @@ export class PublicParks {
   if(this.barFracture)this.applyBarCuts();
   this.applyImpacts();
   this.beachReady=Promise.all(pending);
- }
- updateFootballRange(player,radius,force=false){
-  const entry=this.footballGroup;
-  if(!entry||typeof window==='undefined')return;
-  const [b,s]=entry.row.bounds;
-  const distance=Math.hypot(Math.max(b[0]-player.x,0,player.x-b[0]-s[0]),Math.max(b[2]-player.z,0,player.z-b[2]-s[2]));
-  entry.group.visible=distance<radius;
-  if(entry.installed||entry.loading||(entry.retryAt||0)>performance.now()||(!force&&distance>Math.min(radius+20,100)))return;
-  entry.loading=true;entry.error=null;
-  this.footballAsset??=(async()=>{
-   const base='/assets/polyhaven/residential/';
-   const response=await fetch(base+'manifest.json',{cache:'no-store'});
-   if(!response.ok)throw Error('Football manifest '+response.status);
-   const manifest=await response.json(),record=manifest.files?.find(f=>f.file==='football-field-png.glb'&&f.sha256===entry.row.modelHash);
-   if(!record)throw Error('Football model identity mismatch');
-   return (await loadVerifiedModel(base,record,[],{reliable:true})).scene;
-  })();
-  this.footballAsset.then(template=>{
-   if(this.footballGroup!==entry||entry.group.parent!==this.root)return;
-   const model=template.clone(true);model.position.set(...entry.row.position);
-   const parts=new Map(entry.row.colliders.map(p=>[p.node,p]));
-   model.traverse(o=>{
-    if(!o.isMesh)return;
-    o.receiveShadow=true;o.castShadow=o.name!=='pitch';
-    const part=parts.get(o.name);
-    if(!part)return;
-    o.material=o.material.clone();o.userData.footballMaterial=true;o.userData.baseTint=o.material.color.clone();
-    this.label(o,part);
-   });
-   entry.group.add(model);entry.installed=true;entry.loading=false;
-  }).catch(error=>{
-   console.warn('Football field could not load',error);
-   // Do not issue another download from every render frame.
-   entry.loading=false;entry.error=String(error.message||error);entry.failures=(entry.failures||0)+1;entry.retryAt=performance.now()+Math.min(60000,3000*2**Math.min(entry.failures-1,5));this.footballAsset=null;
-  });
  }
  barSign(group,bar){
   if(typeof document==='undefined')return;
@@ -340,7 +289,7 @@ export class PublicParks {
   const surface=(bounds,mat,y)=>{
    const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);
   };
-  if(row.kind==='park')surface(row.bounds,'lawn',row.modelKey==='football-field'?.012:.025);
+  if(row.kind==='park')surface(row.bounds,'lawn',.025);
   const shades=new Map(),posts=[];
   if(row.kind==='transit-stop'&&row.platform){
    const {position,board,yaw}=row.platform;

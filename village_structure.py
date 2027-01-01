@@ -28,9 +28,7 @@ def load_native_buildings(asset_root):
     """
     root=Path(asset_root)
     path=root/'native-buildings.json'
-    if not path.is_file():
-        from residential_expansion import load_profiles
-        return {'village':load_profiles(root)} if (root/'residential'/'manifest.json').is_file() else {}
+    if not path.is_file():return {}
     data=json.loads(path.read_text('utf8'))
     if data.get('format')!='second-live-native-buildings-v1':
         raise ValueError('Invalid native building profile format')
@@ -419,8 +417,6 @@ def load_native_buildings(asset_root):
             result['hospitalInterior']={'modules':bank,'layout':layout}
     if result['service'].get('hospital',{}).get('shell') and 'hospitalInterior' not in result:
         raise ValueError('Measured hospital shell requires its verified interior layout')
-    from residential_expansion import load_profiles
-    result['village'].update(load_profiles(root))
     return result
 
 def part_index(x,y,z):
@@ -890,7 +886,6 @@ def colliders_for(row):
     damage=row.get('damage',{})
     if damage.get(str(BURNED_OUT))==REMOVED:return
     for face,(bounds,parts) in enumerate(physical_faces(row)):
-        if row.get('fit',{}).get('expansion') and face==0:continue
         if not any(damage.get(str(p['index']),0)>=REMOVED for p in parts):
             yield cut_building_openings({'id':row['id']+':solid:'+str(face),'kind':'building-solid','hp':100,'bounds':bounds},row,face)
         else:

@@ -365,22 +365,6 @@ export class NatureSurface{
   }
   g.setAttribute('natureBlend',new THREE.Float32BufferAttribute(visual?visual.blend:blend,2));
   this.ground.geometry=g;this.ground.material=this.groundMaterial;this.ground.receiveShadow=true;
-  const estate=doc.estateGrade;
-  if(estate){
-   // Static, independently culled patch. Its vertices follow the exact
-   // physics grid; authored driveway and lawn surfaces sit above the fill.
-   const [cx,cz]=estate.center,[ox,oz]=estate.origin,[nx,nz]=estate.size,d=estate.step;
-   const pos=[],uv=[],colors=[],blend=[],idx=[];
-   for(let j=0;j<nz;j++)for(let i=0;i<nx;i++){
-    const x=cx-oz-j*d,z=cz+ox+i*d,y=estate.heights[j*nx+i]/100;
-    pos.push(x,y-.055,z);uv.push((x+doc.half)/5,(z+doc.half)/5);colors.push(.88,.88,.86);blend.push(0,0);
-    if(i<nx-1&&j<nz-1){const k=j*nx+i;idx.push(k,k+nx,k+1,k+1,k+nx,k+nx+1);}
-   }
-   const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
-   geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geo.setAttribute('natureBlend',new THREE.Float32BufferAttribute(blend,2));geo.setIndex(idx);geo.computeVertexNormals();geo.computeBoundingSphere();
-   const mesh=new THREE.Mesh(geo,this.groundMaterial);mesh.name='Surveyed villa grade';mesh.receiveShadow=true;this.details.add(mesh);
-  }
-
   this.trailMask=roadTrailMask(doc,roads.filter(r=>!r.town));
   this.updateTrails(this.townLots||[]);
   if(doc.roads?.length){

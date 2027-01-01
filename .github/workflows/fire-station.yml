@@ -7,8 +7,6 @@ on:
       - 'free_world.py'
       - 'free_traffic.py'
       - 'public_parking.py'
-      - 'residential_expansion.py'
-      - 'optional-residential/**'
       - 'web/engine/fire_station.js'
       - 'tests/test_fire_station.py'
       - 'scripts/fire_station_smoke.mjs'

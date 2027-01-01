@@ -3,7 +3,7 @@
 const MiB=1024*1024;
 export const WORLD_PRELOAD_LIMITS=Object.freeze({radius:55});
 const PREFIX='/assets/polyhaven/',AVATARS='/assets/avatars/data/';
-const manifestPaths=Object.freeze({service:PREFIX+'service-models/manifest.json',world:PREFIX+'world-models/manifest.json',vehicles:PREFIX+'vehicles/manifest.json',premium:PREFIX+'premium-vehicles/manifest.json',nature:PREFIX+'nature/manifest.json',residential:PREFIX+'residential/manifest.json',vegetation:PREFIX+'vegetation/manifest.json',avatars:'/engine/rocketbox_manifest.json',playerAvatars:'/engine/player_avatar_manifest.json',npcOverrides:'/assets/avatars/data/npc-overrides.json'});
+const manifestPaths=Object.freeze({service:PREFIX+'service-models/manifest.json',world:PREFIX+'world-models/manifest.json',vehicles:PREFIX+'vehicles/manifest.json',premium:PREFIX+'premium-vehicles/manifest.json',nature:PREFIX+'nature/manifest.json',vegetation:PREFIX+'vegetation/manifest.json',avatars:'/engine/rocketbox_manifest.json',playerAvatars:'/engine/player_avatar_manifest.json',npcOverrides:'/assets/avatars/data/npc-overrides.json'});
 export function abortError(){return new DOMException('Laden abgebrochen','AbortError');}
 export function checkAbort(signal){if(signal?.aborted)throw signal.reason?.name==='AbortError'?signal.reason:abortError();}
 export function nextPaint(signal){
@@ -53,7 +53,7 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,ra
  if(snapshot?.hospital&&stationNear(snapshot.hospital,spawn,serviceRadius))service.add('hospital');
  if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=serviceRadius)service.add('tow-truck');
  if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=serviceRadius)service.add('ambulance');
- for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=publicRadius&&(completeWorld?/^(house-[ab]|shop-[ab]|residence-(deck|terrace|concept))$/:/^(house-[ab]|shop-[ab])$/).test(row.modelKey||''))world.add(row.modelKey);
+ for(const row of snapshot?.scenery||[])if(/^(house|shop)-[ab]$/.test(row.modelKey||'')&&boundsDistance(row.bounds,spawn)<=publicRadius)world.add(row.modelKey);
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
@@ -84,10 +84,10 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
  };
  for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',needs.world,'world-models']])for(const key of keys){
   const local=key==='ambulance'&&type==='service'&&manifests.service?.medical?.silverado;
-  const residential=key.startsWith('residence-'),manifest=residential?manifests.residential:manifests[type];
+  const manifest=manifests[type];
   const file=key+'-png.glb',e=local?.file==='silverado.glb'?local:modelRecord(manifest,file);
   if(!e)throw Error('Originalmodell fehlt im Build: '+key);
-  addModel(residential?'residential':folder,manifest,e,key,type==='service'?0:2);
+  addModel(folder,manifest,e,key,type==='service'?0:2);
  }
  for(const {model,premium} of needs.cars){
   const manifest=manifests[premium?'premium':'vehicles'];
@@ -100,11 +100,6 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
   // Furniture, construction parts and hospital modules share the world
   // manifest. Download their originals once, before the first movement.
   for(const record of manifests.world?.files||[])if(/^(prop-|hospital-|construction-).*?-png\.glb$/.test(record.file))addModel('world-models',manifests.world,record,record.file,2);
-  if(snapshot.scenery?.some(r=>r.modelKey==='football-field')){
-   const record=modelRecord(manifests.residential,'football-field-png.glb');
-   if(!record)throw Error('Originalmodell fehlt im Build: Fußballplatz');
-   addModel('residential',manifests.residential,record,'Fußballplatz',2);
-  }
   if(snapshot.scenery?.some(r=>r.kind==='beach'))for(const file of ['tiki-bar.glb?v=bae1973c678a','lounger.glb?v=38c3f339f1e7','umbrella.glb?v=a6e0fb69f0b3'])add(PREFIX+'beach/'+file,null,'Strand · '+file.split('?')[0],2);
   if(snapshot.vehicles?.some(r=>r.publicBus))add(PREFIX+'vehicles/school-bus.glb?v=59f9c1f65806',null,'Schulbus',1);
   // These two pinned files are delivered directly by Docker/Debian, outside
@@ -297,7 +292,7 @@ export class WorldPreloader{
   if(needs.cars.some(c=>c.premium))kinds.push('premium');if(needs.cars.some(c=>!c.premium))kinds.push('vehicles');
   // The retired vehicle catalog is absent in current builds. School bus and
   // TITAN have pinned standalone URLs; only actual legacy cars need its manifest.
-  if(completeWorld)for(const kind of ['world','residential','vegetation','avatars','playerAvatars','npcOverrides'])if(!kinds.includes(kind))kinds.push(kind);
+  if(completeWorld)for(const kind of ['world','vegetation','avatars','playerAvatars','npcOverrides'])if(!kinds.includes(kind))kinds.push(kind);
   const manifests={};
   // Small manifests are revalidated for every preparation. Cache warming
   // uses exactly the URL later requested by the existing model loaders.

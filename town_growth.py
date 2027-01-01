@@ -268,8 +268,6 @@ class TownGrowth:
         fixed = [self.block_bounds(b) for b in w.blocks.values()]
         fixed.extend(b['bounds'] for b in w.village.structure.rows.values())
         fixed.extend(b['visualBounds'] for b in w.village.structure.rows.values() if b.get('visualBounds'))
-        from residential_expansion import path_segments
-        fixed.extend(box for b in w.village.rows.values() for p in b.get('estatePaths',[]) for box in path_segments(p))
         fixed.extend(b['bounds'] for b in [w.medical.station, w.village.construction, w.police_station,
                     w.fire_station, w.traffic.service.station if w.traffic.service else None] if b)
         for key, spec in LOTS.items():
