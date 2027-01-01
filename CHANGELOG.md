@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.8
+
+- Remove the background model transfer rate cap (2 MiB/s), fixed parallel download caps, and per-pass file/byte limits. Start all selected unique downloads through the browser's connection scheduler.
+- Stream public asset files via socket sendfile, preserving full bytes, SHA-256 ETags and HTTP cache validation without an entire file allocation per request.
+- NPC original model transfers are no longer limited to three; keep serial rig/GLB preparation, GPU residency budgets, cache quota and stalled-transfer recovery intact.
+
 ## 0.17.7
 
 - Originalmodelle: Fortschritts- und Zeitlimits für GLB-Transfers und Dekodierung; direkte Wiederholung nach blockiertem Browsercache.

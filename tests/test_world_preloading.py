@@ -319,10 +319,14 @@ class PublicAssetCacheHTTPTest(unittest.TestCase):
                     with urllib.request.urlopen(url) as normal:
                         normal_body, normal_etag = normal.read(), normal.headers['ETag']
                     warm_request = urllib.request.Request(url, headers={'X-SecondLive-Preload': 'background'})
-                    with urllib.request.urlopen(warm_request) as warm:
-                        self.assertEqual(warm.read(), normal_body)
-                        self.assertEqual(warm.headers['ETag'], normal_etag)
-                        self.assertEqual(warm.headers['Cache-Control'], cache)
+                    # No pacing sleeps for either type of transfer. Wrap only
+                    # the server module's clock; do not time CI wall clock.
+                    with patch.object(server, 'time', Mock(wraps=server.time)) as clock:
+                        with urllib.request.urlopen(warm_request) as warm:
+                            self.assertEqual(warm.read(), normal_body)
+                            self.assertEqual(warm.headers['ETag'], normal_etag)
+                            self.assertEqual(warm.headers['Cache-Control'], cache)
+                        clock.sleep.assert_not_called()
                     with urllib.request.urlopen(base + '/assets/polyhaven/service-models/manifest.json') as manifest:
                         self.assertEqual(manifest.headers['Cache-Control'], 'no-store')
                     with urllib.request.urlopen(base + '/assets/brand/' + logo_name) as image:

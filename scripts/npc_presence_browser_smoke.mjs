@@ -78,6 +78,27 @@ try{
   assert.equal((await concurrent.evaluate(()=>window.npcFrame())).error,0);
  }finally{release();await concurrent.close();}
  console.log('Slow NPC network transfer no longer blocks another original NPC model.');
+ // Hold the first three distinct transfers. The fourth must start before
+ // any of them completes (the old three-request network pool blocks here).
+ const many=await browser.newPage({viewport:{width:480,height:480}});
+ const additional=[14,15].map(model=>({...original,model,scope:'village',file:original.file.replace('npc-26-',`npc-${model}-`)}));
+ let unblock;const held=new Promise(r=>{unblock=r;});const requested=new Set();
+ const all=[original,other,...additional];
+ await many.route('**/npc-overrides.json',route=>route.fulfill({json:{...manifest,models:all}}));
+ for(const entry of all)await many.route('**/'+entry.file+'*',async route=>{
+  requested.add(entry.model);if(entry.model!==15)await held;
+  await route.fulfill({contentType:'model/gltf-binary',body:bytes});
+ });
+ try{
+  await many.goto('http://127.0.0.1:'+server.address().port+'/index.html');
+  await many.evaluate(()=>window.npcMore());
+  await many.waitForFunction(()=>window.extraNpcStatus?.()[1].status==='ready',{},{timeout:20000});
+  assert.equal(requested.size,4);
+  assert.equal((await many.evaluate(()=>window.npcStatus()))[0].status,'loading');
+  unblock();
+  await many.waitForFunction(()=>[...window.npcStatus(),...window.extraNpcStatus()].every(a=>a.status==='ready'),{},{timeout:25000});
+ }finally{unblock();await many.close();}
+ console.log('Four distinct original NPC downloads start concurrently; GPU preparation remains independent.');
 
 
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

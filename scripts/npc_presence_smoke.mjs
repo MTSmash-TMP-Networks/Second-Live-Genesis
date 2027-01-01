@@ -246,8 +246,8 @@ assert.ok(visible(normal));
 const far=Array.from({length:41},(_,i)=>({detail:true,g:{userData:{realisticStatus:'ready'}},target:{slot:-1000-i,position:[45+i*.1,0,0]}}));
 const close={detail:false,target:{slot:-108,position:[0,0,1]}};
 assert.ok(selectDetailedActors([...far,close],{x:0,z:0},{npcRadius:90,npcHighRadius:19,npcHighCount:2}).includes(close),'distant retained avatars must not starve nearby ones');
-// Actual scheduler: one stalled model must leave slots for nearby people,
-// but the number of promoted in-flight people cannot exceed three.
+// Actual scheduler: a stalled model must not hold back nearby identities;
+// the GPU work queue still serializes parsing and preparation.
 const promoted=[];
 const candidates=[30,6,3,12].map((x,i)=>({detail:i===0,g:{userData:{realisticStatus:i===0?'loading':undefined}},
  target:{slot:-800-i,position:[x,0,0]}}));
@@ -256,7 +256,7 @@ scheduler.peers=new Map(candidates.map(a=>[a.target.slot,a]));
 scheduler.performance=WORLD_PERFORMANCE_PROFILES[0];scheduler.detailAt=-Infinity;scheduler.upgradeAt=-Infinity;
 scheduler.replacePeerDetail=(a,detail)=>{a.detail=detail;a.g.userData.realisticStatus=detail?'loading':undefined;promoted.push(a.target.position[0]);};
 for(const now of [0,450,900,1350])scheduler.preparePeerDetails({x:0,z:0},now);
-assert.deepEqual(promoted,[3,6]);
+assert.deepEqual(promoted,[3,6,12]);
 candidates[1].g.userData.realisticStatus='ready';
 scheduler.preparePeerDetails({x:0,z:0},1800);
 assert.deepEqual(promoted,[3,6,12]);

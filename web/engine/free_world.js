@@ -911,10 +911,8 @@ export class FreeWorldView{
    }else essentialReadyAt=null;
    if(now-started>(fullWorld?300000:120000))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
    const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
-   if(actors.filter(a=>a.g.userData.realisticStatus==='loading').length<3){
-    const a=actors.find(a=>foregroundAvatarStatus(a)==='loading'&&a.g.userData.realisticStatus!=='loading'&&now>=(a.g.userData.realisticRetryAt||0));
-    if(a)this.replacePeerDetail(a,true);
-   }
+   const a=actors.find(a=>foregroundAvatarStatus(a)==='loading'&&a.g.userData.realisticStatus!=='loading'&&now>=(a.g.userData.realisticRetryAt||0));
+   if(a)this.replacePeerDetail(a,true);
    // Preserve the full renderer profile. These calls prepare visibility and
    // shader state around the spawn; they do not advance a player session.
    this.updateSky(now,player,false);this.village.updateRange(player,this.viewRange?.radius||radius);
@@ -1586,11 +1584,9 @@ export class FreeWorldView{
    !['ready','loading'].includes(a.g.userData.realisticStatus)&&now-a.detailDemandAt>=1800||
    a.detailOutsideAt!=null&&now-a.detailOutsideAt>=NPC_MODEL_RELEASE_MS));
   if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
-  // Preserve the bounded GPU/rig budget even if the set of ready models
-  // differs from the current priority list; retry an existing slot freely.
+  // Model bytes are acquired independently of the serial rig/GPU queue.
+  // Do not block a new identity because other transfers are still running.
   const pending=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='loading');
-  const loading=actors.filter(a=>a.detail&&a.g.userData.realisticStatus==='loading').length+Number(!!pending);
-  if(loading>=3)return;
   // At most one extra original rig being prepared. Failed stages contain
   // only transforms (no placeholder meshes) and don't starve other actors.
   if(!pending){

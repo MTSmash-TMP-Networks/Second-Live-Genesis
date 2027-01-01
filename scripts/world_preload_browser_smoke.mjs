@@ -115,7 +115,7 @@ try{
  const metrics=()=>page.evaluate(()=>({progress:document.getElementById('world-loading-progress').position,busy:document.getElementById('world-loading').getAttribute('aria-busy')}));
  const waitResult=name=>page.waitForFunction(key=>globalThis.preloadTest[key]!=null,name,{timeout:10000});
 
- // Actual manifest parsing, streamed bytes, bounded parallelism and native cache.
+ // Actual manifest parsing, streamed bytes, browser-managed parallelism and native cache.
  const cold=await page.evaluate(async snapshot=>{
   const h=globalThis.preloadTest,p=new h.module.WorldPreloader(),controller=new AbortController(),events=[];
   document.getElementById('start').focus();h.overlay.open('Free World vorbereiten',{cancel:()=>controller.abort()});
@@ -128,7 +128,7 @@ try{
  assert.ok(cold.events.every(row=>Math.abs(row.position-row.ratio)<1e-6),'The actual progress element must follow measured progress');
  assert.equal(cold.events.at(-1).completed,normalAssets.length);assert.equal(cold.events.at(-1).ratio,1);
  assert.ok(cold.completed.every(Number.isFinite),'Completed entries keep byte counts, never retained asset buffers');
- assert.equal(peakActive,2,'Foreground work must be bounded to two requests');
+ assert.ok(peakActive>2,'More than two foreground transfers must run concurrently');
  assert.equal(await visible('#world-loading'),false);assert.equal(await focused(),'start');
  for(const file of normalAssets){assert.equal(file.requests,1);assert.equal(file.bytesSent,file.body.length);}
  const warm=await page.evaluate(async snapshot=>{
