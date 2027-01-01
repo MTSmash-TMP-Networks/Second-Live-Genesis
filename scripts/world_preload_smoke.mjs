@@ -329,7 +329,7 @@ const game=source('game.js');
 const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
 const avatarStatusSource=between(source('engine/free_world.js'),'export function foregroundAvatarStatus(','export function worldRenderFar(').replace(/^export /,'');
 const prepareBody=between(source('engine/free_world.js'),' async prepareSpawn(',' async prepareResidentGraphics(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
-const prepareSource='(()=>{'+avatarStatusSource+';return ('+prepareBody+');})()';
+const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="function"?modelProgress:()=>0;'+avatarStatusSource+';return ('+prepareBody+');})()';
 {
  // Bring the nearest seated actors into the shader pass before driving.
  // A distant car must not lengthen the join, and Cancel must still work.
@@ -413,6 +413,15 @@ const prepareSource='(()=>{'+avatarStatusSource+';return ('+prepareBody+');})()'
  let done=false;const loading=prepare.call(view,{position:[0,0,0],needs:{completeWorld:true},onProgress:p=>progress.push(p)}).then(()=>done=true);
  await pause(5);beach.resolve();football.installed=true;await pause(100);assert.equal(done,false,'An actual pending NPC cannot pass the entry gate');
  actor.g.userData.realisticStatus='ready';await loading;assert.equal(done,true);assert.equal(progress.at(-1).ratio,1);
+ // Scale the clock so a progressing original crosses the former absolute
+ // five-minute preparation limit, while a post-join lease still expires.
+ actor.g.userData.realisticStatus='loading';
+ let clock=0,transfers=0,updates=0;
+ const progressing=new Function('selectDetailedActors','performance','modelProgress','return ('+prepareSource+');')(a=>a,{now(){clock+=110000;return clock;}},()=>transfers);
+ await progressing.call(view,{position:[0,0,0],needs:{completeWorld:true},onProgress:()=>{transfers++;if(++updates===5)actor.g.userData.realisticStatus='ready';}});
+ assert.ok(clock>300000&&updates>=5,'Slow progressing original preparation must finish');
+ actor.g.userData.realisticStatus='loading';clock=0;
+ await assert.rejects(progressing.call(view,{position:[0,0,0],needs:{completeWorld:true},maxWaitMs:90000,onProgress:()=>transfers++}),/Grafikvorbereitung dauert zu lange/);
  actor.g.userData.realisticStatus='fallback';actor.g.userData.realisticError='Original NPC unavailable';
  await assert.rejects(prepare.call(view,{position:[0,0,0],needs:{completeWorld:true}}),/Original NPC unavailable/);
 }

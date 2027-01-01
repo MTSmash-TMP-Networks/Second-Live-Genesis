@@ -191,6 +191,19 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
  assert.equal(f.calls.filter(r=>r.path===url).length,2);
 }
 {
+ // A GLB preloaded under its canonical URL is also the mandatory boot URL.
+ // The boot marker is a request header: the native cache key is unchanged.
+ const f=fixture(),canonical=url+'?v='+sha(payload).slice(0,12);
+ const boot={headers:{'X-SecondLive-Boot-Asset':'1'}};
+ await(await f.fetch(f.runtime,canonical)).arrayBuffer();await f.drain();
+ const reused=await f.fetch(f.make(),canonical,boot);
+ assert.equal(reused.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.deepEqual(new Uint8Array(await reused.arrayBuffer()),payload);
+ const key=f.runtime.key({hash:sha(payload),algorithm:'sha256'});
+ await f.cache.put(key,new Response(new Uint8Array(payload.length),{headers:{'Content-Length':String(payload.length),'X-SecondLive-Asset-Hash':sha(payload)}}));
+ assert.deepEqual(new Uint8Array(await(await f.fetch(f.make(),canonical,boot)).arrayBuffer()),payload);await f.drain();
+ assert.equal(f.calls.filter(r=>r.path===url).length,2,'A corrupt disk entry must be replaced');
+}
+{
  const player=assetManifestEntries('/engine/player_avatar_manifest.json',{models:[{file:'player-jason.glb',size:4,sha256:sha(payload)}]});
  assert.deepEqual(player.get('/assets/avatars/data/player-jason.glb'),{bytes:4,hash:sha(payload),algorithm:'sha256'});
 }

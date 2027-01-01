@@ -303,7 +303,7 @@ class AssetCacheRuntime{
   });
  }
  async respond(request,keepAlive=()=>{}){
-  const parsed=new URL(request.url),path=parsed.pathname,boot=parsed.searchParams.get('sl_boot')==='1';
+  const parsed=new URL(request.url),path=parsed.pathname,boot=parsed.searchParams.get('sl_boot')==='1'||request.headers.get('X-SecondLive-Boot-Asset')==='1';
   if(manifestPath(path)){
    const generation=this.manifestGeneration,response=await this.fetcher(request);await this.noteManifest(path,response,undefined,generation);return response;
   }

@@ -6,7 +6,7 @@ import {chromium,firefox} from 'playwright-core';
 
 const bundle=readFileSync(process.env.LIVE_MODEL_BUNDLE||'/tmp/live-model-loader.js');
 const worker=readFileSync(new URL('../web/asset-cache-worker.js',import.meta.url));
-const dir='/assets/polyhaven/world-models/',name='house-a-png.glb',next='house-b-png.glb';
+const dir='/assets/polyhaven/world-models/',name='house-a-png.glb',next='house-b-png.glb',traffic='traffic-light-png.glb';
 const tree={asset:{version:'2.0'},scene:0,scenes:[{nodes:[0]}],nodes:[{name:'Original house triangle',mesh:0}],
  meshes:[{primitives:[{attributes:{POSITION:0}}]}],buffers:[{byteLength:36}],
  bufferViews:[{buffer:0,byteLength:36,target:34962}],accessors:[{bufferView:0,componentType:5126,count:3,type:'VEC3',min:[0,0,0],max:[1,1,0]}]};
@@ -24,11 +24,17 @@ const server=createServer((req,res)=>{
  if(path==='/model-loader.js')return send('text/javascript',bundle);
  if(path==='/asset-cache-worker.js')return send('text/javascript',worker);
  if(path===dir+'manifest.json')return send('application/json',JSON.stringify({format:'world-models-v1',files:records}));
- if(path===dir+name||path===dir+next){
+ if(path===dir+name||path===dir+next||path===dir+traffic){
   requests.push({path,retry:url.searchParams.has('sl_retry')});
-  res.writeHead(200,{'Content-Type':'model/gltf-binary','Content-Length':glb.length,'Cache-Control':'no-store'});
+  res.writeHead(200,{'Content-Type':'model/gltf-binary','Content-Length':glb.length,'Cache-Control':path===dir+traffic?'public, max-age=31536000, immutable':'no-store','Vary':'Accept-Encoding'});
   if(path===dir+name&&!url.searchParams.has('sl_retry')){
    res.write(glb.subarray(0,20));stalled.add(res);res.on('close',()=>stalled.delete(res));return;
+  }
+  if(path===dir+traffic){
+   let offset=0;const timer=setInterval(()=>{
+    if(offset===glb.length){clearInterval(timer);res.end();return;}
+    const end=Math.min(glb.length,offset+Math.ceil(glb.length/10));res.write(glb.subarray(offset,end));offset=end;
+   },350);res.on('close',()=>clearInterval(timer));return;
   }
   res.end(glb);return;
  }
@@ -56,6 +62,27 @@ try{
  assert.deepEqual(requests.filter(r=>r.path===dir+name).map(r=>r.retry),[false,true]);
  assert.deepEqual(requests.filter(r=>r.path===dir+next).map(r=>r.retry),[false]);
  assert.deepEqual(errors,[]);
+ // The browser's native HTTP cache must avoid a duplicate download even
+ // when the optional service worker / persistent cache is unavailable.
+ const native=await browser.newContext({serviceWorkers:'block'});
+ const modelPage=await native.newPage();
+ await modelPage.goto('http://127.0.0.1:'+server.address().port+'/');
+ const nativeStatus=await modelPage.evaluate(async({dir,record})=>{
+  const {loadVerifiedModel}=await import('/model-loader.js');
+  const start=performance.now();
+  // Actual slowly streamed GLB; the previous 3x timeout would fail.
+  const g=await loadVerifiedModel(dir,record,[],{timeout:1000,reliable:true});
+  const elapsed=performance.now()-start;
+  // Simulate foreground preload and second preparation from identical URL.
+  const response=await fetch(dir+record.file+'?v='+record.sha256.slice(0,12));
+  if((await response.arrayBuffer()).byteLength!==record.bytes)throw Error('Incorrect native cache body');
+  const again=await loadVerifiedModel(dir,record,[],{timeout:1000,reliable:true});
+  return {elapsed,mode:g.scene.userData.textureMode,second:again.scene.userData.textureMode};
+ },{dir,record:{file:traffic,bytes:glb.length,sha256:hash}});
+ assert.ok(nativeStatus.elapsed>3000,JSON.stringify(nativeStatus));
+ assert.equal(nativeStatus.mode,'PNG');assert.equal(nativeStatus.second,'PNG');
+ assert.equal(requests.filter(r=>r.path===dir+traffic).length,1,'Original model must reuse the preloaded native cache URL');
+ await native.close();
  console.log(kind+': stalled original GLB via active service worker recovered; concurrent healthy original decoded unchanged.');
 }finally{
  await browser?.close();for(const res of stalled)res.destroy();server.closeAllConnections();await new Promise(r=>server.close(r));

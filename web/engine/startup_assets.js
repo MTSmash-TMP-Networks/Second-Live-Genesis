@@ -26,7 +26,7 @@ export function startupProgress(label,{loaded,total}){
 }
 // A slow but advancing response is healthy. Bound inactivity and the total
 // transfer independently, and cancel the original stream before retrying.
-async function fetchDecoded(url,decode,{fetcher,cache,inactivityMs,totalMs,onProgress,maxBytes=96*MiB}){
+async function fetchDecoded(url,decode,{fetcher,cache,inactivityMs,totalMs,onProgress,maxBytes=96*MiB,headers}){
  const controller=new AbortController();
  let idleTimer,totalTimer,reader=null,loaded=0,total=null,finished=false,lastReport=-Infinity;
  let fail;
@@ -39,9 +39,9 @@ async function fetchDecoded(url,decode,{fetcher,cache,inactivityMs,totalMs,onPro
  };});
  const touch=()=>{clearTimeout(idleTimer);idleTimer=setTimeout(()=>fail('Kein Ladefortschritt seit '+Math.round(inactivityMs/1000)+' s'),inactivityMs);};
  const report=(force=false)=>{const now=performance.now();if(force||now-lastReport>=250){lastReport=now;onProgress({loaded,total});}};
- touch();totalTimer=setTimeout(()=>fail('Gesamtes Ladezeitlimit erreicht'),totalMs);
+ touch();if(Number.isFinite(totalMs))totalTimer=setTimeout(()=>fail('Gesamtes Ladezeitlimit erreicht'),totalMs);
  const consume=(async()=>{
-  const response=await fetcher(url,{cache,credentials:'same-origin',signal:controller.signal});
+  const response=await fetcher(url,{cache,credentials:'same-origin',signal:controller.signal,...(headers?{headers}:{})});
   if(controller.signal.aborted)throw Error('Laden abgebrochen');
   if(!response.ok)throw Error('HTTP '+response.status);
   const advertised=response.headers.get('Content-Length');
@@ -88,9 +88,12 @@ async function fetchDecoded(url,decode,{fetcher,cache,inactivityMs,totalMs,onPro
   if(!finished){controller.abort();reader?.cancel().catch(()=>{});}
  }
 }
-export async function startupFetch(url,decode,{label=url,attempts=2,timeoutMs,inactivityMs=timeoutMs??30000,totalMs=timeoutMs??180000,delayMs=650,firstCache='no-store',bootAsset=false,fetcher=(...args)=>fetch(...args),onRetry=()=>{},onProgress=()=>{},maxBytes}={}){
+export async function startupFetch(url,decode,{label=url,attempts=2,timeoutMs,inactivityMs=timeoutMs??30000,totalMs=timeoutMs??180000,delayMs=650,firstCache='no-store',bootAsset=false,canonicalBoot=false,fetcher=(...args)=>fetch(...args),onRetry=()=>{},onProgress=()=>{},maxBytes}={}){
  for(let attempt=0;;attempt++){
-  try{return await fetchDecoded(bootAsset?startupAssetURL(url,attempt>0):url,blob=>decode(new Response(blob)),{fetcher,cache:attempt===0?firstCache:'no-store',inactivityMs,totalMs,onProgress,maxBytes});}
+  // Keep the preloaded content-versioned URL on the first attempt so the
+  // native HTTP cache also works without a worker or when its writes are busy.
+  const canonical=bootAsset&&canonicalBoot&&attempt===0;
+  try{return await fetchDecoded(bootAsset&&!canonical?startupAssetURL(url,attempt>0):url,blob=>decode(new Response(blob)),{fetcher,cache:attempt===0?firstCache:'no-store',inactivityMs,totalMs,onProgress,maxBytes,headers:canonical?{'X-SecondLive-Boot-Asset':'1'}:undefined});}
   catch(error){
    if(attempt+1>=attempts)throw explain(label,error);
    onRetry(attempt+1,startupError(error));await sleep(delayMs);

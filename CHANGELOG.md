@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.15
+
+- Verhindert erneute GLB-Downloads durch unterschiedliche Vorlade- und Modell-URLs; Integritätsprüfung des lokalen Caches bleibt erhalten.
+- Fortschreitende GLB-Übertragungen laufen ohne starres Gesamtzeitlimit. Inaktivität, falsche Dateigröße und Dekodierfehler bleiben begrenzt; Fortschritt verlängert nur die erste Weltvorbereitung, nicht den Beitritts-Timeout.
+
 ## 0.17.14
 
 - Adaptive parallele Free-World-Downloads (12–24 regulär, 6–12 bei langsamer Verbindung/Datensparmodus), mit Rücknahme erfolgloser Steigerungen und sichtbarer Anzahl offener Anfragen.
