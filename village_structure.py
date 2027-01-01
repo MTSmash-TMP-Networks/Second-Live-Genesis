@@ -712,6 +712,15 @@ def room_door_poses(row):
     for i,part in enumerate(obstacles):
         if not part['node'].endswith('_Leaf'):continue
         b,s=part['bounds']
+        if part.get('garage'):
+            key=row['id']+':native-interior:'+str(i)
+            closed=interior_box(row,part['bounds'])
+            common={'id':key,'building':row['id'],'kind':'building-solid','nativeInterior':True,
+                    'node':part['node'],'hp':100,'garage':True,'label':'Garagentor',
+                    'triggers':[closed],'floor':closed[0][1]}
+            yield key,({**common,'bounds':closed,'open':False,'doorLeaf':True},
+                       {**common,'bounds':interior_box(row,part['openBounds']),'open':True})
+            continue
         hinge=part.get('hinge')
         if hinge is None:
             # Existing banks describe the same two kits without hinge origins.

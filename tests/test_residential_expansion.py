@@ -22,6 +22,64 @@ class ResidentialExpansionTests(unittest.TestCase):
         self.structure=self.world.village.structure
         self.houses=[r for r in self.structure.rows.values() if r.get('fit',{}).get('expansion')]
 
+    def test_villa_gates_real_driveway_and_parking(self):
+        import math
+        from free_traffic import vehicle_solid_intersects
+        from vehicle_service import parked_in
+        from free_world import CaptureError
+        w=self.world
+        villa=next(r for r in self.houses if r['modelKey']=='residence-concept')
+        b,size=villa['bounds'];cx=b[0]+size[0]/2;cz=b[2]+size[2]/2
+        gates=list(villa['roomDoors'])
+        self.assertEqual(len(gates),2)
+        car=next(c for c in w.traffic.cars.values() if c['kind']=='sedan')
+        bays=[p for p in w.residential_parking if p['kind']=='garage']
+        self.assertEqual(len(bays),2)
+        self.assertTrue(all(bay in w.traffic.service.parking for bay in bays))
+        local=lambda x,z:[cx-z,cz+x]
+        point=lambda x,z:[x,w.terrain.height(x,z)+.085,z]
+        actor={'edit_at':0.,'position':[0,0,0]}
+        for key,bay,lx in zip(gates,bays,(-2.044,2.039)):
+            door=villa['roomDoors'][key];closed=door['bounds']
+            x,z=local(lx,-15.35);at_gate=point(x,z)
+            self.assertTrue(vehicle_solid_intersects(at_gate,math.pi/2,door,car))
+            actor['position']=[x-2.,w.terrain.height(x-2.,z),z]
+            self.assertEqual(w.toggle_village_door(actor,{'id':key},1.+actor['edit_at']),'Garagentor geoeffnet')
+            leaf=villa['roomDoors'][key];self.assertTrue(leaf['open'])
+            self.assertFalse(vehicle_solid_intersects(at_gate,math.pi/2,leaf,car))
+            self.assertGreater(closed[1][1],2.)
+            # Other gate remains independent.
+            if key==gates[0]:self.assertFalse(villa['roomDoors'][gates[1]]['open'])
+            # Closing while a vehicle is in the aperture must be rejected.
+            previous=car['position'][:];previous_yaw=car['yaw']
+            car.update(position=at_gate,yaw=math.pi/2)
+            with self.assertRaisesRegex(CaptureError,'Garagentor durch Fahrzeug blockiert'):
+                w.toggle_village_door(actor,{'id':key},1.+actor['edit_at'])
+            self.assertTrue(villa['roomDoors'][key]['open'])
+            # Closed with vehicle wholly inside: legal parking, no collision.
+            car.update(position=point(bay['position'][0],bay['position'][2]),yaw=math.pi/2)
+            self.assertIs(parked_in(car,w.traffic.service.parking),bay)
+            self.assertEqual(w.toggle_village_door(actor,{'id':key},1.+actor['edit_at']),'Garagentor geschlossen')
+            self.assertFalse(vehicle_solid_intersects(car['position'],car['yaw'],villa['roomDoors'][key],car))
+            car.update(position=previous,yaw=previous_yaw)
+            self.assertEqual(w.toggle_village_door(actor,{'id':key},1.+actor['edit_at']),'Garagentor geoeffnet')
+        # Actual default sedan can traverse the complete road connector,
+        # original uphill drive, courtyard and both independently opened bays.
+        static=list(w.traffic.static(w))
+        approach=villa['estatePaths'][0]['points']+[local(*p) for p in
+                    [(-12.15,16),(-12.,-6.5),(-11.5,-8.5),(-10.,-10.),(-8.,-10.5),(-5.4,-10.5)]]
+        for lx in (-2.044,2.039):
+            route=approach+[local(lx-1.6,-10.9),local(lx,-12.5),local(lx,-18.19)]
+            for a,c in zip(route,route[1:]):
+                dist=math.dist(a,c);n=math.ceil(dist/.25);yaw=math.atan2(c[0]-a[0],c[1]-a[1])
+                last=None
+                for i in range(n+1):
+                    x,z=[a[j]+(c[j]-a[j])*i/n for j in range(2)];pos=point(x,z)
+                    if last is not None:self.assertLessEqual(abs(pos[1]-last),dist/n*.60+.015,(a,c,i))
+                    last=pos[1]
+                    self.assertFalse([p['id'] for p in static if vehicle_solid_intersects(pos,yaw,p,car)],(a,c,i))
+        self.assertEqual(sum(pair[0].get('garage',False) for pair in self.structure.room_doors.values()),2)
+
     def test_sites_and_shared_interaction_damage_repair(self):
         self.assertEqual(len(self.houses),3)
         field=self.world.village.rows['football-field']

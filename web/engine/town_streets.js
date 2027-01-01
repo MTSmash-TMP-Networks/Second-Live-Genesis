@@ -20,7 +20,7 @@ export function withTownStreets(base,townGrowth,parking){
  for(const bay of parking||EMPTY){
   const [[x,,z],[w,,d]]=bay.bounds,p=prior?.[base.length+count];
   count++;
-  if(p?.kind!=='parking'||p.x!==x+w/2||p.z!==z+d/2||p.w!==w||p.d!==d||p.yaw!==bay.yaw)same=false;
+  if(p?.kind!=='parking'||p.x!==x+w/2||p.z!==z+d/2||p.w!==w||p.d!==d||p.yaw!==bay.yaw||!!p.garage!==(bay.kind==='garage'))same=false;
  }
  if(!count)return base;
  if(same&&prior.length===base.length+count)return prior;
@@ -31,7 +31,7 @@ export function withTownStreets(base,townGrowth,parking){
  }
  for(const bay of parking||EMPTY){
   const [[x,,z],[w,,d]]=bay.bounds;
-  rows.push({x:x+w/2,z:z+d/2,w,d,kind:'parking',yaw:bay.yaw});
+  rows.push({x:x+w/2,z:z+d/2,w,d,kind:'parking',yaw:bay.yaw,garage:bay.kind==='garage'});
  }
  combined.set(base,{rows});
  return rows;
@@ -162,7 +162,7 @@ export class TownStreets{
   const root=this.root=new THREE.Group();
   root.name='Residential streets';
   const finishes=[this.asphalt=streetMaterial(),new THREE.MeshStandardMaterial({roughness:.89}),roadPaint()];
-  const panels=streetBatches(rows);
+  const panels=streetBatches(rows.filter(r=>!r.garage));
   for(let i=0;i<panels.length;i++){
    const material=finishes[i],batch=panels[i];
    if(!batch.indices.length){material.dispose();continue;}
