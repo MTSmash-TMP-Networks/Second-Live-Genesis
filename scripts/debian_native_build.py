@@ -221,6 +221,18 @@ def stage_runtime() -> Path:
          assets / "avatars" / "data", ROOT / "bundled-npcs")
     step("bundle_player_avatars.py", ROOT / "optional-player-avatars",
          assets / "avatars" / "data", ROOT / "web" / "engine" / "player_avatar_manifest.json")
+    # Reuse only content-verified sidecars from the active runtime. Hardlinks
+    # are read-only here: the compressor publishes replacements atomically.
+    old_wire = RUNTIME / "web" / ".asset-wire"
+    new_wire = target / "web" / ".asset-wire"
+    if old_wire.is_dir() and not new_wire.exists():
+        def link_or_copy(src, dst):
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copy2(src, dst)
+        shutil.copytree(old_wire, new_wire, copy_function=link_or_copy)
+    step("compress_public_assets.py", target / "web")
     # The revision belongs to the prepared runtime, not a later checkout.
     if (ROOT / ".git").exists():
         revision = subprocess.check_output(

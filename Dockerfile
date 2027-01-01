@@ -158,6 +158,9 @@ RUN --mount=type=bind,source=optional-vehicles/medical,target=/tmp/medical \
     python /tmp/bundle_medical.py /tmp/medical /app/web/assets/polyhaven/service-models
 COPY --from=harbor-details /build/harbor/ /app/web/assets/polyhaven/harbor/
 COPY optional-beach/lounger.glb optional-beach/umbrella.glb optional-beach/tiki-bar.glb /app/web/assets/polyhaven/beach/
+# Prepare lossless HTTP transport representations outside public asset routes.
+COPY scripts/compress_public_assets.py /tmp/compress_public_assets.py
+RUN python -u /tmp/compress_public_assets.py /app/web && rm /tmp/compress_public_assets.py
 ARG SECOND_LIVE_REVISION=local
 LABEL org.opencontainers.image.revision=${SECOND_LIVE_REVISION}
 ENV SECOND_LIVE_REVISION=${SECOND_LIVE_REVISION}

@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'server.py'
+      - 'scripts/compress_public_assets.py'
+      - 'Dockerfile'
+      - 'scripts/debian_native_build.py'
       - 'free_world.py'
       - 'web/free-world-transport.js'
       - 'web/game.js'
@@ -17,6 +20,9 @@ on:
     branches: [main]
     paths:
       - 'server.py'
+      - 'scripts/compress_public_assets.py'
+      - 'Dockerfile'
+      - 'scripts/debian_native_build.py'
       - 'free_world.py'
       - 'web/free-world-transport.js'
       - 'web/game.js'

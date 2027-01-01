@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {gzipSync} from 'node:zlib';
 import {createServer} from 'node:http';
 import {fileURLToPath} from 'node:url';
 import {build} from 'esbuild';
@@ -68,11 +69,11 @@ const server=createServer((req,res)=>{
  if(file){
   file.requests++;file.cookies.push(req.headers.cookie||'');
   if(file.alwaysFail||file.failFirst&&file.requests===1){res.writeHead(503,{'Cache-Control':'no-store'});res.end('Fixture retry');return;}
-  const etag='"'+file.sha256+'"',cacheControl=file.noStore?'no-store':'public, max-age=3600';
+  const raw=file.gzip?gzipSync(file.body):file.body,etag='"'+digest(raw)+'"',cacheControl=file.noStore?'no-store':'public, max-age=3600';
   if(req.headers['if-none-match']===etag){file.revalidations++;res.writeHead(304,{'ETag':etag,'Cache-Control':cacheControl});res.end();return;}
   active++;peakActive=Math.max(peakActive,active);
-  res.writeHead(200,{'Content-Type':pathname.endsWith('.png')?'image/png':'model/gltf-binary','Content-Length':file.body.length,'ETag':etag,'Cache-Control':cacheControl});
-  const middle=Math.ceil(file.body.length/2),head=file.body.subarray(0,middle),tail=file.body.subarray(middle);
+  res.writeHead(200,{'Content-Type':pathname.endsWith('.png')?'image/png':'model/gltf-binary','Content-Length':raw.length,'ETag':etag,'Cache-Control':cacheControl,...file.gzip?{'Content-Encoding':'gzip','X-SecondLive-Decoded-Length':file.body.length,'Vary':'Accept-Encoding'}:{}});
+  const middle=Math.ceil(raw.length/2),head=raw.subarray(0,middle),tail=raw.subarray(middle);
   file.bytesSent+=head.length;res.write(head);
   const timer=setTimeout(()=>{if(!res.destroyed){file.bytesSent+=tail.length;res.end(tail);}},file.holdFirst&&file.requests===1?5000:55);
   res.once('close',()=>{clearTimeout(timer);active--;if(!res.writableEnded)file.aborted++;});return;
@@ -144,7 +145,7 @@ try{
  const distantVilla=asset(prefix+'residential/residence-concept-png.glb',modelBytes('villa'));
  const pitch=asset(prefix+'residential/football-field-png.glb',modelBytes('football'));
  const avatar=asset('/assets/avatars/data/ryan_smart.glb',modelBytes('avatar'));
- const bus=asset(prefix+'vehicles/school-bus.glb',modelBytes('bus'));
+ const bus=asset(prefix+'vehicles/school-bus.glb',modelBytes('bus'),{gzip:true});
  manifests.set(prefix+'world-models/manifest.json',{files:[]});
  manifests.set(prefix+'residential/manifest.json',{files:[record(distantVilla),record(pitch)]});
  manifests.set(prefix+'vegetation/manifest.json',{models:{},files:[]});
@@ -154,7 +155,7 @@ try{
  // Match current Docker/Debian layout: only pinned bus/TITAN GLBs are
  // installed under vehicles/, and all regular cars use premium-vehicles/.
  const premiumCars=['luxury-suv','grand-tourer'].flatMap(model=>[0,1].map(lod=>
-  asset(prefix+'premium-vehicles/'+model+'-lod'+lod+'-png.glb',modelBytes(model+'-'+lod))));
+  asset(prefix+'premium-vehicles/'+model+'-lod'+lod+'-png.glb',modelBytes(model+'-'+lod),{gzip:true})));
  manifests.set(prefix+'premium-vehicles/manifest.json',{files:premiumCars.map(record)});
  const oldManifest=manifests.get(prefix+'vehicles/manifest.json');
  manifests.delete(prefix+'vehicles/manifest.json');
@@ -172,6 +173,7 @@ try{
   assert.equal(file.requests,1,'Full-world source must be in the browser cache');
  }
  assert.equal(prepared.urls.length,prepared.count);
+ for(const file of [bus,...premiumCars])assert.ok(file.bytesSent<file.body.length/5,'Gzip must reduce wire bytes without changing decoded sizes');
  const verified=await page.evaluate(async()=>Promise.all(globalThis.preloadTest.plan.map(async row=>{
   const r=await fetch(row.url,{cache:'no-cache'}),body=await r.arrayBuffer();
   return {ok:r.ok,bytes:body.byteLength,hash:[...new Uint8Array(await crypto.subtle.digest('SHA-256',body))].map(x=>x.toString(16).padStart(2,'0')).join('')};

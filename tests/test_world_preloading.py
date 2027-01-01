@@ -277,6 +277,71 @@ class WorldPreparationHTTPTest(unittest.TestCase):
 
 
 class PublicAssetCacheHTTPTest(unittest.TestCase):
+    def test_lossless_build_transport_encoding_revalidation_and_stale_sidecar(self):
+        from scripts.compress_public_assets import prepare
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web = root / 'web'
+            folder = web / 'assets' / 'polyhaven' / 'service-models'
+            folder.mkdir(parents=True)
+            source = folder / 'workshop-png.glb'
+            original = b'full resolution original vertices, normals and textures' * 32768
+            source.write_bytes(original)
+            digest = hashlib.sha256(original).hexdigest()
+            before, after = prepare(web)
+            self.assertEqual(before, len(original))
+            self.assertLess(after, before // 10)
+            sidecar = web / '.asset-wire' / (digest + '.gz')
+            self.assertEqual(gzip.decompress(sidecar.read_bytes()), original)
+            self.assertEqual(prepare(web), (before, after), 'a repeated build reuses verified bytes')
+            with patch.object(server, 'WEB', web):
+                srv = server.create_server(port=0, data_dir=root / 'data')
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                base = f'http://127.0.0.1:{srv.server_port}'
+                url = base + '/assets/polyhaven/service-models/workshop-png.glb?v=' + digest[:12]
+                def fetch(headers=None, target=url):
+                    return urllib.request.urlopen(urllib.request.Request(target, headers=headers or {}))
+                try:
+                    with fetch({'Accept-Encoding': 'gzip, br'}) as encoded:
+                        wire = encoded.read()
+                        gzip_tag = encoded.headers['ETag']
+                        self.assertEqual(encoded.headers['Content-Encoding'], 'gzip')
+                        self.assertEqual(encoded.headers['Vary'], 'Accept-Encoding')
+                        self.assertEqual(int(encoded.headers['Content-Length']), len(wire))
+                        self.assertEqual(int(encoded.headers['X-SecondLive-Decoded-Length']), len(original))
+                        self.assertEqual(gzip.decompress(wire), original)
+                        self.assertEqual(gzip_tag, '"' + hashlib.sha256(wire).hexdigest() + '"')
+                        self.assertIn('immutable', encoded.headers['Cache-Control'])
+                    for accept in ('identity', 'gzip;q=0, *;q=1'):
+                        with fetch({'Accept-Encoding': accept, 'If-None-Match': gzip_tag}) as raw:
+                            self.assertIsNone(raw.headers.get('Content-Encoding'))
+                            self.assertEqual(raw.headers['Vary'], 'Accept-Encoding')
+                            self.assertEqual(raw.headers['ETag'], '"' + digest + '"')
+                            self.assertEqual(raw.read(), original)
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        fetch({'Accept-Encoding': 'gzip', 'If-None-Match': gzip_tag})
+                    self.assertEqual(caught.exception.code, 304)
+                    self.assertEqual(caught.exception.headers['Vary'], 'Accept-Encoding')
+                    self.assertEqual(caught.exception.headers['ETag'], gzip_tag)
+                    with self.assertRaises(urllib.error.HTTPError) as private:
+                        fetch(target=base + '/.asset-wire/' + sidecar.name)
+                    self.assertEqual(private.exception.code, 404)
+                    source.write_bytes(original + b'new model version')
+                    with fetch({'Accept-Encoding': 'gzip', 'If-None-Match': gzip_tag}) as replaced:
+                        self.assertIsNone(replaced.headers.get('Content-Encoding'))
+                        self.assertNotIn('immutable', replaced.headers['Cache-Control'])
+                        self.assertEqual(replaced.read(), source.read_bytes())
+                    prepare(web)
+                    self.assertFalse(sidecar.exists(), 'old sidecar must not survive the build')
+                    with fetch({'Accept-Encoding': 'gzip'}, url.split('?')[0]) as newer:
+                        self.assertEqual(gzip.decompress(newer.read()), source.read_bytes())
+                        self.assertNotIn('immutable', newer.headers['Cache-Control'])
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    thread.join()
+
     def test_revalidation_is_byte_exact_and_never_redirects_outside_public_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

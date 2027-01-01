@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.13
+
+- Lossless, prebuilt gzip transport for public GLB assets on Docker and Debian. Serve only sidecars matched to original content; distinct representation ETags and Accept-Encoding negotiation; no live compression CPU cost.
+- Long-lived native HTTP caching for verified content-versioned URLs, correct decompressed byte progress and persistent cache validation.
+
 ## 0.17.12
 
 - Behebt HTTP 404 für das nicht mehr ausgelieferte Alt-Fahrzeugmanifest beim vollständigen Free-World-Vorladen. Premium-Flotte sowie separat bereitgestellte Bus- und TITAN-Originale bleiben Bestandteil der Vorbereitung.
