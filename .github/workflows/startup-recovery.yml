@@ -8,6 +8,9 @@ on:
       - 'web/game.css'
       - 'web/engine/renderer.js'
       - 'web/engine/startup_assets.js'
+      - 'web/engine/model_texture_loader.js'
+      - 'web/engine/village.js'
+      - 'scripts/live_model_recovery*.mjs'
       - 'web/world-preload.js'
       - 'web/asset-cache*.js'
       - 'Dockerfile'
@@ -24,6 +27,9 @@ on:
       - 'web/game.css'
       - 'web/engine/renderer.js'
       - 'web/engine/startup_assets.js'
+      - 'web/engine/model_texture_loader.js'
+      - 'web/engine/village.js'
+      - 'scripts/live_model_recovery*.mjs'
       - 'web/world-preload.js'
       - 'web/asset-cache*.js'
       - 'Dockerfile'
@@ -48,10 +54,14 @@ jobs:
           node-version: '22'
       - run: npm install --no-save --no-audit --no-fund three@0.170.0 playwright-core@1.58.2 esbuild@0.25.10 @dimforge/rapier3d-compat@0.17.3
       - run: node scripts/startup_recovery_smoke.mjs && node scripts/asset_cache_smoke.mjs
+      - run: |
+          node_modules/.bin/esbuild scripts/live_model_recovery_smoke.mjs --bundle --platform=node --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --outfile=/tmp/live-model-recovery.mjs
+          node /tmp/live-model-recovery.mjs
       - run: node --check web/game.js && node --check web/bootstrap.js && node --check web/world-preload.js
       - run: node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/tmp/renderer.bundle.js
       - run: npx playwright-core install --with-deps ${{ matrix.browser }}
-      - run: node scripts/startup_recovery_browser.mjs && node scripts/startup_recovery_game_browser.mjs
+      - run: node_modules/.bin/esbuild web/engine/model_texture_loader.js --bundle --platform=browser --format=esm --outfile=/tmp/live-model-loader.js
+      - run: node scripts/startup_recovery_browser.mjs && node scripts/startup_recovery_game_browser.mjs && node scripts/live_model_recovery_browser.mjs
         env:
           STARTUP_BROWSER: ${{ matrix.browser }}
       - run: node scripts/free_hud_layout_smoke.mjs

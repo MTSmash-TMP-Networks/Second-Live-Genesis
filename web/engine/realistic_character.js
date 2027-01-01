@@ -196,27 +196,28 @@ function releaseVillageTemplate(item){
  if(!item.users)item.idleSince=performance.now();
  pruneVillageTemplates();
 }
-async function parseResidentAvatar(bytes,entry){
+async function parseResidentAvatar(bytes,compact){
  let timer,expired=false;
- const parsing=parseAvatar(bytes.slice(0),undefined,{compact:!entry.customNpc}).then(gltf=>{
+ const parsing=parseAvatar(bytes.slice(0),undefined,{compact}).then(gltf=>{
   if(expired){releaseAvatarScene(gltf.scene);throw Error('Verspätetes Personenmodell');}return gltf;
  });
  try{return await Promise.race([parsing,new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('Zeitlimit beim Dekodieren des Personenmodells'));},45000);})]);}
  finally{clearTimeout(timer);}
 }
-async function acquireVillageTemplate(entry){
+async function acquireVillageTemplate(entry,u){
  let item=villageTemplates.get(entry.file);
  if(!item){
-  item={file:entry.file,users:0,used:++templateClock,gltf:null,resources:null};
+  item={file:entry.file,users:0,used:++templateClock,gltf:null,resources:null,stage:'Download',transfer:{disposed:false}};
   villageTemplates.set(entry.file,item);
   // Keep the resident crowd at 1K even on desktop. Decoding the complete
   // 2K wardrobe for each identity can exhaust the tab during map warm-up.
   // Custom models retain their authored dimensions.
-  item.promise=requestModel(entry,{disposed:false})
-   .then(bytes=>worldAvatarWork(()=>parseResidentAvatar(bytes,entry)))
-   .then(gltf=>{item.gltf=gltf;item.resources=sceneResources(gltf.scene);return gltf;})
+  item.promise=requestModel(entry,item.transfer)
+   .then(bytes=>{item.stage='Dekodier-Warteschlange';return worldAvatarWork(()=>{item.stage='Dekodieren';return parseResidentAvatar(bytes,!entry.customNpc);});})
+   .then(gltf=>{item.stage='Vorlage bereit';item.gltf=gltf;item.resources=sceneResources(gltf.scene);return gltf;})
    .catch(error=>{if(villageTemplates.get(entry.file)===item)villageTemplates.delete(entry.file);throw error;});
  }
+ if(u)u.realisticLoad=item;
  item.users++;item.used=++templateClock;
  try{await item.promise;return item;}catch(error){releaseVillageTemplate(item);throw error;}
 }
@@ -423,7 +424,7 @@ export function updateRealistic(root,a,options){
 export function prepareRealistic(root,a,options,studio=false){
  if(typeof window==='undefined')return;
  const u=root.userData;if(u.disposed||u.realistic||u.realisticStatus==='loading')return;
- u.realisticStatus='loading';u.realisticError='';u.realisticProgress=null;u.body.visible=!u.originalOnly&&!!u.lowDetail&&!studio;
+ u.realisticStatus='loading';u.realisticError='';u.realisticProgress=null;u.realisticStage='Manifest';u.realisticLoad=null;u.body.visible=!u.originalOnly&&!!u.lowDetail&&!studio;
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
@@ -433,13 +434,15 @@ export function prepareRealistic(root,a,options,studio=false){
   try{
    if(u.npcAddon===26&&look.model.scope!=='village-addon')throw Error('Zusätzliches NPC-Modell wird erneut geladen');
    if(u.villageNpc){
-    try{template=await acquireVillageTemplate(look.model);}catch(e){if(!look.model.customNpc||u.originalOnly||u.npcAddon)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model);}
-   }else bytes=await requestModel(look.model,u);
+    try{template=await acquireVillageTemplate(look.model,u);}catch(e){if(!look.model.customNpc||u.originalOnly||u.npcAddon)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model,u);}
+   }else{u.realisticStage='Download';bytes=await requestModel(look.model,u);}
+   u.realisticLoad=null;u.realisticStage='Rig-Warteschlange';
    const attach=async()=>{
+   u.realisticStage='Rig und Texturen';
    if(u.disposed){releaseVillageTemplate(template);template=null;return;}
    let animations;
    if(template)({model,animations}=cloneVillageTemplate(template.gltf));
-   else{const gltf=await parseAvatar(bytes.slice(0));model=gltf.scene;animations=gltf.animations;}
+   else{const gltf=await parseResidentAvatar(bytes,undefined);model=gltf.scene;animations=gltf.animations;}
    if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
    const {parts,morphMeshes}=prepareMaterials(model,!!template);
    fitShirtLining(look.model,parts);
@@ -499,6 +502,7 @@ export function prepareRealistic(root,a,options,studio=false){
    if(u.villageNpc&&u.beachOutfit&&fitBeachOutfit(parts,look.model,u.beachOutfit))r.beachOutfit=u.beachOutfit;
    applyAppearance(r,look);
    if(u.villageNpc){
+    u.realisticStage='GPU-Vorbereitung';
     await prepareImportedWorldModel(pivot,root,()=>!u.disposed);
     if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
    }
@@ -517,7 +521,7 @@ export function prepareRealistic(root,a,options,studio=false){
    }
    model=null;template=null;
    u.body.visible=false;releaseFallbackVisuals(root);u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
-   u.realisticStatus='ready';u.realisticSource=look.model.customNpc?'licensed-custom':look.model.customPlayer?'player-pack':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
+   u.realisticStatus='ready';u.realisticStage='';u.realisticLoad=null;u.realisticSource=look.model.customNpc?'licensed-custom':look.model.customPlayer?'player-pack':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
    };
    if(u.villageNpc)await worldAvatarWork(attach);else await attach();
   }catch(e){
@@ -525,7 +529,7 @@ export function prepareRealistic(root,a,options,studio=false){
    releaseVillageTemplate(template);
    if(!u.disposed&&look.model.customNpc&&!u.originalOnly&&!u.npcAddon){u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC incompatible, using Rocketbox:',u.customNpcError);return load(true);}
    if(!u.disposed){
-    u.realisticStatus='fallback';u.realisticError=e?.name==='AbortError'?'Download-Zeitlimit erreicht; Modell wird im Spiel erneut versucht':String(e?.message||e).slice(0,280);
+    u.realisticStatus='fallback';u.realisticStage='';u.realisticLoad=null;u.realisticError=e?.name==='AbortError'?'Download-Zeitlimit erreicht; Modell wird im Spiel erneut versucht':String(e?.message||e).slice(0,280);
     u.realisticFailures=(u.realisticFailures||0)+1;
     u.realisticRetryAt=performance.now()+Math.min(60000,5000*2**Math.min(4,u.realisticFailures-1));
     u.body.visible=!u.originalOnly&&!studio;console.warn('Second Live Avatar:',look.model.file,u.realisticError);

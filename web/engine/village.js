@@ -4,6 +4,7 @@ import {tintStructure,tintNativeStructure} from './structure_damage.js';
 import {streetReflection} from './street_finish.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {loadVerifiedModel} from './model_texture_loader.js';
+import {startupFetch} from './startup_assets.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {VillageDamageMask,VillageRubble,villageParts,villageWindowSwing,VILLAGE_DOOR_INDEX,burnedOut,burnedPlot,buildingScorch} from './village_damage.js';
@@ -19,6 +20,7 @@ import {measureBuildingEnvelope,fitBuildingShell,fitOriginalBuilding,mountNative
 // and exact triangle counts before separating a leaf; arbitrary custom models
 // are left intact and use the fitted procedural door instead.
 const RESIDENTIAL_KEYS=['residence-deck','residence-terrace','residence-concept'];
+const VILLAGE_MODEL_KEYS=['house-a','house-b','shop-a','shop-b',...RESIDENTIAL_KEYS];
 // Finish only explicitly surveyed, untextured surfaces. Existing mapped
 // materials and the supplied model geometry remain unchanged. Two tiny
 // reusable textures are generated once, never during the render loop.
@@ -546,7 +548,7 @@ export class VillageView{
   // The new real buildings are streamed only on approach, never loaded
   // with the initial hotel scene or duplicated per NPC.
   this.parks.updateFootballRange(player,radius);
-  const local=[...this.buildings.values()].filter(e=>RESIDENTIAL_KEYS.includes(e.key)&&!this.modelRequested.has(e.key)&&(this.modelRetries.get(e.key)?.at||0)<=performance.now()&&villageBoundsDistance(e.row.bounds,player)<Math.min(90,radius+20))
+  const local=[...this.buildings.values()].filter(e=>VILLAGE_MODEL_KEYS.includes(e.key)&&!this.assetBank.has(e.key)&&!this.modelRequested.has(e.key)&&(this.modelRetries.get(e.key)?.at||0)<=performance.now()&&villageBoundsDistance(e.row.bounds,player)<Math.min(90,radius+20))
    .sort((a,b)=>villageBoundsDistance(a.row.bounds,player)-villageBoundsDistance(b.row.bounds,player));
   if(local.length)this.loadModels(local.map(e=>e.key));
   // Cull entire distant buildings, including hidden damage fragments and
@@ -591,8 +593,8 @@ export class VillageView{
   }
  }
  loadModels(requested=['house-a','house-b','shop-a','shop-b']){
-  const keys=requested.filter(key=>['house-a','house-b','shop-a','shop-b',...RESIDENTIAL_KEYS].includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key)&&(this.modelRetries.get(key)?.at||0)<=performance.now());
-  for(const key of keys)this.modelRequested.add(key);
+  const keys=[...new Set(requested)].filter(key=>VILLAGE_MODEL_KEYS.includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key)&&(this.modelRetries.get(key)?.at||0)<=performance.now());
+  for(const key of keys){this.modelRequested.add(key);this.modelStatus[key]='queued';}
   if(!keys.length)return this.modelQueue;
   // One decoder queue per existing model bank. Foreground preparation can
   // request the entry-area identities before the normal world stream.
@@ -601,8 +603,9 @@ export class VillageView{
  }
  async loadModelKeys(keys){
   if(typeof window==='undefined')return;
-  const json=async url=>{try{const r=await fetch(url,{cache:'no-store'});return r.ok?await r.json():null;}catch{return null;}};
-  const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),this.originalOnly?Promise.resolve(null):json('/assets/village/manifest.json')]);
+  const json=async url=>{try{return await startupFetch(url,r=>r.json(),{timeoutMs:8000,maxBytes:2*1024*1024});}catch(error){console.warn('Village manifest:',error.message);return null;}};
+  const baseNeeded=keys.some(k=>!RESIDENTIAL_KEYS.includes(k));
+  const [city,legacy]=await Promise.all([baseNeeded?json('/assets/polyhaven/world-models/manifest.json'):null,baseNeeded&&!this.originalOnly?json('/assets/village/manifest.json'):null]);
   const files=new Map((city?.format==='world-models-v1'&&Array.isArray(city.files)?city.files:[]).filter(f=>/^(house-a|house-b|shop-a|shop-b)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
   const expansion=keys.some(k=>RESIDENTIAL_KEYS.includes(k))?await json('/assets/polyhaven/residential/manifest.json'):null;
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -643,7 +646,7 @@ export class VillageView{
     }catch(e){if(isExpansion)this.assetBank.delete(key);error=String(e.message||e).slice(0,160);console.warn('Optional village model',key,error);}
    }
    if(!this.assetBank.has(key)){this.modelStatus[key]='fallback';this.modelErrors[key]=error||'Kein Stadtmodell im Build';
-    if(isExpansion){const n=(this.modelRetries.get(key)?.n||0)+1;this.modelRetries.set(key,{n,at:performance.now()+Math.min(60000,3000*2**Math.min(n-1,5))});this.modelRequested.delete(key);}
+    const n=(this.modelRetries.get(key)?.n||0)+1;this.modelRetries.set(key,{n,at:performance.now()+Math.min(60000,3000*2**Math.min(n-1,5))});this.modelRequested.delete(key);
    }
   }
  }

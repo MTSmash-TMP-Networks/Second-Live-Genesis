@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.6 · Bedienbare Villengarage**
+**V0.17.7 · Zuverlässiges Nachladen der Originalmodelle**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.7 – Originalmodelle zuverlässig laden
+
+- Abbrechbare Downloads und Modell-Shader; nach Ladefehlern direkte Wiederholung mit unveränderten Originalen.
+- Alle Wohnhaus- und Geschäftsvarianten können nach Fehlern erneut geladen werden.
+- F3 zeigt Ladeschritte und Übertragungsfortschritt der Personenmodelle.
 
 ## Neu in 0.17.6 – Garagentore und Zufahrt der Villa
 
