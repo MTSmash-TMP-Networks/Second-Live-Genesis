@@ -638,7 +638,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             result = "failed"
             try:
                 self.end_headers()
-                if self.command != "HEAD":
+                if getattr(self, "command", None) != "HEAD":
                     self.wfile.write(body)
                 result = "sent"
             except (ConnectionError, TimeoutError):
@@ -757,7 +757,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 try:
                     self.end_headers()
                     self.wfile.flush()
-                    if stat.st_size and self.command != "HEAD":
+                    if stat.st_size and getattr(self, "command", None) != "HEAD":
                         source.seek(0)
                         self.connection.sendfile(source, offset=0, count=stat.st_size)
                 except (ConnectionError, TimeoutError):
