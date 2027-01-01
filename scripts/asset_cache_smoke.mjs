@@ -21,12 +21,12 @@ class MemoryCache{
  async keys(){this.keyCalls++;return [...this.rows.keys()].map(url=>new Request(url));}
  async delete(request){return this.rows.delete(this.key(request));}
 }
-function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),limits={},storage=null,status=200,cacheStorage={open:async()=>cache}}={}){
+function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),limits={},storage=null,status=200,responseHeaders={},cacheStorage={open:async()=>cache}}={}){
  const calls=[],jobs=[];let currentBody=body,currentManifest=manifest;
  const fetcher=async request=>{
-  const path=new URL(request.url).pathname;calls.push({path,headers:request.headers});
+  const path=new URL(request.url).pathname;calls.push({path,headers:request.headers,cache:request.cache});
   if(path===folder+'manifest.json')return new Response(JSON.stringify({files:[currentManifest]}),{headers:{'Content-Type':'application/json'}});
-  return new Response(currentBody,{status,headers:{'Content-Type':'model/gltf-binary'}});
+  return new Response(currentBody,{status,headers:{'Content-Type':'model/gltf-binary',...responseHeaders}});
  };
  const make=()=>new AssetCacheRuntime({origin,fetcher,cacheStorage,storage,subtle:webcrypto.subtle,limits:{...ASSET_CACHE_LIMITS,...limits}});
  const runtime=make(),request=(path=url,options={})=>new Request(origin+path,options),fetch=(r=runtime,p=url,options={})=>r.respond(request(p,options),job=>jobs.push(job));
@@ -69,6 +69,25 @@ function fixture({body=payload,manifest=record(payload),cache=new MemoryCache(),
  const oversized=fixture({body:Uint8Array.of(1,2,3,4,5,6)});await(await oversized.fetch()).arrayBuffer();await oversized.drain();assert.equal(oversized.cache.rows.size,0);
  const failed=fixture({status:503});assert.equal((await failed.fetch()).status,503);await failed.drain();assert.equal(failed.cache.rows.size,0);
 }
+{
+ // Fetch returns decoded bytes even when wire Content-Length is smaller.
+ // Verify and persist the original content, not the compressed wire metadata.
+ const bytes=new Uint8Array(1024).fill(13),version=sha(bytes).slice(0,12),encoded={body:bytes,manifest:record(bytes),
+  responseHeaders:{'Content-Encoding':'gzip','Content-Length':'33','ETag':'"wire"','Vary':'Accept-Encoding'}};
+ const f=fixture(encoded),versioned=url+'?v='+version;
+ assert.deepEqual(new Uint8Array(await(await f.fetch(f.runtime,versioned)).arrayBuffer()),bytes);await f.drain();
+ assert.equal(f.calls.find(row=>row.path===url).cache,'default','verified versioned URL uses fresh HTTP cache');
+ const hit=await f.fetch(f.make(),versioned);
+ assert.equal(hit.headers.get('X-SecondLive-Asset-Cache'),'hit');assert.equal(hit.headers.get('Content-Encoding'),null);
+ assert.equal(hit.headers.get('ETag'),null);assert.equal(hit.headers.get('Content-Length'),String(bytes.length));
+ assert.deepEqual(new Uint8Array(await hit.arrayBuffer()),bytes);
+ const unversioned=fixture(encoded);await(await unversioned.fetch()).arrayBuffer();await unversioned.drain();
+ assert.equal(unversioned.calls.find(row=>row.path===url).cache,'no-cache','mutable URL is still revalidated');
+ const corrupt=fixture({...encoded,body:new Uint8Array(bytes.length).fill(12)});
+ await(await corrupt.fetch()).arrayBuffer();await corrupt.drain();
+ assert.equal(corrupt.cache.rows.size,0,'never cache a corrupt decoded body');
+}
+
 {
  const f=fixture({limits:{bytes:7,files:1}});await(await f.fetch()).arrayBuffer();await f.drain();
  const previous=[...f.cache.rows.keys()][0];f.update(Uint8Array.of(4,3,2,1));await(await f.fetch(f.make())).arrayBuffer();await f.drain();

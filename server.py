@@ -10,7 +10,7 @@ import hashlib
 import gzip
 import gc
 import time
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -578,7 +578,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.17.12"
+        server_version = "SecondLive/0.17.13"
 
         def log_message(self, fmt, *args):
             if urlsplit(self.path).path in ('/api/client-performance','/api/tactical-ops'):
@@ -654,27 +654,63 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                         return
             self.send_data(status, body, vary_encoding=eligible)
 
+        def asset_file_etag(self, filepath, source, stat):
+            key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            with asset_etag_lock:
+                cached = asset_etags.get(str(filepath))
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            etag = '"' + hashlib.file_digest(source, 'sha256').hexdigest() + '"'
+            with asset_etag_lock:
+                if len(asset_etags) >= 1024:
+                    asset_etags.pop(next(iter(asset_etags)))
+                asset_etags[str(filepath)] = (key, etag)
+            return etag
+
         def send_file(self, filepath, content_type, cache_control="no-store"):
-            # Stream originals at socket speed rather than allocating one full
-            # copy per concurrent request. TLS is terminated by the proxy.
-            # Keep byte-exact ETags and revalidation for the browser cache.
-            with filepath.open('rb') as source:
+            # Stream originals or their precompressed, byte-exact HTTP
+            # representation. No live compression, buffers or pacing sleeps.
+            with ExitStack() as opened:
+                source = opened.enter_context(filepath.open('rb'))
                 stat = os.fstat(source.fileno())
-                key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-                with asset_etag_lock:
-                    cached = asset_etags.get(str(filepath))
-                if cached is not None and cached[0] == key:
-                    etag = cached[1]
-                else:
-                    etag = '"' + hashlib.file_digest(source, 'sha256').hexdigest() + '"'
-                    with asset_etag_lock:
-                        if len(asset_etags) >= 1024:
-                            asset_etags.pop(next(iter(asset_etags)))
-                        asset_etags[str(filepath)] = (key, etag)
+                original_size = stat.st_size
+                original_etag = self.asset_file_etag(filepath, source, stat)
+                etag, encoding = original_etag, None
+                public = cache_control.startswith('public')
+                version = parse_qs(urlsplit(self.path).query).get('v', [''])[0]
+                # Only a verified digest URL may be cached across deployments.
+                # Mutable names and weak version labels keep their old TTL.
+                if public and re.fullmatch(r'[a-f0-9]{12,64}', version) and original_etag[1:-1].startswith(version):
+                    cache_control = 'public, max-age=31536000, immutable'
+                vary = public and filepath.suffix.lower() == '.glb'
+                if vary and not self.headers.get('Range'):
+                    encodings = {}
+                    for entry in self.headers.get('Accept-Encoding', '').lower().split(','):
+                        name, *params = entry.strip().split(';')
+                        q = 1.0
+                        for param in params:
+                            if param.strip().startswith('q='):
+                                try: q = float(param.strip()[2:])
+                                except ValueError: q = 0.0
+                        encodings[name.strip()] = q
+                    if encodings.get('gzip', encodings.get('*', 0.0)) > 0:
+                        # The sidecar lives outside all public asset routes and
+                        # its filename binds it to the actual original bytes.
+                        path = WEB / '.asset-wire' / (original_etag[1:-1] + '.gz')
+                        try:
+                            packed = opened.enter_context(path.open('rb'))
+                            packed_stat = os.fstat(packed.fileno())
+                            if 0 < packed_stat.st_size < original_size:
+                                source, stat = packed, packed_stat
+                                etag = self.asset_file_etag(path, source, stat)
+                                encoding = 'gzip'
+                        except OSError:
+                            pass
                 validators = {value.strip().removeprefix('W/') for value in self.headers.get('If-None-Match', '').split(',')}
                 if etag in validators or '*' in validators:
                     self.send_response(304)
                     self.send_header('ETag', etag)
+                    if vary: self.send_header('Vary', 'Accept-Encoding')
                     self.headers_common(cache_control)
                     self.end_headers()
                     return
@@ -682,14 +718,16 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 self.send_header('Content-Type', content_type)
                 self.send_header('Content-Length', str(stat.st_size))
                 self.send_header('ETag', etag)
+                if vary: self.send_header('Vary', 'Accept-Encoding')
+                if encoding:
+                    self.send_header('Content-Encoding', encoding)
+                    self.send_header('X-SecondLive-Decoded-Length', str(original_size))
                 self.headers_common(cache_control)
                 try:
                     self.end_headers()
                     self.wfile.flush()
                     if stat.st_size:
                         source.seek(0)
-                        # socket.sendfile uses the kernel's zero-copy path
-                        # when available and otherwise streams via send().
                         self.connection.sendfile(source, offset=0, count=stat.st_size)
                 except (ConnectionError, TimeoutError):
                     self.close_connection = True
@@ -1017,7 +1055,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                 # Only inert data or images, never executable or HTML content.
                 types = {".json": "application/json", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".txt": "text/plain; charset=utf-8"}
                 typ = types.get(filepath.suffix.lower(), "application/octet-stream")
-                self.send_file(filepath, typ, "public, max-age=3600")
+                self.send_file(filepath, typ, "no-store" if filepath.suffix == '.json' else "public, max-age=3600")
             elif path.startswith("/assets/village/"):
                 name=path.removeprefix("/assets/village/")
                 try:
@@ -1054,7 +1092,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.12", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.13", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):

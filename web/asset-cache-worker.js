@@ -296,6 +296,7 @@ class AssetCacheRuntime{
    }
    if(!await this.trim(cache,index,budget,entry.bytes,1)||epoch!==this.epoch)return;
    const headers=new Headers(response.headers);headers.set('Content-Length',String(bytes.byteLength));headers.set('X-SecondLive-Asset-Hash',entry.hash);
+   if(headers.has('Content-Encoding'))headers.delete('ETag');
    headers.delete('Content-Encoding');headers.delete('Vary');headers.delete('Set-Cookie');
    await cache.put(key,new Response(bytes,{status:200,headers}));this.touch(key,entry.bytes);this.stats.stored++;
    await this.saveIndex();
@@ -319,10 +320,14 @@ class AssetCacheRuntime{
   if(pending){await cacheWithin(pending,this.limits.cacheWaitMs);const shared=await this.cached(cache,key,entry,boot);return shared||this.fetcher(request);}
   const epoch=this.epoch;let finish;const done=new Promise(resolve=>finish=resolve);this.pending.set(key,done);this.stats.misses++;
   let response;
-  try{response=await this.fetcher(new Request(request,{cache:'no-cache'}));}catch(error){finish();this.pending.delete(key);throw error;}
+  // A SHA-addressed request checked against the current manifest may use
+  // the fresh native HTTP cache even when a persistent-cache write was busy.
+  const immutable=entry.algorithm==='sha256'&&/^[a-f0-9]{12,64}$/.test(version||'')&&entry.hash.startsWith(version);
+  const cacheMode=immutable&&request.cache==='default'?'default':'no-cache';
+  try{response=await this.fetcher(new Request(request,{cache:cacheMode}));}catch(error){finish();this.pending.delete(key);throw error;}
   if(!response.ok||response.status!==200||response.type==='opaque'||response.headers.has('Content-Range')||/\b(?:private|no-store)\b/i.test(response.headers.get('Cache-Control')||'')||this.writers>=this.limits.writers||Date.now()<this.writeRetryAt){finish();this.pending.delete(key);return response;}
   const advertised=Number(response.headers.get('Content-Length'));
-  if(advertised&&advertised!==entry.bytes){finish();this.pending.delete(key);return response;}
+  if(!response.headers.get('Content-Encoding')&&advertised&&advertised!==entry.bytes){finish();this.pending.delete(key);return response;}
   let copy;try{copy=response.clone();}catch{finish();this.pending.delete(key);return response;}
   this.writers++;
   const job=this.store(cache,key,copy,entry,epoch).catch(()=>{

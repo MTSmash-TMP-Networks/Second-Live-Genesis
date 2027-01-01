@@ -16,6 +16,7 @@ on:
       - 'Dockerfile'
       - 'scripts/startup_recovery*.mjs'
       - 'scripts/asset_cache_smoke.mjs'
+      - 'scripts/asset_cache_browser_smoke.mjs'
       - 'scripts/free_hud_layout_smoke.mjs'
       - '.github/workflows/startup-recovery.yml'
   push:
@@ -35,6 +36,7 @@ on:
       - 'Dockerfile'
       - 'scripts/startup_recovery*.mjs'
       - 'scripts/asset_cache_smoke.mjs'
+      - 'scripts/asset_cache_browser_smoke.mjs'
       - 'scripts/free_hud_layout_smoke.mjs'
       - '.github/workflows/startup-recovery.yml'
 permissions:
@@ -60,6 +62,9 @@ jobs:
       - run: node --check web/game.js && node --check web/bootstrap.js && node --check web/world-preload.js
       - run: node_modules/.bin/esbuild web/engine/renderer.js --bundle --platform=browser --format=esm --alias:@dimforge/rapier3d-compat=./node_modules/@dimforge/rapier3d-compat/rapier.es.js --target=es2020 --minify --outfile=/tmp/renderer.bundle.js
       - run: npx playwright-core install --with-deps ${{ matrix.browser }}
+      - run: node scripts/asset_cache_browser_smoke.mjs
+        env:
+          SECOND_LIVE_BROWSER: ${{ matrix.browser }}
       - run: node_modules/.bin/esbuild web/engine/model_texture_loader.js --bundle --platform=browser --format=esm --outfile=/tmp/live-model-loader.js
       - run: node scripts/startup_recovery_browser.mjs && node scripts/startup_recovery_game_browser.mjs && node scripts/live_model_recovery_browser.mjs
         env:

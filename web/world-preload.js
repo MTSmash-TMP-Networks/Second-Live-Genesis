@@ -269,7 +269,9 @@ export class WorldPreloader{
      const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
      p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';
-     const header=Number(r.headers?.get?.('Content-Length'));if(!p.total&&header>0)p.total=header;
+     // Fetch yields decoded bytes; Content-Length can describe compressed wire bytes.
+     const header=Number(r.headers?.get?.(r.headers?.get?.('Content-Encoding')?'X-SecondLive-Decoded-Length':'Content-Length'));
+     if(!p.total&&header>0)p.total=header;
      if(r.body?.getReader){
       reader=r.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
       while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;report();}

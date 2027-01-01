@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.12 · Free-World-Ladehotfix**
+**V0.17.13 · Schnellerer Erstdownload**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.13 – Schnellerer Erstdownload
+
+- Docker- und Debian-Builds erzeugen vorab verlustfreie gzip-Übertragungsvarianten großer GLB-Originale, wenn mindestens 5 % eingespart werden. Keine Kompression im Live-Spiel, keine veränderten Modelle, Texturen oder Detailstufen.
+- Der Server nutzt die komprimierte Variante nur bei Browser-Unterstützung und passendem Inhalts-Hash. Geprüfte versionsgebundene URLs können langfristig im Browsercache bleiben.
+- Ladefortschritt und Integritätsprüfung beziehen sich weiterhin auf die vollständig dekodierten Originaldateien. Unterstützung für unkomprimierte Downloads bleibt erhalten.
 
 ## Neu in 0.17.12 – Free-World-Ladehotfix
 
