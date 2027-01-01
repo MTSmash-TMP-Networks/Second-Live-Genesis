@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.22
+
+- Die Free World lädt bei Pkw und TITAN nur das jeweilige Original in LOD0. Der Schulbus zeigt keine vorläufige Karosserie. Feuerwehr- und Straßenbaufahrzeuge behalten ihre Details.
+- NPCs, Mitspieler und Fahrzeuginsassen behalten ihre Originalmodelle unabhängig von Entfernung und Grafikprofil. Der Wechsel zu einer Ersatzfigur entfällt auch bei einem Ladefehler.
+- Die Weltvorbereitung lädt vorhandene Fahrzeuge und Figuren vor dem Beitritt in die Szene. F3 zeigt die Anzahl der vorbereiteten Fahrzeugoriginale und Ladefehler.
+
 ## 0.17.21
 
 - Free World verwendet das bereits vorbereitete Gelände beim Eintritt und bei einer Neuverbindung weiter, sofern Gelände, Oberflächen, Grabungen und Krater unverändert sind. Physik und Darstellung verwenden dieselben Höhen.

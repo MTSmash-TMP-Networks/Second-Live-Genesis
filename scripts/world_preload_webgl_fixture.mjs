@@ -6,7 +6,7 @@ import {FreeWorldView} from '../web/engine/free_world.js';
 import {VillageView} from '../web/engine/village.js';
 import {VillageDamageMask} from '../web/engine/village_damage.js';
 import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
-import {prepareVehicleBatches,restoreVehicleBatches} from '../web/engine/free_traffic.js';
+import {TrafficView,prepareVehicleBatches,restoreVehicleBatches} from '../web/engine/free_traffic.js';
 import {loadVerifiedModel} from '../web/engine/model_texture_loader.js';
 import {roadTiles} from '../web/engine/free_nature.js';
 import {createAircraft} from '../web/engine/frontier_sites.js';
@@ -298,4 +298,47 @@ async function verifyVillageApproach(room){
   for(const g of asset.renderBatches?.values()||[])g.dispose();
   geometry.dispose();map.dispose();material.dispose();
  }
+}
+
+// Real pinned fleet GLBs, using the same traffic loader and GPU queue as entry.
+// Two taxis share a template but keep their own live wheels and materials.
+export async function verifyOriginalFleet(keys){
+ const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(96,96);
+ const camera=new THREE.PerspectiveCamera(60,1,.05,350),scene=new THREE.Scene();
+ const room=Object.assign(Object.create(RoomRenderer.prototype),{renderer,camera});
+ room.registerWorldAssetScene(scene);
+ scene.add(new THREE.HemisphereLight(0xffffff,0x909090,2));
+ const traffic=new TrafficView(scene,{streaming:true});
+ const profile=traffic.performance={driverRadius:24,carRadius:120};
+ const fixture={traffic,performance:profile,trafficNight:0,peers:new Map(),models:{entries:new Map()},
+  nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},
+  village:{parks:{beachReady:Promise.resolve(),beachModels:new Map()}},updateSky(){},step(){}};
+ const prepare=()=>FreeWorldView.prototype.prepareSpawn.call(fixture,{
+  position:[0,0,240],needs:{completeWorld:true,cars:[]},maxWaitMs:90000});
+ const rows=[...keys,'luxury-suv'].map((assetModel,i)=>({id:'car-'+i,kind:assetModel==='luxury-suv'?'taxi':'sedan',
+  assetModel,hp:100,damage:[0,0,0,0],color:'#efbb30',position:[(i-3)*3,0,0],speed:0,steer:0,yaw:0,spawnSeq:1}));
+ try{
+  traffic.sync(rows);await prepare();
+  const actors=rows.map(({id})=>traffic.cars.get(id)),originals=actors.map(a=>a.model);
+  for(const a of actors)require(a.loadStatus==='ready'&&a.lod===0&&a.assetKey==='premium:'+a.row.assetModel+':0'&&
+   !a.root.visible&&a.model.wheels.length===4&&a.model.driver&&a.model.steering,'Incomplete distant original '+a.row.assetModel);
+  const taxis=originals.filter((_,i)=>rows[i].kind==='taxi');
+  require(taxis[0]!==taxis[1]&&taxis[0].wheels[0].node!==taxis[1].wheels[0].node,'Shared mutable taxi instance');
+  const geometries=model=>{const out=new Set();model.root.traverse(n=>{if(n.isMesh)out.add(n.geometry);});return out;};
+  const source=geometries(taxis[0]);
+  require([...geometries(taxis[1])].some(g=>source.has(g)&&room.worldWarmGeometries?.has(g)),'Missing shared GPU-ready geometry');
+  let requests=0,now=performance.now();
+  traffic.load=()=>{requests++;};
+  traffic.sync(rows);await prepare();
+  for(const [z,own,scoped=false] of [[145],[90],[6],[1],[1,'car-3'],[5],[11],[230],[220,null,true],[3]]){
+   now+=4100;
+   traffic.sync(rows.map(r=>({...r,speed:own?8:0})),[],now/1000,now);
+   traffic.step(.016,{x:0,y:0,z},own,!!own,0,now,scoped);
+   require(actors.every((a,i)=>traffic.cars.get(a.row.id)===a&&a.model===originals[i]&&a.lod===0&&!a.pending&&
+    a.root.visible===(!!scoped||z<120)),'Car changed at '+z+' m');
+   if(z===6||z===11){camera.position.set(0,2,z);camera.lookAt(0,1,0);renderer.render(scene,camera);
+    require(renderer.info.render.triangles>0&&renderer.getContext().getError()===0,'Failed to draw original fleet');}
+  }
+  return {originals:originals.length,requests};
+ }finally{traffic.clear();room.worldGeometryWarmup?.target.dispose();renderer.dispose();}
 }

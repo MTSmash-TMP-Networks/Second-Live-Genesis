@@ -95,6 +95,7 @@ export async function run(offline=false){
  renderer.render(scene,camera);
  const busRow={id:'bus-1',publicBus:true,kind:'suv',assetModel:'city-shuttle',color:'#ffb519',collisionShape:{size:[2.04,2.38,5.25],base:.12}};
  const bus=publicShuttleModel(busRow);scene.add(bus.root);renderer.render(scene,camera);
+ assert(!bus.root.visible&&!bus.wheels.some(w=>w.spin.children.length),'Bus exposed a placeholder during load');
  assert(bus.wheels.length===4&&bus.driver&&bus.nativeLights&&importedVehicleSatisfied({row:busRow,model:bus,lod:0},0),'Bus has no complete model or blocks import preload');
  assert(new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3()).z<5.4,'Bus exceeds physical length');
  // A late optional model must respect breaks received while it was loading.
@@ -111,9 +112,9 @@ export async function run(offline=false){
  assert(bench>.49&&bench<.55&&edge<bench&&edge>.45,'Bench cuts through seated thighs');
  const head=topAt(beachGroup,4.075-.602,2.43)-.5,deck=topAt(beachGroup,4.075+.74,2.43)-.5;
  assert(head>.67&&head<.75&&deck>.58&&deck<.64,'Lounger and reclining pose have different supports');
- assert(loaded===!offline,'School bus did not use the expected local model or fallback');
+ assert(loaded===!offline&&bus.root.visible===loaded,'Only the loaded school bus may be displayed');
  const size=new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3());
- assert(size.z>5&&size.z<5.4&&size.x<2.32&&size.y<2.52,'School bus does not fit its stops');
+ if(loaded)assert(size.z>5&&size.z<5.4&&size.x<2.32&&size.y<2.52,'School bus does not fit its stops');
  const eye=new THREE.Vector3(...taxiPassengerSeat(bus.driver).eye);
  assert(eye.z>bus.driver.eye[2]+.6,'Bus passenger placed in the entrance');
  bus.root.updateMatrixWorld(true);
@@ -180,10 +181,38 @@ export async function run(offline=false){
  express.sync([trip]);
  const shuttle=express.cars.get(trip.id);
  await shuttle.model.ready;
- for(let i=0;i<20;i++)express.step(.05,{x:4,y:0,z:0},null,false,0,performance.now()+i*80);
  const [left,right]=shuttle.busRiders;
- assert(left.root?.visible&&right.root?.visible&&left.root.position.x<0&&right.root.position.x>0,'Missing seated hotel passengers');
- assert(left.root.position.z>eye.z+.5,'Hotel passenger occupies the player seat');
+ assert(!left.root&&!right.root,'Sync eagerly created cabin rigs');
+ const occupants=express.prepareCabinActors();
+ assert(occupants.length===2&&occupants[0]===left.root&&occupants[1]===right.root,'Missing distant riders during preparation');
+ let clock=performance.now();
+ const frame=x=>express.step(.05,{x,y:0,z:0},null,false,0,clock+=80);
+ // This fixture has the authored bus and no avatar bank. Keep the same
+ // carriers through a pending download, retry delay and rig attachment.
+ left.root.userData.realisticStatus='loading';
+ Object.assign(right.root.userData,{realisticStatus:'fallback',realisticRetryAt:Infinity});
+ frame(400);frame(4);
+ for(const root of occupants){
+  let meshes=0;root.traverse(o=>{if(o.isMesh)meshes++;});
+  assert(root.worldAssetOwner===express.scene&&root.userData.originalOnly&&!root.visible&&!meshes&&!root.userData.vehicleSeatFit,
+   'An unfinished rider exposed a temporary body or pose');
+  // Minimal Three rig fixture for the actual incremental seat fitter.
+  const pivot=new THREE.Group(),model=new THREE.Mesh(new THREE.BoxGeometry(.2,1.2,.2),new THREE.MeshBasicMaterial());
+  model.position.y=.6;pivot.add(model);root.add(pivot);
+  const mixer=new THREE.AnimationMixer(model),action=name=>mixer.clipAction(new THREE.AnimationClip(name,1,[])).play();
+  root.userData.realistic={pivot,model,mixer,actions:{idle:action('idle'),walk:action('walk')},time:0};
+  root.userData.realisticStatus='ready';
+ }
+ for(let i=0;i<20;i++)frame(4);
+ if(offline)assert(!left.root.visible&&!right.root.visible,'Passengers floated above an unavailable bus');
+ else{
+  assert(left.root.visible&&right.root.visible&&left.root.position.x<0&&right.root.position.x>0,'Missing seated hotel passengers');
+  assert(left.root.position.z>eye.z+.5,'Hotel passenger occupies the player seat');
+  const fits=occupants.map(g=>g.userData.vehicleSeatFit);
+  frame(400);frame(4);
+  assert(express.prepareCabinActors().every((g,i)=>g===occupants[i]&&g.visible&&g.userData.vehicleSeatFit===fits[i]&&fits[i]?.rig===g.userData.realistic),
+   'Distance changed a prepared rider or repeated a seat fit');
+ }
  express.sync([{...trip,busPassengers:trip.busPassengers.slice(1)}]);
  assert(!left.root.parent&&shuttle.busRiders[0]===right,'Wrong passenger left the bus');
  express.sync([]);

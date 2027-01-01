@@ -38,15 +38,21 @@ assert.equal(selectVillageNpcOverride(entries,18),null);
 assert.equal(selectVillageNpcOverride(entries,9),null);
 assert.ok(selectVillageNpcOverride(entries,9,true));
 const visible=root=>{let count=0;root.traverseVisible(o=>{if(o.isMesh)count++;});return count;};
+function expectOriginalPending(root){
+ assert.equal(root.userData.originalOnly,true);
+ assert.ok(!root.userData.fallbackMeshes&&!root.userData.body.visible);
+ root.traverse(o=>assert.ok(!o.isMesh,'No substitute geometry before the original is ready'));
+}
 
 // Exercise the real world actor factory, not only the standalone avatar.
 const view=Object.create(FreeWorldView.prototype);view.scene=new THREE.Scene();
 for(const [i,model] of [5,16,2,15].entries()){
  const guest=view.avatar({slot:-1402-i,nickname:'Gast',avatar:{...DEFAULT_CHARACTER,model,beachOutfit:i+1}},false);
+ expectOriginalPending(guest);
  assert.equal(guest.userData.beachOutfit,i+1);
  applySwimPose(guest,{phase:1.2,stroke:1,depth:1.37});
  const height=guest.userData.head.getWorldPosition(new THREE.Vector3()).y;
- assert.ok(height>1.50&&height<1.65,'Swimming distance body head at '+height);
+ assert.ok(height>1.50&&height<1.65,'Swimming pose anchor at '+height);
  resetRoomAvatarPose(guest);
  const bed={kind:'lie',type:'bed',lounger:1,hip:.76};
  applyRoomAvatarPose(guest,bed);applyVillageActivity(guest,'sipDrink',false,.05,bed,2);
@@ -61,24 +67,21 @@ assert.ok(!ordinary.userData.beachOutfit);
 disposeCharacter(ordinary);
 const first=view.avatar({slot:-100,nickname:'existing',avatar:{...DEFAULT_CHARACTER,model:1}},false);
 const second=view.avatar({slot:-108,nickname:'Blonde Confidence',avatar:{...DEFAULT_CHARACTER,model:18,npcAddon:26}},false);
-assert.ok(visible(first)&&visible(second),'distance NPCs must be visible before queuing');
-const fallbackPose=second.userData.legs[0].rotation.x;
-animateCharacter(second,.13,true);assert.notEqual(second.userData.legs[0].rotation.x,fallbackPose);
+expectOriginalPending(first);expectOriginalPending(second);
 prepareRealistic(first,first.userData.character,CHARACTER_OPTIONS);
 prepareRealistic(second,second.userData.character,CHARACTER_OPTIONS);
-assert.ok(visible(first)&&visible(second),'NPCs must remain visible during load');
+expectOriginalPending(first);expectOriginalPending(second);
 await ready(first,'fallback');
 await ready(second,'fallback');
-assert.ok(visible(first)&&visible(second),'failed model must not erase the NPC');
+expectOriginalPending(first);expectOriginalPending(second);
 prepareRealistic(second,second.userData.character,CHARACTER_OPTIONS);
-const lightweightMeshes=second.userData.fallbackMeshes.slice(),lightweightMaterials=[...second.userData.fallbackMaterials];
-let disposedMaterials=0;for(const m of lightweightMaterials)m.addEventListener('dispose',()=>disposedMaterials++);
+expectOriginalPending(second);
 await ready(second);
+view.peerVisible({g:second},true);
 assert.ok(visible(second)>0);assert.equal(second.userData.body.visible,false);
-assert.ok(lightweightMeshes.every(m=>!m.parent),'promoted fallback meshes must release their scene references');
-assert.equal(disposedMaterials,lightweightMaterials.length);assert.equal(second.userData.fallbackMeshes,null);
+assert.ok(!second.userData.fallbackMeshes);
 assert.ok(second.userData.head&&second.userData.legs.length===2,'pose carriers remain available');
-assert.ok(first.userData.fallbackMeshes.length>0&&first.userData.body.visible,'failed avatars retain their visible fallback');
+expectOriginalPending(first);
 assert.equal(second.userData.realisticSource,'licensed-custom');
 const r=second.userData.realistic,mesh=r.parts[0].mesh;
 assert.equal(r.look.model.file,entry.file);assert.ok(mesh.isSkinnedMesh);
@@ -239,6 +242,17 @@ resetRoomAvatarPose(second);
 assert.ok(requests.includes('ryan_smart.glb'));
 assert.equal(requests.filter(p=>p===entry.file).length,3);
 assert.equal(requests.filter(p=>p==='npc-overrides.json').length,1);
+// Other scenes can explicitly use a lightweight body while a model loads.
+const legacy=createCharacter({...DEFAULT_CHARACTER,model:18,npcAddon:26},{villageNpc:true,legacyOnly:true});
+const lightweightMeshes=legacy.userData.fallbackMeshes.slice(),lightweightMaterials=[...legacy.userData.fallbackMaterials];
+let disposedMaterials=0;for(const m of lightweightMaterials)m.addEventListener('dispose',()=>disposedMaterials++);
+const fallbackPose=legacy.userData.legs[0].rotation.x;
+animateCharacter(legacy,.13,true);assert.notEqual(legacy.userData.legs[0].rotation.x,fallbackPose);
+prepareRealistic(legacy,legacy.userData.character,CHARACTER_OPTIONS);
+assert.ok(visible(legacy));await ready(legacy);
+assert.ok(lightweightMeshes.every(m=>!m.parent),'promoted fallback meshes must release their scene references');
+assert.equal(disposedMaterials,lightweightMaterials.length);assert.equal(legacy.userData.fallbackMeshes,null);
+disposeCharacter(legacy);
 // Built-in NPC must not override a normal actor sharing the fallback model.
 const normal=createCharacter({...DEFAULT_CHARACTER,model:18},{villageNpc:true,legacyOnly:true});assert.equal(normal.userData.npcAddon,null);
 const player=createCharacter({...DEFAULT_CHARACTER,model:18,npcAddon:26},{legacyOnly:true,visibleDistanceBody:true});assert.equal(player.userData.npcAddon,null);
@@ -255,41 +269,44 @@ const scheduler=Object.create(FreeWorldView.prototype);
 scheduler.peers=new Map(candidates.map(a=>[a.target.slot,a]));
 scheduler.performance=WORLD_PERFORMANCE_PROFILES[0];scheduler.detailAt=-Infinity;scheduler.upgradeAt=-Infinity;
 scheduler.replacePeerDetail=(a,detail)=>{a.detail=detail;a.g.userData.realisticStatus=detail?'loading':undefined;promoted.push(a.target.position[0]);};
-for(const now of [0,450,900,1350])scheduler.preparePeerDetails({x:0,z:0},now);
-assert.deepEqual(promoted,[3,6,12]);
+scheduler.preparePeerDetails({x:0,z:0},0);assert.deepEqual(promoted,[3],'Start the nearest original immediately');
+scheduler.preparePeerDetails({x:0,z:0},450);assert.deepEqual(promoted,[3,6]);
+scheduler.preparePeerDetails({x:0,z:0},900);assert.deepEqual(promoted,[3,6,12]);
 candidates[1].g.userData.realisticStatus='ready';
+Object.assign(candidates[0].g.userData,{realisticStatus:'fallback',realisticRetryAt:2200});
 scheduler.preparePeerDetails({x:0,z:0},1800);
-assert.deepEqual(promoted,[3,6,12]);
-// A patrol has two persistent identities. Neither loading nor ready
-// models should consume slots indefinitely after the patrol moves away.
+assert.deepEqual(promoted,[3,6,12],'Respect the failed download retry timer');
+scheduler.preparePeerDetails({x:0,z:0},2250);assert.deepEqual(promoted,[3,6,12,30]);
+// A patrol keeps both identities beyond every graphics tier's draw radius.
 for(const tier of WORLD_PERFORMANCE_PROFILES){
  const pair=['ready','loading'].map((realisticStatus,i)=>({detail:true,g:{userData:{realisticStatus}},
   target:{slot:-710-10*i,staffRole:'police',position:[0,0,0]}}));
  const selected=x=>selectDetailedActors(pair,{x,z:0},tier);
  assert.deepEqual(selected(128),pair,'both patrol officers retained across all adaptive tiers');
- assert.deepEqual(selected(128.01),[],'outside the stable margin both slots can become available');
- for(const a of pair)a.detail=false;
- assert.deepEqual(selected(tier.npcRadius+8.01),[],'do not load a crew beyond the prefetch margin');
- assert.deepEqual(selected(tier.npcRadius+8),pair,'both patrol identities eligible before entering view');
+ assert.deepEqual(selected(350),pair);
+ for(const a of pair){a.detail=false;a.g.userData.realisticStatus=undefined;}
+ assert.deepEqual(selected(350),pair,'A distant patrol also needs its originals');
 }
-// The priority budget may select a new nearby person over a resident at
-// its edge. Neither that decision, a graphics tier drop, nor a brief turn
-// is permission to replace a successfully loaded original in the scene.
+// Fill both former limits and add a nearby NPC and a distant player.
 const loaded=Array.from({length:45},(_,i)=>({detail:true,g:{visible:true,userData:{realisticStatus:'ready'}},
  target:{slot:-2000-i,position:[85+i*.1,0,0],...(i<2?{maintenanceRole:'repair'}:i<4?{builderRole:'crew'}:{})}}));
+const players=Array.from({length:6},(_,i)=>({detail:true,g:{visible:true,userData:{realisticStatus:'ready'}},
+ target:{slot:i,position:[20+i,0,0]}}));
 const newcomer={detail:false,g:{visible:true,userData:{}},target:{slot:-3000,position:[1,0,0]}};
-const budget=Object.create(FreeWorldView.prototype);budget.peers=new Map([...loaded,newcomer].map(a=>[a.target.slot,a]));
+const remote={detail:false,g:{visible:false,userData:{}},target:{slot:6,position:[290,0,0]}};
+const budget=Object.create(FreeWorldView.prototype);budget.peers=new Map([...loaded,...players,newcomer,remote].map(a=>[a.target.slot,a]));
 budget.detailAt=budget.upgradeAt=-Infinity;budget.performance=WORLD_PERFORMANCE_PROFILES[2];
 const changes=[];budget.replacePeerDetail=(a,detail)=>{changes.push([a.target.slot,detail]);a.detail=detail;a.g.userData.realisticStatus=detail?'loading':undefined;};
 for(const now of [0,450,900,4500,9000]){budget.performance=WORLD_PERFORMANCE_PROFILES[now===0?2:0];budget.preparePeerDetails({x:0,z:0},now);}
-assert.deepEqual(changes,[],'visible originals are not demoted and the rig budget does not grow');
+const expected=[[newcomer.target.slot,true],[remote.target.slot,true]];
+assert.deepEqual(changes,expected,'All players and residents get one original, ordered by proximity');
 const departing=loaded[44];departing.g.visible=false;departing.target.position=[180,0,0];
 budget.preparePeerDetails({x:0,z:0},9450);budget.preparePeerDetails({x:0,z:0},13950);
 assert.ok(departing.detail,'briefly hidden original is retained');
 departing.target.position=[110,0,0];departing.g.visible=true;budget.preparePeerDetails({x:0,z:0},14400);
-assert.deepEqual(changes,[],'return during grace interval does not replace the original');
+assert.deepEqual(changes,expected,'returning does not replace the original');
 departing.g.visible=false;departing.target.position=[180,0,0];budget.preparePeerDetails({x:0,z:0},14850);
 budget.preparePeerDetails({x:0,z:0},22950);budget.preparePeerDetails({x:0,z:0},23400);
-assert.deepEqual(changes,[[departing.target.slot,false],[newcomer.target.slot,true]],'offscreen expiry frees exactly one slot for the waiting original');
+assert.ok(departing.detail);assert.deepEqual(changes,expected,'No expiry after more than eight seconds offscreen');
 for(const root of [first,second,normal,player])disposeCharacter(root);
-console.log('NPC distance/loading/failure/retry, original model, skin, walk, worker sprint, seat and bounded avatar budget passed');
+console.log('Original-only world avatars, retry, skin, walk, worker sprint, seat and crowd retention passed');

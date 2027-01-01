@@ -38,12 +38,10 @@ export function localAssetURL(value){
 }
 function modelRecord(manifest,file){return (manifest?.files||[]).find(e=>e.file===file);}
 function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>boundsDistance(p.bounds,spawn)<=radius)||positionDistance(station?.origin,spawn)<=radius;}
-// Warm the complete public world on disk, but use the normal draw radius for
-// decoded actors and GPU uploads. An explicit diagnostic fullWorld pass is
-// independent of this production loading gate.
+// Warm public assets on disk, then prepare the original fleet and cast.
+// Buildings and terrain keep their normal graphics range.
 export function foregroundPreloadOptions(){return {completeWorld:true,radius:125};}
-// The byte plan remains complete. Native scene instances are only needed
-// in the existing visible range plus a lead for a moving player.
+// Include a lead for buildings along the route.
 export const WORLD_GRAPHICS_LEAD=35;
 export function foregroundGraphicsOptions(){const options=foregroundPreloadOptions();return {...options,publicRadius:options.radius+WORLD_GRAPHICS_LEAD,serviceRadius:Infinity};}
 
@@ -91,10 +89,10 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
  }
  for(const {model,premium} of needs.cars){
   const manifest=manifests[premium?'premium':'vehicles'];
-  const e=modelRecord(manifest,model+'-lod1-png.glb')||modelRecord(manifest,model+'-lod0-png.glb');
+  // Both vehicle catalogs use one original mesh at every distance.
+  const e=modelRecord(manifest,model+'-lod0-png.glb');
   if(!e)throw Error('Fahrzeugmodell fehlt im Build: '+model);
   addModel(premium?'premium-vehicles':'vehicles',manifest,e,model,1);
-  if(needs.completeWorld)for(const level of [0,1,2]){const r=modelRecord(manifest,model+'-lod'+level+'-png.glb');if(r)addModel(premium?'premium-vehicles':'vehicles',manifest,r,model+' · LOD '+level,1);}
  }
  if(needs.completeWorld){
   // Furniture, construction parts and hospital modules share the world
@@ -102,12 +100,8 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
   for(const record of manifests.world?.files||[])if(/^(prop-|hospital-|construction-).*?-png\.glb$/.test(record.file))addModel('world-models',manifests.world,record,record.file,2);
   if(snapshot.scenery?.some(r=>r.kind==='beach'))for(const file of ['tiki-bar.glb?v=bae1973c678a','lounger.glb?v=38c3f339f1e7','umbrella.glb?v=a6e0fb69f0b3'])add(PREFIX+'beach/'+file,null,'Strand · '+file.split('?')[0],2);
   if(snapshot.vehicles?.some(r=>r.publicBus))add(PREFIX+'vehicles/school-bus.glb?v=59f9c1f65806',null,'Schulbus',1);
-  // These two pinned files are delivered directly by Docker/Debian, outside
-  // the generated vehicle manifest.
-  if(snapshot.vehicles?.some(r=>r.kind==='tank')){
-   add(PREFIX+'vehicles/titan-lod0.glb?v=60eea077963e',3716704,'TITAN · LOD 0',1);
-   add(PREFIX+'vehicles/titan-lod1.glb?v=37e17e4f3271',844744,'TITAN · LOD 1',1);
-  }
+  // The original tank is a standalone file outside the vehicle manifest.
+  if(snapshot.vehicles?.some(r=>r.kind==='tank'))add(PREFIX+'vehicles/titan-lod0.glb?v=60eea077963e',3716704,'TITAN',1);
   for(const [kind,version] of Object.entries({pizzeria:'a51cd6e71c61',tree:'9bf432c8aea5',props:'38e4e41077bb'}))
    if(snapshot.terrain?.harbor?.models?.includes(kind))add(PREFIX+'harbor/'+kind+'.glb?v='+version,null,'Hafen · '+kind,2);
   const vegetation=manifests.vegetation;

@@ -156,18 +156,19 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   /Fahrzeugmodell fehlt im Build: luxury-suv/);
 }
 // Production plan includes remote static models, original NPC source bytes,
-// every vehicle LOD and the pinned bus and beach URLs.
+// the original vehicles and the pinned bus and beach URLs.
 {
  const whole={...snapshot,scenery:[...snapshot.scenery,{kind:'house',modelKey:'house-b',bounds:[[900,0,800],[12,8,12]]},{kind:'beach',bounds:[[1200,0,1200],[30,1,50]]}]};
  const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},
   world:{files:[...manifests.world.files,...records(['house-b','shop-b','construction-frame','prop-shelf'])]},
-  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'taxi-lod1-png.glb',bytes:19},{file:'taxi-lod2-png.glb',bytes:20}]},
+  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod0-png.glb',bytes:18},{file:'taxi-lod1-png.glb',bytes:19},{file:'taxi-lod2-png.glb',bytes:20}]},
   avatars:{models:[{file:'ryan_smart.glb',size:13017120,sha:'a'.repeat(40)}]},playerAvatars:{models:[{file:'player-jason.glb',size:99,sha256:'a'.repeat(64)}]},
   npcOverrides:{models:[{file:'npc-01-aaaaaaaaaaaa.glb',size:77,sha256:'b'.repeat(64)}]}};
  const opts=foregroundPreloadOptions(),all=worldAssetNeeds(whole,opts),assets=buildWorldAssetPlan(whole,full,opts);
  assert.ok(all.world.includes('house-b'));
- for(const path of ['house-b-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','taxi-lod1-png.glb','taxi-lod2-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=aaaaaaaaaaaaaaaa','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
+ for(const path of ['house-b-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','suv-lod0-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=aaaaaaaaaaaaaaaa','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
   assert.ok(assets.some(a=>a.url.includes(path)),path);
+ assert.ok(!assets.some(a=>/\/vehicles\/.*-lod[12]-/.test(a.url)));
  assert.equal(assets.length,new Set(assets.map(a=>a.url)).size);
  // Stale scenery from a previous server must leave every plan unchanged,
  // even when an old manifest remains in a browser cache.
@@ -197,8 +198,26 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
  const assets=await loader.plan(production,opts);
  assert.ok(!calls.some(url=>url.startsWith(prefix+'residential/')));
  assert.ok(!calls.includes(prefix+'vehicles/manifest.json'),'Do not require the removed legacy manifest');
- for(const record of premium.files)assert.ok(assets.some(a=>a.url.includes('/premium-vehicles/'+record.file)),record.file);
- for(const file of ['school-bus.glb','titan-lod0.glb','titan-lod1.glb'])assert.ok(assets.some(a=>a.url.includes('/vehicles/'+file+'?')),file);
+ for(const record of premium.files)assert.equal(assets.some(a=>a.url.includes('/premium-vehicles/'+record.file)),record.file.endsWith('-lod0-png.glb'),record.file);
+ const missing={files:premium.files.filter(r=>r.file!=='luxury-suv-lod0-png.glb')};
+ for(const options of [{},{fullWorld:true},opts]){
+  const selected=buildWorldAssetPlan(production,{premium},options);
+  assert.ok(selected.some(a=>a.url.includes('/premium-vehicles/luxury-suv-lod0-png.glb')));
+  assert.ok(!selected.some(a=>a.url.includes('/premium-vehicles/')&&a.url.includes('-lod1-')));
+  assert.throws(()=>buildWorldAssetPlan(production,{premium:missing},options),/Fahrzeugmodell fehlt im Build: luxury-suv/);
+ }
+ // A texture fallback must keep the original mesh too.
+ const files=premium.files.map(r=>({...r,source_sha256:'a'.repeat(64)}));
+ const compressed_files=files.map(r=>({fallback:r.file,file:r.file.replace('-png.glb','-ktx2.glb'),bytes:40,sha256:r.source_sha256}));
+ const compressed=buildWorldAssetPlan(production,{premium:{files,compressed_files}},{...opts,preferCompressed:true});
+ for(const model of ['luxury-suv','grand-tourer']){
+  const matches=compressed.filter(r=>r.url.includes('/premium-vehicles/'+model+'-'));
+  assert.equal(matches.length,1);assert.match(matches[0].url,/-lod0-ktx2\.glb/);
+  assert.match(matches[0].fallback.url,/-lod0-png\.glb/);
+ }
+ assert.ok(assets.some(a=>a.url.includes('/vehicles/school-bus.glb?')));
+ assert.deepEqual(assets.filter(a=>a.url.includes('/vehicles/titan-')).map(a=>a.url),
+  [prefix+'vehicles/titan-lod0.glb?v=60eea077963e']);
  byURL.delete(prefix+'premium-vehicles/manifest.json');
  await assert.rejects(loader.plan(production,opts),/Asset-Verzeichnis nicht erreichbar: premium \(HTTP 404\)/);
  byURL.set(prefix+'premium-vehicles/manifest.json',premium);
@@ -207,6 +226,14 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
  await assert.rejects(loader.plan(legacy,opts),/Asset-Verzeichnis nicht erreichbar: vehicles \(HTTP 404\)/);
  byURL.set(prefix+'vehicles/manifest.json',manifests.vehicles);
  assert.ok((await loader.plan(legacy,opts)).some(a=>a.url.includes('/vehicles/taxi-lod0-png.glb')));
+ for(const kind of ['sedan','hatchback','suv','taxi']){
+  const legacyOnly={spawn:position,vehicles:[{kind,position}]};
+  const files=records([kind+'-lod1',kind+'-lod2']);
+  assert.throws(()=>buildWorldAssetPlan(legacyOnly,{vehicles:{files}},opts),/Fahrzeugmodell fehlt im Build/);
+  files.push(...records([kind+'-lod0']));
+  const selected=buildWorldAssetPlan(legacyOnly,{vehicles:{files}},opts);
+  assert.deepEqual(selected.map(a=>a.url),[prefix+'vehicles/'+kind+'-lod0-png.glb?v=ffffffffffff']);
+ }
 }
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
 for(const plan of [
@@ -242,7 +269,7 @@ assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away w
 {
  const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},
   world:{files:[...manifests.world.files,...records(['shop-b'])]},
-  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'hatchback-lod1-png.glb',bytes:19}]}};
+  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod0-png.glb',bytes:18},{file:'hatchback-lod0-png.glb',bytes:19}]}};
  const whole={...snapshot,vehicles:[...snapshot.vehicles,{kind:'hatchback',position:[-140,0,-140]}]};
  const selection={fullWorld:true};
  const all=worldAssetNeeds(whole,selection),assets=buildWorldAssetPlan(whole,full,selection);
@@ -261,7 +288,8 @@ assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away w
  const selected=buildWorldAssetPlan(snapshot,extended,{preferCompressed:true});
  const house=selected.find(a=>a.label==='house-a');
  assert.match(house.url,/house-a-ktx2/);assert.match(house.fallback.url,/house-a-png/);
- assert.ok(selected.some(a=>a.url.endsWith('taxi-lod1-png.glb')));
+ assert.ok(selected.some(a=>a.url.endsWith('taxi-lod0-png.glb')));
+ assert.ok(!selected.some(a=>a.url.endsWith('taxi-lod1-png.glb')));
  const requests=[],preloader=new WorldPreloader({fetcher:async url=>{
   requests.push(url);return url===house.url?new Response('not available',{status:404}):new Response(new Uint8Array(house.fallback.bytes));
  }});
@@ -527,14 +555,29 @@ const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="f
  const controller=new AbortController(),slow=deferred();job.promise=slow.promise;job.status='loading';job.controller=new AbortController();const cancelled=prepare.call(view,{position:[0,0,146],needs:{radius:55},blocks:[{texture:'near',position:[1,0,144]}],signal:controller.signal});controller.abort();await assert.rejects(cancelled,e=>e.name==='AbortError');assert.equal(job.controller.signal.aborted,true);slow.resolve();
 }
 {
- const car={row:{id:'parked-taxi',assetModel:'premium-taxi',position:[2,0,144]},loadStatus:'fallback',loadError:'Distant LOD unavailable',wanted:'premium-taxi:2',lod:2,pending:false},loads=[];
- const view={nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic:{cars:new Map([[car.row.id,car]]),step(){},load(a,lod){loads.push(lod);a.wanted='premium-taxi:'+lod;a.lod=lod;a.loadStatus='ready';}},village:{updateRange(){}},peers:new Map(),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),materials:new Map(),updateSky(){},step(){}};
- const prepare=new Function('freeBounds','return ('+prepareSource+');')(b=>({p:b.position,s:[1,1,1]}));
- await prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}});
- assert.deepEqual(loads,[1],'a failed distant LOD must still allow loading the existing traffic model');
- car.loadStatus='fallback';car.loadError='Original LOD1 unavailable';
- await assert.rejects(prepare.call(view,{position:[0,0,146],needs:{radius:55,cars:[{model:'premium-taxi'}]}}),/Original LOD1 unavailable/);
- assert.deepEqual(loads,[1],'an actual failed traffic model load must remain an actionable error');
+ // Complete preparation includes repeated distant instances even if the
+ // spawn-area manifest is empty. A repeat join must reuse the same roots.
+ const cars=new Map([4,207,230].map(x=>[x,{row:{id:x,kind:'suv',assetModel:'luxury-suv',position:[x,0,0]},
+   originalKey:'premium:luxury-suv:0',assetKey:'premium:luxury-suv:1',loadStatus:'ready',lod:1}]));
+ const all=[...cars.values()],loads=[],rigs=[],prepared=[];
+ for(const name of ['driver','passenger','escort','bus','service'])rigs.push({userData:{character:name}});
+ Object.assign(cars.get(207),{driver:rigs[0],passenger:rigs[1],escort:rigs[2],busRiders:[{root:rigs[3]}]});
+ const traffic={cars,step(){},prepareCabinActors:()=>rigs,load(a,lod,preparing){
+  loads.push([a.row.id,lod,preparing]);a.wanted=a.row.assetModel+':'+lod;
+  a.lod=lod;a.assetKey=a.originalKey;a.loadStatus='ready';
+ }};
+ const view={performance:{driverRadius:24,carRadius:120},nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},traffic,
+  village:{updateRange(){},parks:{beachReady:Promise.resolve(),beachModels:new Map()}},peers:new Map(),
+  models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),materials:new Map(),updateSky(){},step(){}};
+ const prepare=new Function('selectDetailedActors','prepareRealistic','CHARACTER_OPTIONS','return ('+prepareSource+');')(a=>a,
+  (g,id)=>{prepared.push(id);g.userData.realistic={};g.userData.realisticStatus='ready';},{});
+ const opts={position:[0,0,0],needs:{radius:55,completeWorld:true,cars:[]}};
+ await prepare.call(view,opts);await prepare.call(view,opts);
+ assert.deepEqual(loads,all.map(a=>[a.row.id,0,true]));
+ assert.deepEqual(prepared,['driver','passenger','escort','bus','service']);
+ const car=cars.get(207);car.loadStatus='error';car.loadError='Original LOD0 unavailable';
+ await assert.rejects(prepare.call(view,opts),/Original LOD0 unavailable/);
+ assert.equal(loads.length,3,'A failed original must not be replaced or trigger a reload storm');
 }
 {
  const position=[0,0,146],vehicles=['taxi','sedan','suv','hatchback','excavator'].map((kind,i)=>({kind,position:[i,0,-140]}));
@@ -551,7 +594,7 @@ const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="f
  const pending=prepare.call(view,{position,needs,blocks:[{texture:'private',position:[0,0,-140]}]});
  await pause(5);view.village.modelStatus.construction='ready';
  await pending;
- assert.deepEqual(loads,vehicles.map(row=>[row.kind,1,true]),'All current vehicles use the serialized preparation path');
+ assert.deepEqual(loads,vehicles.map(row=>[row.kind,row.kind==='excavator'?1:0,true]),'All current vehicles use the serialized preparation path');
  assert.deepEqual(actors,[-1,-2,-3],'Resident NPCs are promoted while a distant player stays streamed');
  // A failed original NPC download with a visible fallback is not the same
  // as a failed building/vehicle. World entry must remain safe and usable.
@@ -573,7 +616,7 @@ const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="f
  const actor={target:{slot:-1},g:{position:{x:1,z:0},userData:{realisticStatus:'loading'}}};
  const beach=deferred(),progress=[];
  const view={performance:{carRadius:120},nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},
-  traffic:{cars:new Map(),step(){}},village:{updateRange(){},parks:{beachReady:beach.promise,beachModels:new Map()}},
+  traffic:{cars:new Map(),prepareCabinActors:()=>[],step(){}},village:{updateRange(){},parks:{beachReady:beach.promise,beachModels:new Map()}},
   peers:new Map([[1,actor]]),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),updateSky(){},step(){}};
  const prepare=new Function('selectDetailedActors','return ('+prepareSource+');')(a=>a);
  let done=false;const loading=prepare.call(view,{position:[0,0,0],needs:{completeWorld:true},onProgress:p=>progress.push(p)}).then(()=>done=true);

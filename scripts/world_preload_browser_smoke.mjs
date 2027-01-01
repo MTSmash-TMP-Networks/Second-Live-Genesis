@@ -57,7 +57,7 @@ const server=createServer((req,res)=>{
  const url=new URL(req.url,'http://fixture'),pathname=url.pathname;
  if(pathname.startsWith(prefix+'residential/'))retiredRequests.push(pathname);
  // Match the production renderer's WebAssembly allowance (Meshopt/Rapier).
- res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; connect-src 'self'");
+ res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob:");
  if(pathname==='/bootstrap.js'||pathname==='/updater.js'){
   res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store'});res.end('export {};');return;
  }
@@ -176,12 +176,17 @@ try{
  assert.ok(!missingManifests.includes(prefix+'vehicles/manifest.json'),'Complete load must not attempt the removed vehicle manifest');
  assert.deepEqual(retiredRequests,[],'Old scenery must not request the retired manifest or GLBs');
  manifests.set(prefix+'vehicles/manifest.json',oldManifest);
- for(const file of [distantHouse,distantShop,avatar,bus,...premiumCars]){
+ const originals=premiumCars.filter(file=>file.path.endsWith('-lod0-png.glb'));
+ for(const file of premiumCars.filter(file=>file.path.endsWith('-lod1-png.glb'))){
+  assert.ok(!prepared.urls.some(url=>url.startsWith(file.path)));
+  assert.equal(file.requests,0,'Unused distance models must not be downloaded');
+ }
+ for(const file of [distantHouse,distantShop,avatar,bus,...originals]){
   assert.ok(prepared.urls.some(url=>url.startsWith(file.path+'?')),file.path);
   assert.equal(file.requests,1,'Full-world source must be in the browser cache');
  }
  assert.equal(prepared.urls.length,prepared.count);
- for(const file of [bus,...premiumCars])assert.ok(file.bytesSent<file.body.length/5,'Gzip must reduce wire bytes without changing decoded sizes');
+ for(const file of [bus,...originals])assert.ok(file.bytesSent<file.body.length/5,'Gzip must reduce wire bytes without changing decoded sizes');
  // A longer real HTTP/1.1 queue must finish every file without launching
  // all requests at once. The browser, not the application, owns sockets.
  const many=Array.from({length:36},(_,i)=>asset(prefix+'world-models/adaptive-'+i+'.glb',modelBytes('parallel-'+i,256),{noStore:true}));
@@ -304,6 +309,22 @@ try{
  await page.evaluate(()=>globalThis.preloadTest.overlay.close());
  const gpu=await page.evaluate(async()=>{const {verifyWorldPreparation}=await import('/world-preload-gpu.js');return verifyWorldPreparation();});
  assert.equal(gpu.three,'170');assert.ok(gpu.webgl2&&gpu.qualityUnchanged&&gpu.identityUnchanged&&gpu.targetRestored);
+ // Replace the tiny byte-plan fixtures only after checking the HTTP cache.
+ const slots={'luxury-suv':'alpina','boxy-off-roader':'silverado','grand-tourer':'malibu',
+  'mid-engine-supercar':'corvette','muscle-coupe':'golf16','mustang-fastback':'golf92'};
+ const fleet=[];
+ for(const [model,slug] of Object.entries(slots)){
+  const body=await readFile(new URL('../optional-vehicles/fleet/'+slug+'-lod0.glb',import.meta.url));
+  const file=asset(prefix+'premium-vehicles/'+model+'-lod0-png.glb',body);
+  fleet.push({...record(file),model,lod:0});
+ }
+ manifests.set(prefix+'premium-vehicles/manifest.json',{format:'second-live-premium-vehicles-v2',files:fleet});
+ const carRequests=[];
+ page.on('request',req=>{if(req.url().includes('/premium-vehicles/')&&req.url().includes('.glb'))carRequests.push(new URL(req.url()).pathname.split('/').pop());});
+ const actual=await page.evaluate(async keys=>(await import('/world-preload-gpu.js')).verifyOriginalFleet(keys),Object.keys(slots));
+ assert.deepEqual(actual,{originals:7,requests:0});
+ assert.deepEqual(carRequests.sort(),fleet.map(f=>f.file).sort());
+ console.log('Six fleet GLBs, seven stable instances, no further loads on approach, driving or exit',actual);
  assert.ok([...files.values()].flatMap(file=>file.cookies).every(cookie=>cookie.includes('session=preload-browser-fixture')),'Asset reads must carry the same-origin session');
  assert.deepEqual(pageErrors,[]);
  console.log('Production loader in Chromium: measured streaming, native cold/warm HTTP cache, ETag 304 without model retransmission, real abort and successful retry verified.');

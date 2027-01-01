@@ -70,13 +70,13 @@ try{
   v.traffic.sync(snap.vehicles,[],snap.trafficTime,performance.now());v.syncClock(.5,performance.now(),snap.weatherTime);
 
   await Promise.all([models,v.nature.assetReady,v.nature.vegetation.assetReady]);
-  while(v.traffic.loadPending||[...v.traffic.cars.values()].some(a=>!['ready','fallback'].includes(a.loadStatus))){
+  while(v.traffic.loadPending||[...v.traffic.cars.values()].some(a=>!['ready','error'].includes(a.loadStatus))){
    if(performance.now()-t>60000)throw Error('load timeout');
-   let a=[...v.traffic.cars.values()].find(a=>!['ready','fallback'].includes(a.loadStatus));v.traffic.nextLoadAt=0;if(a)v.traffic.load(a,1);await sleep(25);
+   let a=[...v.traffic.cars.values()].find(a=>!['ready','error'].includes(a.loadStatus));v.traffic.nextLoadAt=0;if(a)v.traffic.load(a,a.requestedLod,true);await sleep(25);
   }
   if([...v.traffic.cars.values()].some(a=>a.loadStatus!=='ready'))throw Error('Missing original vehicle');
   if(drive){
-   // Deterministic replay into the real TrafficView. One LOD0 car, two
+   // Deterministic replay into the real TrafficView. One original car, two
    // nearby road users, two original pedestrians and native shop facades.
    const car=snap.vehicles.find(a=>a.assetModel==='mid-engine-supercar');
    if(!car)throw Error('Missing sports car');
@@ -92,10 +92,8 @@ try{
    v.sync(crew);
    const actor=v.traffic.cars.get(car.id);
    await v.prepareSpawn({position:[-63.3,.085,-24],needs:{world:['house-a','house-b','shop-a','shop-b']}});
-   while(actor.lod!==0||actor.pending){
-    if(performance.now()-t>120000)throw Error('Car LOD0 timed out: '+actor.loadError);
-    v.traffic.load(actor,0,true);await sleep(30);
-   }
+   if(actor.lod!==0||actor.pending||actor.assetKey!==actor.originalKey)throw Error('Missing resident original at entry');
+   const original=actor.model;
    // Use the same six-direction WebGL preparation as the join flow.
    // Otherwise turning around the wreck also measures first-time building
    // shader compilation and buffer uploads for the opposite side of town.
@@ -123,6 +121,7 @@ try{
     const start=performance.now();
     v.updateSky(now,player,false,cockpit);
     const pose=v.traffic.step(.05,player,car.id,cockpit,v.trafficNight,now,false);
+    if(v.traffic.cars.get(car.id)?.model!==original||actor.pending)throw Error('Vehicle model replaced during replay');
     v.step(.05,player,null,false,null,null,null,[],null,true);
     const {eye,target}=cockpit?vehicleCameraPose(pose):vehicleOrbitPose({...player,speed:hero.speed},hit?Math.min(2.34,(i-14)*.23):0,.035);
     room.begin();room.render(canvas,eye,target,false,.05,null,false,false,v.scene,null,pose.dashboardActive);

@@ -98,6 +98,7 @@ export function cabinPose(car,transfer,player,avatar=null){
   footwell:cabinFootwell(target,y,finalScale),scale:THREE.MathUtils.lerp(1,finalScale,seated)};
 }
 function cabinFigure(g,cabin,dt,models,wounds){
+ if(g.userData.originalOnly&&!g.userData.realistic){g.visible=false;return;}
  g.visible=true;g.position.copy(cabin.point);g.rotation.y=cabin.yaw;g.scale.setScalar(cabin.scale);
  resetRoomAvatarPose(g);animateCharacter(g,dt,cabin.reach>0&&cabin.seated<.12&&!cabin.pull,'walk');
  applyCabinPose(g,cabin);applyDriverPullPose(g,cabin.pull);updateRoomAvatarProp(g,models,null);syncAvatarWounds(g,wounds);
@@ -439,9 +440,9 @@ function iceGate(scene,box,map){
 }
 // Presentation budgets only; no effect on authoritative simulation.
 export const WORLD_PERFORMANCE_PROFILES=Object.freeze([
- Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:72,fogFar:110,treeDetailRadius:50,treeImpostorRadius:74,effectRadius:75,npcRadius:90,npcHighRadius:19,npcHighCount:2,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
- Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:88,fogFar:128,treeDetailRadius:60,treeImpostorRadius:85,effectRadius:85,npcRadius:105,npcHighRadius:30,npcHighCount:4,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
- Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:100,fogFar:145,treeDetailRadius:76,treeImpostorRadius:105,effectRadius:95,npcRadius:120,npcHighRadius:42,npcHighCount:6,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
+ Object.freeze({name:'Performance',resolution:.72,maxPixels:950000,fogNear:72,fogFar:110,treeDetailRadius:50,treeImpostorRadius:74,effectRadius:75,npcRadius:90,npcHighRadius:19,shadowActorRadius:16,shadowHz:5,carHigh:12,carMid:30,carRadius:120,driverRadius:14,vegetation:.72,rain:.45,reflections:false,nearPose:1/30}),
+ Object.freeze({name:'Ausgewogen',resolution:.88,maxPixels:1600000,fogNear:88,fogFar:128,treeDetailRadius:60,treeImpostorRadius:85,effectRadius:85,npcRadius:105,npcHighRadius:30,shadowActorRadius:24,shadowHz:8,carHigh:19,carMid:48,carRadius:120,driverRadius:22,vegetation:.88,rain:.7,reflections:true,nearPose:1/30}),
+ Object.freeze({name:'Details',resolution:1,maxPixels:2500000,fogNear:100,fogFar:145,treeDetailRadius:76,treeImpostorRadius:105,effectRadius:95,npcRadius:120,npcHighRadius:42,shadowActorRadius:34,shadowHz:15,carHigh:28,carMid:68,carRadius:120,driverRadius:28,vegetation:1,rain:1,reflections:true,nearPose:0})
 ]);
 // The camera clips distant geometry; fog alone doesn't save draw work.
 export function worldViewRange(profile,rain=0,scoped=false,altitude=0,z=0,storm=0){
@@ -515,34 +516,15 @@ export class WorldPerformance{
   return this.profile;
  }
 }
-// Resident NPCs have their own bounded, stable asset budget. Graphics
-// performance tiers no longer replace them with procedural distance figures.
-const NPC_MODEL_RETENTION_RADIUS=128; // widest normal NPC visibility (120 m) + margin
-const NPC_MODEL_RELEASE_MS=8000;
-const RESIDENT_MODEL_BUDGET=45,PEER_MODEL_BUDGET=6;
 // Life, position, movement and routine changes are not model identities.
 export function peerAppearance(p){
  return JSON.stringify([p.nickname,normalizeCharacter(p.avatar),p.slot<0?p.avatar?.npcAddon:null,p.slot<0?p.avatar?.beachOutfit:null,p.staffRole||null,p.eventRole||null,p.maintenanceRole||null,p.builderRole||null]);
 }
-export function selectDetailedActors(actors,player,profile){
- const admissionRadius=Math.min(NPC_MODEL_RETENTION_RADIUS,Math.max(65,profile.npcRadius??65)+8);
+// Distance prioritizes preparation only. A server identity stays resident
+// until it leaves the snapshot, including across adaptive graphics tiers.
+export function selectDetailedActors(actors,player){
  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
- const resident=a=>a.target.slot<0;
- const mechanic=a=>resident(a)&&!!a.target.maintenanceRole;
- const retained=a=>a.detail&&distance(a)<=NPC_MODEL_RETENTION_RADIUS&&['ready','loading'].includes(a.g?.userData?.realisticStatus);
- // The two dedicated mechanics must not wait behind 41 retained residents.
- // Keep those original models resident and reserve two bounded crew slots.
- const crew=actors.filter(a=>mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=admissionRadius))
-  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
- // Keep a separate bounded pair available while both mechanics are on duty.
- const builders=actors.filter(a=>resident(a)&&a.target.builderRole&&!mechanic(a)&&(retained(a)||!a.target.dead&&distance(a)<=admissionRadius))
-  .sort((a,b)=>Number(retained(b))-Number(retained(a))||distance(a)-distance(b)).slice(0,2);
- const residents=actors.filter(a=>resident(a)&&!mechanic(a)&&!a.target.builderRole&&(retained(a)||!a.target.dead&&distance(a)<=admissionRadius))
-  .sort((a,b)=>(distance(a)-(retained(a)?8:0))-(distance(b)-(retained(b)?8:0))).slice(0,41);
- const peers=actors.filter(a=>!resident(a)&&!a.target.dead&&distance(a)<=Math.max(65,profile.npcHighRadius)+(a.detail?8:0))
-  .map(a=>({a,score:distance(a)-(a.detail?5:0)})).sort((a,b)=>a.score-b.score)
-  .slice(0,profile.npcHighCount).map(({a})=>a);
- return [...crew,...builders,...residents,...peers];
+ return actors.slice().sort((a,b)=>distance(a)-distance(b));
 }
 export function worldPixelRatio(width,height,base,profile){
  return Math.max(.45,Math.min(base*profile.resolution,Math.sqrt(profile.maxPixels/Math.max(1,width*height))));
@@ -811,7 +793,7 @@ export class FreeWorldView{
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   // Register only architectural/terrain receivers, not every NPC, car or
   // vegetation instance. New streamed GLBs are registered at attachment.
   this.aircraftReceivers=new AircraftReceivers();
@@ -878,22 +860,25 @@ export class FreeWorldView{
   const distance=a=>Math.hypot(a.row.position[0]-player.x,a.row.position[2]-player.z);
   const carNames=new Set((needs?.cars||[]).map(c=>c.model));
   const publicRadius=needs?.publicRadius??radius;
-  const cars=[...this.traffic.cars.values()].filter(a=>(completeWorld||a.row.kind!=='tank')&&distance(a)<=(completeWorld?this.performance.carRadius:publicRadius)&&
-   (carNames.has(a.row.assetModel||a.row.kind)||((fullWorld||completeWorld)&&a.row.kind==='excavator')||(completeWorld&&a.row.kind==='tank')))
-   .sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld||completeWorld?Infinity:3);
-  // Normal traffic uses LOD1. Keep a better original when it is resident.
-  // The separately delivered TITAN must never hold up world entry.
-  // The live distance scheduler loads its real model on approach, including
-  // when a saved player position is inside the military base.
-  const carReady=a=>a.loadStatus==='ready'&&a.lod>=0&&a.lod<=1;
+  // The byte plan already covers the whole fleet. Prepare each instance
+  // (including distant duplicates sharing the same GLB) before driving.
+  const cars=[...this.traffic.cars.values()].filter(a=>{
+   if(completeWorld&&a.originalKey)return true;
+   if(a.row.kind==='tank'&&!completeWorld)return false;
+   return distance(a)<=(completeWorld?this.performance.carRadius:publicRadius)&&
+    (carNames.has(a.row.assetModel||a.row.kind)||((fullWorld||completeWorld)&&a.row.kind==='excavator'));
+  }).sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld||completeWorld?Infinity:3);
+  const carLevel=a=>a.row.kind==='excavator'?1:0;
+  const carReady=a=>a.loadStatus==='ready'&&a.lod===carLevel(a)&&(!a.originalKey||a.assetKey===a.originalKey);
   for(const a of cars){
-   const wanted=(a.row.assetModel||a.row.kind)+':1';
-   observe('Fahrzeug · '+(a.row.assetModel||a.row.kind),()=>carReady(a)?'ready':a.loadStatus==='fallback'&&a.wanted===wanted?'error':'loading',()=>a.loadError);
+   const wanted=(a.row.assetModel||a.row.kind)+':'+carLevel(a);
+   observe('Fahrzeug · '+(a.row.assetModel||a.row.kind),()=>carReady(a)?'ready':
+    (a.loadStatus==='error'||a.loadStatus==='fallback')&&a.wanted===wanted?'error':'loading',()=>a.loadError);
   }
-  // Existing shared avatars are promoted in place. The normal distance
-  // scheduler retains all other actors and continues streaming after entry.
+  // The live scene reuses these original rigs after joining. Culling and
+  // animation rate still depend on visibility and the performance profile.
   const actorDistance=a=>Math.hypot(a.g.position.x-player.x,a.g.position.z-player.z);
-  const actors=completeWorld?selectDetailedActors([...this.peers.values()],player,this.performance):[...this.peers.values()].filter(a=>!a.target.dead&&
+  const actors=completeWorld?selectDetailedActors([...this.peers.values()],player):[...this.peers.values()].filter(a=>!a.target.dead&&
    ((fullWorld&&a.target.slot<0)||actorDistance(a)<=24))
    .sort((a,b)=>actorDistance(a)-actorDistance(b)).slice(0,fullWorld?43:2);
   if((fullWorld||completeWorld)&&this.village.constructionRow)observe('Baustelle',()=>this.village.modelStatus.construction,()=>this.village.modelErrors.construction);
@@ -974,7 +959,7 @@ export class FreeWorldView{
     }
    }else essentialReadyAt=null;
    if(now-(idlePreparation?progressAt:started)>(maxWaitMs??(fullWorld||completeWorld?300000:120000)))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
-   const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
+   const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,carLevel(next),true);
    const a=actors.find(a=>foregroundAvatarStatus(a)==='loading'&&a.g.userData.realisticStatus!=='loading'&&now>=(a.g.userData.realisticRetryAt||0));
    if(a)this.replacePeerDetail(a,true);
    // Preserve the full renderer profile. These calls prepare visibility and
@@ -986,14 +971,14 @@ export class FreeWorldView{
    });
   }
   aborted();this.updateSky(performance.now(),player,false);
+  const fleet=completeWorld?this.traffic.prepareCabinActors():null;
   this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);
-  // A cabin is a separate skinned actor. Let the closest occupants join
-  // the existing shader warm-up, instead of compiling their hair, skin and
-  // clothing together during the first turn in traffic. Keep loading bounded
-  // and cancellable. Distant or slow actors keep the normal streaming path.
-  const cabins=[...this.traffic.cars.values()].filter(a=>a.driver||a.passenger)
-   .filter(a=>distance(a)<=(completeWorld?Math.max(28,this.performance.driverRadius+4):30)).sort((a,b)=>distance(a)-distance(b))
-   .flatMap(a=>[a.driver,a.passenger]).filter(Boolean).slice(0,completeWorld?Infinity:3);
+  // Only nearby seats need a pose during warm-up. Prepare all assigned
+  // occupants, including those in cars detached by the distance culler.
+  const nearby=[...this.traffic.cars.values()].filter(a=>distance(a)<=(completeWorld?Math.max(28,this.performance.driverRadius+4):30))
+   .sort((a,b)=>distance(a)-distance(b))
+   .flatMap(a=>[a.driver,a.passenger,a.escort,...(a.busRiders||[]).map(r=>r.root)]).filter(Boolean).slice(0,completeWorld?Infinity:3);
+  const cabins=fleet?[...new Set([...nearby,...fleet])]:nearby;
   if(cabins.length){
    const until=completeWorld?(idlePreparation?performance.now():started)+(maxWaitMs??300000):performance.now()+6000;
    for(const [i,g] of cabins.entries()){
@@ -1013,9 +998,9 @@ export class FreeWorldView{
    // invisible to the six-direction shader pass, even with its GLB ready.
    const fitUntil=Math.min(until,performance.now()+500);
    do{
-    for(const a of this.traffic.cars.values())if(a.driver||a.passenger)a.visualAt=-Infinity;
+    for(const a of this.traffic.cars.values())if(a.driver||a.passenger||a.escort||a.busRiders?.length)a.visualAt=-Infinity;
     this.traffic.step(0,player,null,true,this.trafficNight,performance.now(),false);
-    if(!cabins.some(({userData:u})=>u.realistic?.pivot&&u.vehicleSeatFit?.rig!==u.realistic))break;
+    if(!nearby.some(({userData:u})=>u.realistic?.pivot&&u.vehicleSeatFit?.rig!==u.realistic))break;
     await new Promise(resolve=>setTimeout(resolve,10));aborted();
    }while(performance.now()<fitUntil);
   }
@@ -1398,13 +1383,14 @@ export class FreeWorldView{
   }
  }
  avatar(profile,detail=true,deferredVisual=false){
-  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,visibleDistanceBody:profile.slot>=0,legacyOnly:!detail,deferredVisual,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
+  const g=createCharacter(profile.avatar,{villageNpc:profile.slot<0,lowDetail:true,originalOnly:typeof window!=='undefined',legacyOnly:!detail,deferredVisual,specialEvent:profile.slot<0&&profile.eventRole==='visitor'});
   // A culled actor may be temporarily detached while its original loads.
   // Keep the renderer owner outside userData (which Three clones as JSON).
   g.worldAssetOwner=this.scene;g.worldRenderClass=profile.slot<0?'NPC':'Spieler';g.worldActorCull=profile.slot<0;
   if(profile.slot<0)g.userData.villageActivityPhase=(Math.abs(profile.slot)*.61803398875%1)*5;
-  if(profile.slot<0&&!deferredVisual)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
+  if(profile.slot<0&&!deferredVisual&&!g.userData.originalOnly)applyVillageStaffUniform(g,profile.maintenanceRole?'maintenance':profile.staffRole);
   if(!(profile.slot<0)){const tag=textSprite(profile.nickname,.95,.24);tag.position.y=2.12;g.add(tag);g.userData.nameTag=tag;}
+  if(g.userData.originalOnly)g.visible=false;
   this.scene.add(g);return g;
  }
  // Capture boarding before sync retires the on-foot peer. Reuse its
@@ -1620,74 +1606,38 @@ export class FreeWorldView{
   if(g.visible)this.scene.add(g);
   return true;
  }
- replacePeerDetail(a,detail){
-  if(detail){
-   // Promote in place: keep the current transform, gait and fallback body
-   // while the actual asset loads. A failed request can retry on this root.
-   a.detail=true;
-   prepareRealistic(a.g,normalizeCharacter(a.target.avatar),CHARACTER_OPTIONS);
-   a.poseAt=-Infinity;a.shadowKey=null;a.rested=false;
-   return;
-  }
-  this.cancelPeerAvatar(a);a.pendingProfile=null;
-  // A failed download already owns a lightweight body; freeing a reserved
-  // loading slot must not rebuild it or reset its exponential retry delay.
-  if(!a.g.userData.realistic&&a.g.userData.realisticStatus!=='loading'){
-   a.detail=false;return;
-  }
-  const old=a.g,g=this.avatar(a.target,false);
-  g.position.copy(old.position);g.quaternion.copy(old.quaternion);g.visible=old.visible;
-  g.userData.villagePlayback=old.userData.villagePlayback;
-  clearRoomAvatarProps(old);disposeCharacter(old);
-  a.g=g;a.appearance=peerAppearance(a.target);a.detail=detail;a.poseAt=-Infinity;a.poseElapsed=0;a.shadowKey=null;a.rested=false;
+ replacePeerDetail(a){
+  // Attach the requested original to the same transform. Failed requests
+  // keep their own retry delay and never acquire a replacement body.
+  a.detail=true;
+  prepareRealistic(a.g,normalizeCharacter(a.target.avatar),CHARACTER_OPTIONS);
+  a.poseAt=-Infinity;a.shadowKey=null;a.rested=false;
  }
  preparePeerDetails(player,now){
   if(now-this.detailAt<450)return;
   this.detailAt=now;
-  const actors=[...this.peers.values()],wanted=new Set(selectDetailedActors(actors,player,this.performance));
-  // Complete at most one prepared transition per scheduling interval.
+  const actors=[...this.peers.values()];
   const completed=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='ready');
-  if(completed){this.finishPeerAvatar(completed);this.upgradeAt=now;return;}
-  for(const a of actors){
-   const demand=wanted.has(a);
-   if(a.detailDemand!==demand){a.detailDemand=demand;a.detailDemandAt=now;}
-  }
-  // A loaded original is not an animation-quality setting. Never retire
-  // a visible model just because another actor entered the detail budget
-  // or adaptive FPS dropped. Keep offscreen originals across brief turns,
-  // then release only outside the widest normal visibility band.
-  const distance=a=>Math.hypot(a.target.position[0]-player.x,a.target.position[2]-player.z);
-  for(const a of actors){
-   const outside=!a.detailDemand&&a.g.visible===false&&distance(a)>NPC_MODEL_RETENTION_RADIUS;
-   if(outside)a.detailOutsideAt??=now;else a.detailOutsideAt=null;
-  }
-  if(now-this.upgradeAt<450)return;
-  const down=actors.find(a=>a.detail&&!a.detailDemand&&(
-   !['ready','loading'].includes(a.g.userData.realisticStatus)&&now-a.detailDemandAt>=1800||
-   a.detailOutsideAt!=null&&now-a.detailOutsideAt>=NPC_MODEL_RELEASE_MS));
-  if(down){this.replacePeerDetail(down,false);this.upgradeAt=now;return;}
-  // Model bytes are acquired independently of the serial rig/GPU queue.
-  // Do not block a new identity because other transfers are still running.
-  const pending=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='loading');
-  // At most one extra original rig being prepared. Failed stages contain
-  // only transforms (no placeholder meshes) and don't starve other actors.
-  if(!pending){
-   const retry=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='fallback'&&a.detailDemand&&
+  if(completed){this.finishPeerAvatar(completed);return;}
+  // A changed outfit is prepared offscreen while the current original
+  // remains visible. Stage at most one extra rig at a time.
+  if(!actors.some(a=>a.pendingAvatar?.userData.realisticStatus==='loading')){
+   const retry=actors.find(a=>a.pendingAvatar?.userData.realisticStatus==='fallback'&&
       now>=(a.pendingAvatar.userData.realisticRetryAt||0));
    if(retry){
     prepareRealistic(retry.pendingAvatar,normalizeCharacter(retry.pendingProfile.avatar),CHARACTER_OPTIONS);
-    this.upgradeAt=now;return;
+    return;
    }
-   const change=actors.find(a=>!a.pendingAvatar&&a.pendingProfile&&a.detailDemand&&a.g.userData.realisticStatus==='ready');
-   if(change){this.stagePeerAvatar(change);this.upgradeAt=now;return;}
+   const change=actors.find(a=>!a.pendingAvatar&&a.pendingProfile&&a.g.userData.realisticStatus==='ready');
+   if(change){this.stagePeerAvatar(change);return;}
   }
-  const residentCount=actors.filter(a=>a.detail&&a.target.slot<0).length;
-  const peerCount=actors.filter(a=>a.detail&&a.target.slot>=0).length;
-  const next=[...wanted].filter(a=>!a.target.dead&&now-a.detailDemandAt>=(distance(a)<20?300:900)&&
-   (!a.detail?now>=(a.g.userData.realisticRetryAt||0)&&(a.target.slot<0?residentCount<RESIDENT_MODEL_BUDGET:peerCount<PEER_MODEL_BUDGET):
-    a.g.userData.realisticStatus==='fallback'&&now>=(a.g.userData.realisticRetryAt||0)))
-   .sort((a,b)=>distance(a)-distance(b))[0];
-  if(next){this.replacePeerDetail(next,true);this.upgradeAt=now;}
+  // Only newly joined or failed identities need work during play. The
+  // shared template/rig queue serializes parsing and GPU preparation.
+  const waiting=actors.filter(a=>{
+   const u=a.g.userData;
+   return !u.disposed&&!u.realistic&&u.realisticStatus!=='ready'&&u.realisticStatus!=='loading'&&now>=(u.realisticRetryAt||0);
+  });
+  if(waiting.length)this.replacePeerDetail(selectDetailedActors(waiting,player)[0],true);
  }
  peerVisible(a,visible){
   const g=a.g;g.visible=visible;
@@ -1757,6 +1707,10 @@ export class FreeWorldView{
   const recordPose=(p,start)=>{if(p.slot<0){poseCount++;poseMs+=performance.now()-start;}};
   for(const a of actors){
    const g=a.g,p=a.target;let moving,animationDt=dt;
+   // No name tags, tools or uniforms floating above an unloaded actor.
+   if(g.userData.originalOnly&&!g.userData.realistic){
+    this.peerVisible(a,false);g.position.fromArray(p.position);continue;
+   }
    if(p.dead){
     const age=Math.max(0,(now-a.deadSince)/1000),pose=villageDefeatPose(age,p.hitZone,p.slot%2===0?1:-1,p);
     if(p.fatalHit&&p.medicalState!=='loading'){
@@ -1964,13 +1918,21 @@ export class FreeWorldView{
   const car=transfer&&profile&&cabinVehicle(this.traffic,transfer.id);
   const cabin=car&&cabinPose(car,transfer,player,profile.avatar);
   if(this.local&&(!third||!profile||!parachute||cabin))clearParachute(this.local);
+  if(cabin||third&&profile){
+   this.local??=this.avatar(profile);
+   const u=this.local.userData;
+   if(u.originalOnly&&!u.realistic){
+    if(u.realisticStatus==='fallback'&&now>=u.realisticRetryAt)prepareRealistic(this.local,u.character,CHARACTER_OPTIONS);
+    this.local.visible=false;
+    if(cabin&&!transfer.takeover)showCabinDoor(car,transfer,cabin);
+    return;
+   }
+  }
   if(cabin){
-   if(!this.local)this.local=this.avatar(profile);
    cabinFigure(this.local,cabin,dt,models,wounds);
    if(transfer.hideActor)this.local.visible=false;
    if(!transfer.takeover)showCabinDoor(car,transfer,cabin);
   }else if(third&&profile){
-   if(!this.local)this.local=this.avatar(profile);
    this.local.scale.setScalar(1);
    this.local.visible=true;const moving=Math.hypot(this.local.position.x-player.x,this.local.position.z-player.z)>.005;
    if(seat?.position)this.local.position.fromArray(seat.position);
@@ -2028,7 +1990,7 @@ export class FreeWorldView{
   this.coast?.dispose();this.coast=null;this.traffic.aircraftEffects=null;
   this.fireStation?.clear();
   this.impactMarks.clearWorld();for(const root of this.impactProxies.values())root.removeFromParent();this.impactProxies.clear();
-  this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.upgradeAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
+  this.generation++;this.revision=-1;this.blockKey=null;this.detailAt=-Infinity;this.lastSunShadow=-Infinity;this.village.rubble.clear();this.village.forest.clearFalls();this.showPreview(null);this.sync([]);this.models.clear();this.modelRefs.clear();
   while(this.effects.items.length)this.effects.remove(0);this.effects.light.intensity=0;
   stepFractures(this.scene,Infinity);this.restingDebris.clear();
   this.groundRows=null;this.debrisFrame++;this.effects.fragments?.clear();

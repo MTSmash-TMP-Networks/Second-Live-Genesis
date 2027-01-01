@@ -1,12 +1,12 @@
-import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.21';
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.21';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.21';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.21';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.22';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.22';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.22';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.22';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.21';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.22';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -213,7 +213,7 @@ function updatePerformanceHud(now,jsMs){
   'Fahrzeuge: '+activeCars+'/'+cars.length+' | Originalmodelle: '+cars.filter(a=>a.root.visible&&a.model.premium).length+' | Import: '+cars.filter(a=>a.root.visible&&a.model.nativeLights&&!a.model.premium).length+' | LOD0: '+cars.filter(a=>a.root.visible&&a.lod===0).length+' | LOD1: '+cars.filter(a=>a.root.visible&&a.lod===1).length,
   'GPU-Texturen (Modellvorlagen): KTX2 '+assetStats.compressed+' | PNG '+assetStats.png+' | Fallbacks '+assetStats.failures,
   ...assetStats.pending.map(p=>'GLB lädt: '+p.file+' · '+p.stage+' · '+Math.round(p.loaded/1024)+'/'+Math.round(p.total/1024)+' KiB (Versuch '+p.attempt+')'),
-  'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Distanzproxy: '+cars.filter(a=>a.loadStatus==='distance').length+' | Fehler: '+cars.filter(a=>a.loadStatus==='fallback').length,
+  'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Originale bereit: '+cars.filter(a=>a.originalKey&&a.assetKey===a.originalKey).length+'/'+cars.filter(a=>a.originalKey).length+' | Fehler: '+cars.filter(a=>a.loadStatus==='error').length,
   ...cars.filter(a=>a.root.visible&&a.loadError).map(a=>a.row.id+' '+a.row.assetModel+': '+a.loadError),
   'NPC-Quellen: Lizenzmodelle '+visiblePeers.filter(a=>a.g.userData.realisticSource==='licensed-custom').length+' | Rocketbox '+visiblePeers.filter(a=>a.g.userData.realisticSource==='Rocketbox').length,
   ...visiblePeers.filter(a=>a.g.userData.customNpcError).map(a=>'NPC-Ersatz: '+a.g.userData.customNpcError),
