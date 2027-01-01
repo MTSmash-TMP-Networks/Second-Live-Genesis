@@ -220,6 +220,37 @@ export async function fetchWorldEntry({lease,...options}={}){
 export function fetchHotelPreview({revision=-1,...options}={}){
  return fetchWorldJSON('/api/hotel/preview',{revision},{priority:'low',...options});
 }
+// The browser owns TCP/HTTP2/HTTP3 connection pools. Tune *outstanding
+// requests*, not socket counts. Probe only while real data is being read:
+// HTTP/1.1 queues and slow service workers must not accumulate idle timers.
+export class DownloadConcurrency{
+ constructor(connection=globalThis.navigator?.connection){
+  const constrained=connection?.saveData||['slow-2g','2g','3g'].includes(connection?.effectiveType);
+  this.target=constrained?6:12;this.maximum=constrained?12:24;this.step=constrained?2:4;
+  this.last=null;this.probe=null;this.cooldown=0;
+ }
+ observe(now,bytes,active,receiving,remaining){
+  if(!this.last){this.last={now,bytes};return this.target;}
+  const elapsed=now-this.last.now;if(elapsed<1000)return this.target;
+  const rate=Math.max(0,bytes-this.last.bytes)*1000/elapsed;this.last={now,bytes};
+  const saturated=active>=this.target&&receiving>=Math.ceil(this.target*.75)&&remaining>=this.step;
+  if(this.probe){
+   // Wait briefly for new requests to start receiving. If the browser
+   // queues them or a larger window gives no gain, return to its old size.
+   if(now-this.probe.started<2000)return this.target;
+   if(saturated&&rate>=this.probe.rate*1.08){this.probe=null;}
+   else if(saturated||now-this.probe.started>=4000||remaining<this.step){
+    this.target=this.probe.previous;this.probe=null;this.cooldown=now+8000;
+   }
+   return this.target;
+  }
+  if(saturated&&now>=this.cooldown&&rate>=128*1024&&this.target<this.maximum){
+   this.probe={previous:this.target,rate,started:now};
+   this.target=Math.min(this.maximum,this.target+this.step);
+  }
+  return this.target;
+ }
+}
 export class WorldPreloader{
  constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
  async plan(snapshot,{signal,fullWorld=false,completeWorld=false,publicRadius,radius}={}){
@@ -248,14 +279,17 @@ export class WorldPreloader{
   // A shared asset may be referenced by several nearby objects. Download it
   // once per pass; the service worker also joins cross-loader cache misses.
   plan=[...new Map(plan.map(asset=>[asset.url,asset])).values()];
-  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false,cached:false}));let lastReport=-Infinity,reportedBytes=false;
+  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false,cached:false}));
+  let lastReport=-Infinity,reportedBytes=false,networkRead=0;
+  const adaptive=completeWorld&&!background?new DownloadConcurrency():null,active=new Map();
+  let cursor=0;
   const report=(force=false)=>{
    const now=performance.now();const firstBytes=!reportedBytes&&progress.some(p=>p.loaded>0);if(completeWorld&&!force&&!firstBytes&&now-lastReport<250)return;lastReport=now;reportedBytes||=firstBytes;
    const known=progress.every(p=>Number.isFinite(p.total)&&p.total>0),done=progress.filter(p=>p.done).length;
    const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null,cachedFiles=progress.filter(p=>p.done&&p.cached).length;
-   onProgress({phase:'download',completeWorld,completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known,cachedFiles});
+   onProgress({phase:'download',completeWorld,completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known,cachedFiles,parallel:adaptive?active.size:undefined,parallelTarget:adaptive?.target});
   };
-  const worker=async(index)=>{
+  const worker=async(index,state)=>{
     checkAbort(controller.signal);const p=progress[index];
     let asset=plan[index];
     // Optional compressed variants must never prevent loading a valid world.
@@ -268,21 +302,21 @@ export class WorldPreloader{
     try{
      const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
-     p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';
+     p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';if(state)state.receiving=!p.cached;
      // Fetch yields decoded bytes; Content-Length can describe compressed wire bytes.
      const header=Number(r.headers?.get?.(r.headers?.get?.('Content-Encoding')?'X-SecondLive-Decoded-Length':'Content-Length'));
      if(!p.total&&header>0)p.total=header;
      if(r.body?.getReader){
       reader=r.body.getReader();watch.signal.addEventListener('abort',stopReader,{once:true});
-      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;report();}
-     }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;}
+      while(true){checkAbort(watch.signal);const {done,value}=await reader.read();checkAbort(watch.signal);if(done)break;watch.touch();p.loaded+=value.byteLength;if(!p.cached)networkRead+=value.byteLength;report();}
+     }else{const bytes=await r.arrayBuffer();checkAbort(watch.signal);p.loaded=bytes.byteLength;if(!p.cached)networkRead+=bytes.byteLength;}
      if(asset.bytes&&p.loaded!==asset.bytes)throw Error(asset.label+': Dateigröße stimmt nicht mit dem Build überein.');
      p.total=p.loaded;p.done=true;this.completed.set(asset.url,p.loaded);report(true);
     }catch(error){
      stopReader();
      if(!asset.fallback||controller.signal.aborted)throw watch.error(error);
      if(background){p.done=true;p.total=p.loaded;p.cached=false;report(true);break;}
-     asset=asset.fallback;p.loaded=0;p.total=asset.bytes;p.cached=false;
+     asset=asset.fallback;p.loaded=0;p.total=asset.bytes;p.cached=false;if(state)state.receiving=false;
      continue;
     }finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
     break;
@@ -290,14 +324,34 @@ export class WorldPreloader{
   };
   report();
   try{
-   // Submit each unique request immediately. The browser/HTTP transport
-   // negotiates the available connections; this never decodes GPU models.
-   // A complete city contains far more files than the start-area plan.
-   // Keep HTTP transfers busy without arming idle timers for queued requests.
-   // No byte-rate cap or total download ceiling.
-   let cursor=0;
-   const jobs=completeWorld?Array.from({length:Math.min(12,plan.length)},async()=>{while(cursor<plan.length)await worker(cursor++);}):plan.map((_,index)=>worker(index));
-   await Promise.all(jobs.map(p=>p.catch(e=>{controller.abort();throw e;})));
+   if(!adaptive){
+    await Promise.all(plan.map((_,index)=>worker(index).catch(e=>{controller.abort();throw e;})));
+   }else if(plan.length){
+    await new Promise((resolve,reject)=>{
+     let stopped=false,timer;
+     const finish=error=>{if(stopped)return;stopped=true;clearInterval(timer);controller.signal.removeEventListener('abort',aborted);if(error)reject(error);else resolve();};
+     const aborted=()=>finish(abortError());
+     const pump=()=>{
+      if(stopped)return;
+      if(controller.signal.aborted){aborted();return;}
+      if(cursor===plan.length&&!active.size){finish();return;}
+      while(cursor<plan.length&&active.size<adaptive.target){
+       const index=cursor++,state={receiving:false};active.set(index,state);
+       worker(index,state).then(()=>{active.delete(index);pump();},error=>{
+        // Fail once with the specific error, then cancel every in-flight
+        // stream. No new requests may start after abort or failure.
+        active.delete(index);finish(error);controller.abort();
+       });
+      }
+     };
+     controller.signal.addEventListener('abort',aborted,{once:true});
+     timer=setInterval(()=>{
+      adaptive.observe(performance.now(),networkRead,active.size,[...active.values()].filter(s=>s.receiving).length,plan.length-cursor);
+      pump();report();
+     },500);
+     adaptive.observe(performance.now(),networkRead,0,0,plan.length);pump();
+    });
+   }
   }finally{signal?.removeEventListener('abort',cancel);}
  }
  idle(signal){
@@ -356,9 +410,9 @@ export class WorldLoadingOverlay{
   const progress=this.node('world-loading-progress');if(Number.isFinite(ratio)){progress.value=Math.max(0,Math.min(1,ratio));progress.setAttribute('aria-valuetext',Math.round(progress.value*100)+' Prozent');}else{progress.removeAttribute('value');progress.removeAttribute('aria-valuetext');}
  }
  download(progress){
-  const {completed,files,loaded,total,bytesKnown,ratio,cachedFiles=0,completeWorld=false}=progress;
+  const {completed,files,loaded,total,bytesKnown,ratio,cachedFiles=0,completeWorld=false,parallel}=progress;
   const detail=bytesKnown?formatBytes(loaded)+' / '+formatBytes(total)+' · '+completed+' / '+files+' Dateien':completed+' / '+files+' Dateien · '+formatBytes(loaded);
-  this.update({phase:completeWorld?'Gesamte Free World wird heruntergeladen':'Startbereich wird vorbereitet',detail:detail+(cachedFiles?' · '+cachedFiles+' lokal gespeichert':''),ratio});
+  this.update({phase:completeWorld?'Gesamte Free World wird heruntergeladen':'Startbereich wird vorbereitet',detail:detail+(cachedFiles?' · '+cachedFiles+' lokal gespeichert':'')+(parallel>0&&completed<files?' · '+parallel+' parallele Anfragen':''),ratio});
  }
  retry(error,{retryLabel='Erneut versuchen',cancelLabel='Im Hotel bleiben',signal=null}={}){
   if(!this.root)return Promise.resolve(false);

@@ -6,7 +6,7 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,DownloadConcurrency,foregroundPreloadOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
@@ -227,6 +227,65 @@ assert.ok(reports.every(p=>p.completed<=p.files&&p.loaded<=p.total&&p.ratio>=0&&
 assert.ok([...preloader.completed.values()].every(Number.isFinite),'cache bookkeeping must not retain GLB bytes or decoded scenes');
 assert.ok(requests.every(r=>r.options.cache==='default'&&r.options.credentials==='same-origin'));
 await preloader.download(plan);assert.equal(requests.length,plan.length*2,'foreground verifies browser HTTP cache, not a stale JS success flag');
+
+// Adaptive request budget: grow only when enough responses are progressing,
+// retain a measurable gain, roll back saturation or a browser queue.
+{
+ const policy=new DownloadConcurrency({effectiveType:'4g'}),MB=1024*1024;
+ assert.equal(policy.observe(0,0,12,12,40),12);
+ assert.equal(policy.observe(1000,12*MB,12,12,36),16);
+ assert.equal(policy.observe(2000,28*MB,16,16,32),16);
+ assert.equal(policy.observe(3000,44*MB,16,16,28),16);
+ assert.equal(policy.observe(4000,60*MB,16,16,24),20);
+ assert.equal(policy.observe(5000,76*MB,20,20,20),20);
+ assert.equal(policy.observe(6000,92*MB,20,20,16),16,'No gain rolls back the probe');
+ assert.equal(policy.observe(7000,108*MB,16,16,16),16,'Cooldown prevents oscillation');
+ const queued=new DownloadConcurrency();
+ queued.observe(0,0,12,6,40);
+ assert.equal(queued.observe(1000,12*MB,12,6,36),12,'HTTP queue must not prompt increased concurrency');
+ queued.observe(2000,24*MB,12,12,36);
+ assert.equal(queued.target,16);
+ for(let t=3000;t<=6000;t+=1000)queued.observe(t,(t/1000)*12*MB,16,6,32);
+ assert.equal(queued.target,12,'Queued probe returns to the previous budget');
+ const mobile=new DownloadConcurrency({saveData:true});assert.equal(mobile.target,6);assert.equal(mobile.maximum,12);
+ const low=new DownloadConcurrency({effectiveType:'2g'});assert.equal(low.target,6);
+ const fast=new DownloadConcurrency({effectiveType:'4g'});fast.observe(0,0,12,12,100);
+ let bytes=0;
+ for(let t=1000;t<=16000;t+=1000){const active=fast.target;bytes+=active*MB;fast.observe(t,bytes,active,active,100);}
+ assert.equal(fast.target,24,'Fast links can grow to 24 active requests, never above');
+}
+
+// Complete-world downloads preserve unique URLs and all original bytes.
+// Simulate a fast stream, verify real in-flight expansion, and cancel it
+// without starting queued work or retaining timers.
+{
+ const files=Array.from({length:48},(_,i)=>({url:'/assets/polyhaven/adaptive-'+i+'.glb',bytes:32*1024*100,label:'Model '+i}));
+ const cancellation=new AbortController(),opened=[],progress=[],chunk=new Uint8Array(32*1024);
+ let active=0,peak=0,cancelled=0;
+ const loader=new WorldPreloader({inactivityMs:10000,fetcher:async(url,{signal})=>{
+  opened.push(url);active++;peak=Math.max(peak,active);
+  let timer,finished=false;
+  const cleanup=()=>{if(finished)return;finished=true;clearInterval(timer);active--;signal.removeEventListener('abort',cleanup);};
+  signal.addEventListener('abort',cleanup,{once:true});
+  return new Response(new ReadableStream({start(c){timer=setInterval(()=>c.enqueue(chunk),75);},cancel(){cancelled++;cleanup();}}));
+ }});
+ let watchdog;
+ try{
+  const loading=loader.download(files,{completeWorld:true,signal:cancellation.signal,onProgress:p=>{
+   progress.push(p);if(p.parallel>12)cancellation.abort();
+  }});
+  watchdog=setTimeout(()=>cancellation.abort(),5000);
+  await assert.rejects(loading,e=>e.name==='AbortError');
+  await pause(25);
+  assert.ok(peak>12&&peak<=24,'Adaptive requests must actually start additional transfers');
+  assert.ok(progress.some(p=>p.parallel>12));assert.equal(active,0);
+  assert.ok(cancelled>0);assert.ok(opened.length<files.length,'Cancellation must not launch remaining requests');
+ }finally{clearTimeout(watchdog);cancellation.abort();}
+ const requested=[],complete=new WorldPreloader({fetcher:async url=>{requested.push(url);return new Response(new Uint8Array(4));}});
+ const exact=files.map(f=>({...f,bytes:4}));
+ await complete.download([...exact,exact[0]],{completeWorld:true});
+ assert.equal(requested.length,48);assert.equal(new Set(requested).size,48);assert.equal(complete.completed.size,48);
+}
 
 const controller=new AbortController(),started=[];
 const cancellable=new WorldPreloader({fetcher:(url,{signal})=>new Promise((resolve,reject)=>{
