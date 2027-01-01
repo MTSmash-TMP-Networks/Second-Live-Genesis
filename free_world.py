@@ -328,6 +328,7 @@ class FreeWorld:
         self._simulation_requested=False;self._simulation_restart_after=0.
         self._last_request_breakdown={}
         self._simulation_stop=threading.Event()
+        self._wal_keeper=None
         self._tick_overruns=0;self._tick_late_ms=0.;self._tick_count=0
         self._texture_snapshot_cache={}
         self.damage_profiles={'pistol':(25,1,1),'m16':(40,2,2),'rifle':(90,4,4),**(damage_profiles or {}),**combat.DAMAGE}
@@ -1500,6 +1501,22 @@ class FreeWorld:
     @staticmethod
     def vehicle_explosion_spawn():
         return list(SPAWN)
+
+    def _keep_wal_open(self):
+        # Called under the world lock. If every short-lived writer is the
+        # last connection, SQLite checkpoints and removes the WAL on each
+        # collision or town update. Keep one idle connection between writes.
+        # No open transaction, shared cursors or changes to commit durability.
+        if self._wal_keeper is not None:
+            return
+        db = sqlite3.connect(self.path, isolation_level=None, check_same_thread=False)
+        try:
+            db.execute('SELECT day_offset FROM world_clock WHERE id=1').fetchone()
+        except BaseException:
+            db.close()
+            raise
+        self._wal_keeper = db
+
     def start_simulation(self):
         """Real server cadence; independent of the number of HTTP requests.
 
@@ -1510,6 +1527,7 @@ class FreeWorld:
         """
         with self.lock:
             if self._simulation_active:return
+            self._keep_wal_open()
             self._solid_index=None;self._solid_key=None
             self._simulation_requested=True
             self._simulation_stop.clear();self._simulation_active=True
@@ -1536,6 +1554,10 @@ class FreeWorld:
         if writer is not None:
             writer.close()
             self._impact_writer=None
+        with self.lock:
+            if self._wal_keeper is not None:
+                self._wal_keeper.close()
+                self._wal_keeper=None
 
     def _simulation_loop(self):
         # Match the existing vehicle integration step (20 Hz), but never hold
@@ -1892,6 +1914,8 @@ class FreeWorld:
 
     def enter(self,player,profile,*,deferred_snapshot=False,arrival=None):
         with self.lock:
+            # Request-driven hosts can also run without the scheduler.
+            self._keep_wal_open()
             now=self.clock();self.prune(now);self.day.forget(player)
             self.drive_buffer.forget(player)
             first=not self.players
