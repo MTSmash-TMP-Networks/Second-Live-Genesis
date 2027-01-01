@@ -15,8 +15,9 @@ HOUSE_KEYS=('residence-deck','residence-terrace','residence-concept')
 SURVEYS={
     'residence-deck':dict(size=[8.6,6.94,13.2], plot=[-117.,2.], entry=[-1.72,4.27,.92,2.24], generatedDoor=True),
     'residence-terrace':dict(size=[8.9,8.98,9.3], plot=[-113.,17.], entry=[-2.90,3.16,.885,2.13]),
-    'residence-concept':dict(size=[17.0,5.62,17.69], plot=[-118.,-20.], entry=[0.,2.1,1.05,2.17], generatedDoor=True),
+    'residence-concept':dict(size=[17.0,5.62,17.69], plot=[-7.,14.], entry=[0.,2.1,1.05,2.17], generatedDoor=True),
 }
+LEGACY_CONCEPT_HASH='6ad93b16dab6905cd1b283a2a0036695b7be51496dff4137a34c7f925b263f72'
 PITCH_CENTER=(-17.4,-52.)
 PITCH_SIZE=(51.2,32.0)
 def model_bounds(path):
@@ -31,6 +32,9 @@ def model_bounds(path):
 
 def visual_bounds(fit,x,z):
     a,b=fit['modelBounds'];cx=x+fit['size'][0]/2
+    if fit.get('estateGrade'):
+        g=fit['estateGrade'];ox,oz=g['origin'];nx,nz=g['size'];d=g['step']
+        return [[cx-(oz+(nz-1)*d),0,z+ox],[(nz-1)*d,b[1]+4.,(nx-1)*d]]
     return [[cx-b[2],0,z+a[0]],[b[2]-a[2],b[1],b[0]-a[0]]]
 
 def padded(bounds,margin):
@@ -84,6 +88,16 @@ def entrance_paths(bounds,visual,fit,walk):
         paths.append({'kind':'landing','width':2.05,'points':[[door[0]-.35,door[1]],door]})
     return paths
 
+def install_estate_grade(houses,terrain,profiles):
+    if terrain is None:return
+    terrain.doc.pop('estateGrade',None)
+    for row in houses:
+        g=profiles.get(row['modelKey'],{}).get('estateGrade')
+        if not g:continue
+        b,s=row['bounds'];cx=b[0]+s[0]/2;cz=b[2]+s[2]/2
+        terrain.doc['estateGrade']={**g,'center':[cx,cz]}
+        terrain._visual_packet=None
+
 def residential_paths(houses,terrain):
     for row in houses:row['estateClearance']=[padded(row['visualBounds'],4.0)]
     if not houses or terrain is None:return
@@ -116,6 +130,13 @@ def load_profiles(asset_root):
             print('Residential asset identity mismatch:',key,flush=True);continue
         if key=='football-field':
             result[key]={'nativeHash':r['sha256'],'fixtures':r['fixtures']};continue
+        # A native installation may still have the previous verified asset
+        # during an upgrade. Never apply the raised estate to the old model
+        # or use an unrecognised full estate with missing terrain metadata.
+        if key=='residence-concept' and not (r.get('estateGrade') and r.get('features')):
+            if digest!=LEGACY_CONCEPT_HASH:
+                print('Residential villa terrain metadata missing:',key,flush=True);continue
+            print('Residential villa upgrade pending: previous verified asset installed',flush=True)
         survey=SURVEYS[key]
         x,z,width,height=survey['entry']
         # Existing furniture IDs and interaction categories are used verbatim.
@@ -160,6 +181,13 @@ def load_profiles(asset_root):
                           'normal':[-1,0,0],'lamp':[-3.15,2.66,-3.0],
                           'zones':[[-4.2,-4.1,-2.15,-1.7]],'radius':2.8})
         if key=='residence-concept':
+            # Real garage walls and retaining walls of the full rear wing.
+            wall('garage-west',-6.76,-19.74,-6.61,-13.93,2.24,1.95)
+            wall('garage-east',6.60,-19.74,6.76,-13.93,2.24,1.95)
+            wall('garage-back',-6.76,-19.74,6.76,-19.59,2.24,1.95)
+            wall('garage-door-wall',-6.76,-15.36,6.76,-15.27,2.24,1.68)
+            wall('courtyard-retaining-west',-6.84,-15.19,-6.67,-7.11,.15,2.09)
+            wall('courtyard-retaining-east',6.59,-15.19,6.84,-7.11,.15,2.09)
             rooms[0]['zones']=[[-6,-5.7,-.5,2.1]]
             rooms.append({'index':1,'storey':0,'floor':.15,'switch':[.8,1.3,1.94],
                           'normal':[0,0,1],'lamp':[3.3,1.95,-1.7],
@@ -220,6 +248,29 @@ def load_profiles(asset_root):
             obstacles=[o for o in obstacles if o['node']!='hall-west-b']
             wall('hall-west-lower',-2.16,-.58,-1.99,1.05)
             wall('hall-west-upper',-2.16,2.06,-1.99,2.74)
+            # The imported floor plan has three separate rooms on the west
+            # wing. Provide correctly sized doorways between them, plus the
+            # four rooms opening from the upper stair landing.
+            def cross_door(name,z,x0,x1,y,whole_x0,whole_x1,opens_front):
+                thickness=.14
+                cuts.append({'min':[x0,y-.045,z-.14],'max':[x1,y+2.12,z+.14]})
+                if whole_x0<x0:wall(name+'-left',whole_x0,z-thickness/2,x0,z+thickness/2,y,2.45)
+                if x1<whole_x1:wall(name+'-right',x1,z-thickness/2,whole_x1,z+thickness/2,y,2.45)
+                obstacles.append({'node':name+'_Leaf','bounds':[[x0,y,z-.033],[x1-x0,2.04,.066]],
+                                  'hinge':[x0 if opens_front else x1,z],'generated':True})
+            obstacles=[o for o in obstacles if o['node']!='bedroom-divider']
+            cross_door('terrace-front-room',.12,-3.38,-2.36,.15,-4.20,-2.16,True)
+            cross_door('terrace-rear-room',-1.42,-3.38,-2.36,.15,-4.20,-2.16,True)
+            # Upper layout: north-west/ south-west rooms and the right wing
+            # are linked from the actual existing landing, not through walls.
+            cross_door('terrace-upper-front-west',.02,-1.80,-.80,upper,-4.20,-.20,True)
+            cross_door('terrace-upper-rear-west',-1.42,-3.91,-2.91,upper,-4.20,-2.0,False)
+            cuts.append({'min':[-3.61,upper-.02,-1.17],'max':[-3.20,upper+2.10,-.27]})
+            cross_door('terrace-upper-front-east',.02,.37,1.37,upper,.10,1.55,True)
+            cross_door('terrace-upper-rear-east',-1.42,.37,1.37,upper,.10,1.55,False)
+            wall('terrace-upper-front-divider',-.20,.10,.10,2.85,upper,2.45)
+            wall('terrace-upper-rear-divider',-.20,-4.05,.10,-1.52,upper,2.45)
+            wall('terrace-upper-right-divider',1.55,-.81,4.22,-.64,upper,2.45)
             room_bed=(2.0,1.90);dresser=(3.6,2.9);lamp=(2.0,5.75,1.70)
         else:
             upper=2.24
@@ -266,6 +317,16 @@ def load_profiles(asset_root):
                      'nativeHash':r['sha256'],'expansion':True,'modelBounds':model_bounds(path),'generatedDoor':survey.get('generatedDoor',False),
                      'entrance':{'usable':True,'enabled':True,'x':x,'z':z,'floor':.15,'width':width,'height':height},
                      'furniture':furniture,'rooms':rooms,'nativeObstacles':obstacles,'architectureCuts':cuts}
+        if key=='residence-terrace':
+            result[key]['roomAccessRoutes']=[
+                {'floor':.15,'points':[[-2.90,2.96],[-2.9,.45],[-2.9,-.35],[-2.9,-1.0],[-2.9,-1.58]]},
+                {'floor':upper,'points':[[-1.5,-.65],[-1.3,-.25],[-1.3,1.36],[-2.6,1.36]]},
+                {'floor':upper,'points':[[-1.5,-.65],[-3.4,-.65],[-3.4,-1.8]]},
+                {'floor':upper,'points':[[-1.5,-.65],[.87,-.35],[.87,.6],[2.5,.65]]},
+                {'floor':upper,'points':[[-1.5,-.65],[.87,-.90],[.87,-2.75],[2.0,-2.75]]}]
+        if key=='residence-concept' and r.get('estateGrade') and r.get('features'):
+            result[key]['estateGrade']=r['estateGrade']
+            result[key]['estateFeatures']=r['features']
         if walk:result[key]['nativeWalk']=walk
     return result
 
@@ -300,23 +361,40 @@ def house_rows(profiles,terrain=None,occupied=(),saved=None):
     for i,key in enumerate(HOUSE_KEYS):
         if key not in profiles:continue
         fit=profiles[key];size=fit['size'];ident=f'building-extension-{i}'
-        x,z=SURVEYS[key]['plot']
+        x,z=(-118.,-20.) if key=='residence-concept' and not fit.get('estateGrade') else SURVEYS[key]['plot']
         candidates=nearby_sites(x,z)
         if ident in saved:
             from itertools import chain
             candidates=chain([saved[ident]],candidates)
         for x,z in candidates:
-            bounds=[[x,0.,z-size[2]/2],size]
+            bounds=[[x,4. if fit.get('estateGrade') else 0.,z-size[2]/2],size]
             visual=visual_bounds(fit,x,z)
             if not east_of_road(terrain,visual) or not available(terrain,bounds,occupied) or not available(terrain,visual,occupied,1.5):continue
             paths=entrance_paths(bounds,visual,fit,walk)
+            if fit.get('estateGrade') and terrain is not None:
+                cx=x+size[0]/2
+                drive=[cx-17.084,z-12.15]
+                # Find a usable road-side connection rather than crossing
+                # another house or forcing the estate to an old tiny parcel.
+                routes=[]
+                for road in terrain.doc.get('roads',()):
+                    target=list(closest_point(drive,road['points']))
+                    dist=math.dist(drive,target)
+                    if dist<.1:continue
+                    edge=[target[i]+(drive[i]-target[i])*(road['width']/2-.15)/dist for i in range(2)]
+                    path={'kind':'driveway','width':3.3,'points':[edge,drive]}
+                    if available(None,path_bounds(path),occupied,.1):routes.append((dist,path))
+                if not routes:continue
+                paths=[min(routes,key=lambda q:q[0])[1]]
+                # Short pedestrian spur along the original front lawn.
+                paths.append({'kind':'entrance','width':1.65,'points':[drive,[cx-11.,z-12.15],[cx-10.,z]]})
             path_boxes=[path_bounds(p) for p in paths]
             # Do not route an entrance across someone else's home, yard,
             # road construction or a saved player structure.
             if any(not available(None,box,occupied,.10) for box in path_boxes):continue
             occupied.extend([visual,*path_boxes])
             yield {'id':ident,'kind':'house','label':['Wohnhaus Holzdeck','Wohnhaus Terrasse','Wohnhaus Modern'][i],'variant':4+i,'modelKey':key,
-                   'fit':fit,'side':-1,'bounds':bounds,'visualBounds':visual,'estatePaths':paths,'hp':100}
+                   'fit':{k:v for k,v in fit.items() if k!='estateGrade'},'side':-1,'bounds':bounds,'visualBounds':visual,'estatePaths':paths,'hp':100}
             break
         else:print('Kein freier Wohnhaus-Bauplatz:',ident,flush=True)
 

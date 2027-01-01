@@ -3,7 +3,7 @@
 All four models were supplied by the user with embedded CC BY 4.0 author and
 source metadata. The prepared game GLBs are adaptations (canonical metric
 coordinates, batched and welded geometry, retained original source textures,
-localized entrance/ground adjustments and omission of the source landscape).
+localized entrance/ground adjustments and omission of the source street or unrelated landscape).
 They retain the same CC BY 4.0 attribution. License:
 https://creativecommons.org/licenses/by/4.0/
 
@@ -18,3 +18,5 @@ For reproducible asset preparation run
 `python scripts/prepare_residential_assets.py /path/to/originals optional-residential`
 with NumPy and SciPy installed. Production builds copy the existing prepared bank;
 no downloads from Sketchfab are attempted at game startup or build time.
+
+The V0.17.5 Concept villa retains the authored garage, courtyard, roofs, driveway and site landscaping. Its separate embedded street is replaced by a Free World road connection. The manifest includes an offline metric grade cache for the parcel.

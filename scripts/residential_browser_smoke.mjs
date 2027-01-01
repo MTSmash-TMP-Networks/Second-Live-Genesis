@@ -12,6 +12,19 @@ with TemporaryDirectory() as path:
     print(json.dumps([r for r in world.village.rows.values() if r.get('fit',{}).get('expansion') or r.get('modelKey')=='football-field']))
 `],{maxBuffer:16*1024*1024,timeout:120000}).toString().split('\n').filter(l=>l.startsWith('[')).at(-1));
 assert.equal(rows.length,4);
+// Execute the actual game HUD helpers, without loading the login UI.
+const game=await readFile('web/game.js','utf8');
+const helper=game.slice(game.indexOf('function footballMapSite('),game.indexOf('function hotelMarker('));
+const edge=game.slice(game.indexOf('function minimapEdge('),game.indexOf('function minimapRoomShapes('));
+const {footballMapSite,footballMinimapPoint,footballMarker}=new Function(edge+helper+';return {footballMapSite,footballMinimapPoint,footballMarker};')();
+const pitch=rows.find(r=>r.modelKey==='football-field');
+assert.equal(footballMapSite({terrain:{footballField:pitch}}),pitch);
+assert.equal(footballMapSite({parkRows:[pitch]}),pitch);
+assert.equal(footballMapSite({}),null);
+assert.deepEqual(footballMinimapPoint(pitch,()=>[96,96]),[96,74]);
+assert.deepEqual(footballMinimapPoint(pitch,()=>[96,696]),[96,155]);
+let glyph=null;const ctx=new Proxy({}, {get:(_,key)=>key==='fillText'?(g)=>glyph=g:()=>{},set:()=>true});
+footballMarker(ctx,96,74);assert.equal(glyph,'F');
 const bundle=process.argv[2];if(!bundle)throw Error('Missing test bundle');
 const server=createServer(async(req,res)=>{
  try{

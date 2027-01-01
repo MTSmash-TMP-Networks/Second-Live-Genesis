@@ -500,7 +500,12 @@ _original_height=_terrain.HeightField.height
 def ground_profile(terrain,p,yaw,vehicle=None):
     # Only the unmodified metric grid can be sampled in bulk. Custom
     # height functions must still see every wheel and center query.
-    if (_kernels is not None and hasattr(_kernels,'ground_profile')
+    estate=getattr(terrain,'doc',{}).get('estateGrade')
+    near_estate=False
+    if estate:
+        cx,cz=estate['center'];ox,oz=estate['origin'];nx,nz=estate['size'];d=estate['step']
+        near_estate=(cx-oz-(nz-1)*d-3.5<=p[0]<=cx-oz+3.5 and cz+ox-3.5<=p[2]<=cz+ox+(nx-1)*d+3.5)
+    if (not near_estate and _kernels is not None and hasattr(_kernels,'ground_profile')
             and type(terrain) in (_terrain.HeightField,_terrain.Terrain)
             and type(terrain).height is _original_height and 'height' not in vars(terrain)
             and type(terrain.heights) in (list,bytearray)):

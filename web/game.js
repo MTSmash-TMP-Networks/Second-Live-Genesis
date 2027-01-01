@@ -3709,6 +3709,23 @@ function freeMinimapLayer(s,dpr){
   box([HARBOR_HOTEL.x,0,HARBOR_HOTEL.doorZ],[HARBOR_HOTEL.doorWidth,0,.5],'#ffc779');
  return s.minimapLayer={canvas,half:margin,cx,cz,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey,estates:s.estateMapKey};
 }
+// Prefer the actual installed pitch coordinates, independent of streamed
+// park meshes and scenery revisions. Legacy servers still provide the row.
+function footballMapSite(state){
+ return state?.terrain?.footballField||state?.parkRows?.find(r=>r.modelKey==='football-field')||null;
+}
+function footballMarker(ctx,x,y,r=8){
+ ctx.save();ctx.translate(x,y);
+ ctx.fillStyle='#17532e';ctx.strokeStyle='#fff7d1';ctx.lineWidth=1.6;
+ ctx.fillRect(-r,-r,r*2,r*2);ctx.strokeRect(-r,-r,r*2,r*2);
+ ctx.fillStyle='#fff';ctx.font='bold '+Math.round(r*1.6)+'px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('F',0,.5);ctx.restore();
+}
+function footballMinimapPoint(site,project){
+ const [x,,z]=site.position;
+ const p=minimapEdge(project(x,z),59);
+ // Keep the label visible even when the player is exactly at midfield.
+ return Math.hypot(p[0]-96,p[1]-96)<19?[96,74]:p;
+}
 function hotelMarker(ctx,x,y){
  // A bed distinguishes the hotel from the clinic's red H.
  ctx.save();ctx.translate(x,y);
@@ -3754,6 +3771,8 @@ function drawTaxiMap(){
   const [x,,z]=station.origin;
   fireMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,13);
  }
+ const football=footballMapSite(s);
+ if(football){const [x,,z]=football.position;footballMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,10);}
  dot(player.x,player.z,'#75e4c4');
  const dest=s.vehicles.find(v=>v.id===s.vehicle)?.taxiDestination;
  if(dest)dot(dest[0],dest[1],'#f6c94e');
@@ -3885,8 +3904,8 @@ function updateMinimap(now,vr=false){
   const taxiGoal=freeState.vehicles.find(v=>v.id===freeState.vehicle)?.taxiDestination;if(taxiGoal)dot(minimapEdge(project(...taxiGoal),78),'#f6c94e',5);
   const hotel=minimapEdge(project(HARBOR_HOTEL.x,HARBOR_HOTEL.doorZ),80);
   if(freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0&&Math.hypot(hotel[0]-96,hotel[1]-96)>17)hotelMarker(ctx,...hotel);
-  const football=(freeState.parkRows||[]).find(r=>r.modelKey==='football-field');
-  if(football)marker(football,'F','#287a42',61);
+  const football=footballMapSite(freeState);
+  if(football)footballMarker(ctx,...footballMinimapPoint(football,project));
  }else if(lobbyState){
   for(const peer of renderer.lobby.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
   const npc=renderer.lobby.npc;if(npc?.visible)dot(project(npc.position.x,npc.position.z),'#e9bc74',3.5);
@@ -3906,8 +3925,8 @@ function updateMinimap(now,vr=false){
   player.z< -40&&terrainWater(freeState.terrain,player.x,player.z)?(player.x< -138?'Wasserfall':'Fluss'):null);
  const atHotel=freeState&&freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0&&Math.hypot(player.x-HARBOR_HOTEL.x,player.z-HARBOR_HOTEL.doorZ)<9;
  const namedSite=(freeState?.scenery||[]).find(r=>(r.fit?.expansion||r.modelKey==='football-field')&&inside(r.bounds));
- const label=atHotel?'Hotel Hafenblick':namedSite?.label||region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
- const football=freeState?.parkRows?.find(r=>r.modelKey==='football-field');
+ const label=atHotel?'Hotel Hafenblick':namedSite?.label||(inside(footballMapSite(freeState)?.bounds)?'Fußballplatz':null)||region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
+ const football=footballMapSite(freeState);
  const footballDistance=football?Math.round(Math.hypot(player.x-football.position[0],player.z-football.position[2])):0;
  const mapLabel=label==='Free World'&&football?'Fußballplatz (F) · '+footballDistance+' m':label;
  if($('minimap-location').textContent!==mapLabel)$('minimap-location').textContent=mapLabel;

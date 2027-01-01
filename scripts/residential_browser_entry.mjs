@@ -18,6 +18,14 @@ window.runResidential=async(rows)=>{
  check(houses.every(r=>view.modelRetries.has(r.modelKey)&&!view.buildings.get(r.id).imported),'Failed model stuck without retry');
  for(const item of view.modelRetries.values())item.at=0;
  await view.loadModels(houses.map(r=>r.modelKey));
+ const field=rows.find(r=>r.modelKey==='football-field');
+ window.fetch=(url,...args)=>String(url).endsWith('/residential/manifest.json')?Promise.reject(Error('simulated pitch restart')):fetchOriginal(url,...args);
+ try{view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);await view.parks.footballAsset.catch(()=>{});await new Promise(r=>setTimeout(r,10));}finally{window.fetch=fetchOriginal;}
+ check(!view.parks.footballGroup.loading&&view.parks.footballGroup.retryAt>performance.now(),'Pitch failed without retry');
+ view.parks.footballGroup.retryAt=0;
+ view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);
+ await view.parks.footballAsset;
+ await new Promise(r=>setTimeout(r,50));
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});renderer.setSize(480,270);renderer.setPixelRatio(1);
  scene.add(new THREE.HemisphereLight(0xfff5e5,0x646e79,3));
  const sun=new THREE.DirectionalLight(0xffffff,3);sun.position.set(-80,50,-40);scene.add(sun);
@@ -28,16 +36,22 @@ window.runResidential=async(rows)=>{
   check(row.rooms.length&&row.interior.length,'Missing interior');
   const nativeBox=new THREE.Box3().setFromObject(entry.imported),[vb,vs]=row.visualBounds;
   for(const [axis,i] of [['x',0],['z',2]]){
-   check(Math.abs(nativeBox.min[axis]-vb[i])<.06&&Math.abs(nativeBox.max[axis]-vb[i]-vs[i])<.06,'Visual footprint mismatch '+row.modelKey+' '+axis);
+   check(row.fit.estateFeatures?nativeBox.min[axis]>=vb[i]-.06&&nativeBox.max[axis]<=vb[i]+vs[i]+.06:Math.abs(nativeBox.min[axis]-vb[i])<.06&&Math.abs(nativeBox.max[axis]-vb[i]-vs[i])<.06,'Visual footprint mismatch '+row.modelKey+' '+axis);
   }
   let finishes=0;entry.imported.traverse(o=>{for(const m of Array.isArray(o.material)?o.material:[o.material])if(m?.map?.isDataTexture&&['Wood__Floor','Cladding_Siding_White','Interior_Unfurnished_Material','Residential finished timber floor','M_0130_Gainsboro','C01_Vanilla_Cream'].includes(m.name))finishes++;});
   check(finishes>0,'Missing finished surfaces '+row.modelKey);
 
   const pivot=entry.nativeDoors[0].pivot;
+  if(row.modelKey==='residence-terrace'){
+   const lever=pivot.getObjectByName('Original entrance lever');
+   check(lever&&lever.geometry.index.count===72,'Original entrance lever still attached to facade');
+   entry.imported.updateMatrixWorld(true);lever.geometry.computeBoundingBox();entry.closedLever=lever.geometry.boundingBox.getCenter(new THREE.Vector3());lever.localToWorld(entry.closedLever);
+  }
   row.door.open=true;view.syncDoors(rows,[row.id]);view.step(1);
   check(Math.abs(pivot.rotation.y)>.9,'Door does not move '+row.modelKey);
+  if(entry.closedLever){entry.imported.updateMatrixWorld(true);const lever=pivot.getObjectByName('Original entrance lever');const center=new THREE.Vector3();lever.geometry.computeBoundingBox();lever.geometry.boundingBox.getCenter(center);lever.localToWorld(center);check(center.distanceTo(entry.closedLever)>.2,'Entrance lever did not move');}
   const [b,s]=row.bounds;view.updateRange({x:b[0]-7,z:b[2]+s[2]/2},42);
-  camera.position.set(b[0]-12,4,b[2]+s[2]*.8);camera.lookAt(b[0]+s[0]/2,2.1,b[2]+s[2]/2);
+  camera.position.set(b[0]-12,b[1]+4,b[2]+s[2]*.8);camera.lookAt(b[0]+s[0]/2,b[1]+2.1,b[2]+s[2]/2);
   renderer.render(scene,camera);check(renderer.getContext().getError()===0,'WebGL error '+row.modelKey);
   const ray=new THREE.Raycaster(new THREE.Vector3(row.door.front-2,row.door.floor+1,row.door.z),new THREE.Vector3(1,0,0),0,Math.abs(row.door.bounds[0][0]-row.door.front)+2.5);
   const hits=ray.intersectObject(entry.imported,true).filter(h=>h.object.visible);
@@ -49,7 +63,7 @@ window.runResidential=async(rows)=>{
    entry.imported.updateMatrixWorld(true);
    const point=(x,z)=>[cx+side*z,cz-side*x];
    const floorHit=(lx,lz,height)=>{
-    const [x,z]=point(lx,lz);
+    height+=min[1];const [x,z]=point(lx,lz);
     const ray=new THREE.Raycaster(new THREE.Vector3(x,height+.075,z),new THREE.Vector3(0,-1,0),0,.15);
     check(ray.intersectObject(entry.imported,true).some(h=>h.object.visible&&Math.abs(h.point.y-height)<.075),'Invisible physical floor '+row.modelKey+' '+[lx,lz,height]);
    };
@@ -57,9 +71,20 @@ window.runResidential=async(rows)=>{
     const [x,z]=point(...stair.approach[i-1]),[tx,tz]=point(...stair.approach[i]);
     const d=new THREE.Vector3(tx-x,0,tz-z),length=d.length();
     for(const h of [.72,1.25]){
-     const ray=new THREE.Raycaster(new THREE.Vector3(x,stair.base+h,z),d.clone().normalize(),.01,length-.015);
+     const ray=new THREE.Raycaster(new THREE.Vector3(x,min[1]+stair.base+h,z),d.clone().normalize(),.01,length-.015);
      const hit=ray.intersectObject(entry.imported,true).find(h=>h.object.visible);
      check(!hit,'Entrance-to-stair path blocked '+row.modelKey+' '+i+' '+hit?.object.name+' '+hit?.distance);
+    }
+   }
+   for(const route of row.fit.roomAccessRoutes||[]){
+    for(let i=1;i<route.points.length;i++){
+     const [x,z]=point(...route.points[i-1]),[tx,tz]=point(...route.points[i]);
+     const d=new THREE.Vector3(tx-x,0,tz-z),length=d.length();
+     for(const h of [.65,1.35]){
+      const ray=new THREE.Raycaster(new THREE.Vector3(x,min[1]+route.floor+h,z),d.clone().normalize(),.01,length-.015);
+      const obstruction=ray.intersectObject(entry.imported,true).find(h=>h.object.visible);
+      check(!obstruction,'Room access blocked '+row.modelKey+' '+i+' '+JSON.stringify(route.points)+' '+obstruction?.object.name+' '+obstruction?.distance);
+     }
     }
    }
    for(const [x0,z0,x1,z1] of stair.patches){
@@ -70,24 +95,21 @@ window.runResidential=async(rows)=>{
     const [x0,z0,x1,z1,top]=stair.steps[i], [lx,lz]=stair.route[i+1];
     floorHit(lx,lz,top);
     const [x,z]=point(lx,lz);
-    const above=new THREE.Raycaster(new THREE.Vector3(x,top+.035,z),new THREE.Vector3(0,1,0),0,1.58);
+    const above=new THREE.Raycaster(new THREE.Vector3(x,min[1]+top+.035,z),new THREE.Vector3(0,1,0),0,1.58);
     const obstruction=above.intersectObject(entry.imported,true).filter(h=>h.object.visible);
     check(!obstruction.length,'Stair headroom blocked '+row.modelKey+' '+top+' '+obstruction[0]?.object.name);
    }
    const [x,z]=point(...stair.route.at(-1)),[tx,tz]=point(...stair.route[Math.max(1,stair.route.length-5)]);
-   camera.position.set(x,stair.upper+1.55,z);camera.lookAt(tx,stair.upper+.35,tz);renderer.render(scene,camera);
+   camera.position.set(x,min[1]+stair.upper+1.55,z);camera.lookAt(tx,min[1]+stair.upper+.35,tz);renderer.render(scene,camera);
    window.residentialScreens[row.modelKey]=renderer.domElement.toDataURL();
+   if(row.fit.estateFeatures){
+    // Full reference-like aerial angle, including garage, roof and drive.
+    camera.position.set(cx-35,32,cz-27);camera.lookAt(cx+4,3,cz-3);renderer.render(scene,camera);
+    window.residentialScreens['concept-estate']=renderer.domElement.toDataURL();
+   }
   }
   result.push({key:row.modelKey,finishes,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,doorAngle:pivot.rotation.y,entryHit:hits[0]?.distance??null});
  }
- const field=rows.find(r=>r.modelKey==='football-field');
- window.fetch=(url,...args)=>String(url).endsWith('/residential/manifest.json')?Promise.reject(Error('simulated pitch restart')):fetchOriginal(url,...args);
- try{view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);await view.parks.footballAsset.catch(()=>{});await new Promise(r=>setTimeout(r,10));}finally{window.fetch=fetchOriginal;}
- check(!view.parks.footballGroup.loading&&view.parks.footballGroup.retryAt>performance.now(),'Pitch failed without retry');
- view.parks.footballGroup.retryAt=0;
- view.parks.updateFootballRange({x:field.position[0],z:field.position[2]},70);
- await view.parks.footballAsset;
- await new Promise(r=>setTimeout(r,50));
  const entry=view.parks.footballGroup;check(entry.installed,'Pitch not installed');
  check(entry.group.children.length>1,'No signed field site');
  camera.position.set(field.position[0]+20,18,field.position[2]+26);camera.lookAt(field.position[0],0,field.position[2]);renderer.render(scene,camera);

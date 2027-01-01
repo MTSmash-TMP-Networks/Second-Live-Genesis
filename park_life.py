@@ -100,13 +100,23 @@ class ParkLife:
                 break
         from residential_expansion import pitch_row, available, nearby_sites, PITCH_CENTER, padded
         profiles=world.native_buildings.get('village',{})
+        # Static map coordinates travel with the terrain before asset streaming.
+        world.terrain.doc.pop('footballField',None)
         if 'football-field' in profiles:
             from itertools import chain
             with closing(sqlite3.connect(v.path)) as db:
                 saved=db.execute("SELECT x,z FROM residential_sites WHERE id='football-field'").fetchone()
-            for center in chain([saved] if saved else [],nearby_sites(*PITCH_CENTER,spacing=5,radius=12)):
+            from residential_expansion import PITCH_SIZE
+            candidates=chain([saved] if saved else [],nearby_sites(*PITCH_CENTER,spacing=5,radius=12),
+                             *(nearby_sites(x,z,spacing=5,radius=10) for x,z in ((75.,-55.),(-85.,75.),(78.,65.))))
+            seen=set();occupied=fixed+roads+swept;w,d=PITCH_SIZE
+            for center in candidates:
+                center=tuple(center)
+                if center in seen:continue
+                seen.add(center)
+                x,z=center
+                if not available(world.terrain,[[x-w/2,0,z-d/2],[w,.04,d]],occupied,.2):continue
                 pitch=pitch_row(profiles,center)
-                if not available(world.terrain,pitch['bounds'],fixed+roads+swept,.2):continue
                 self.parks[pitch['id']]=pitch;v.rows[pitch['id']]=pitch
                 v.park_parts.update((p['id'],p) for p in pitch['colliders'])
                 # Clear trees inside the actual selected field, including
@@ -140,6 +150,7 @@ class ParkLife:
 
                 for key in [k for k,r in v.rows.items() if r['kind']=='tree' and any(intersects(r['bounds'],area) for area in pitch['estateClearance'])]:
                     v.rows.pop(key,None)
+                world.terrain.doc['footballField']={k:pitch[k] for k in ('id','modelKey','label','bounds','position')}
                 with closing(sqlite3.connect(v.path)) as db,db:
                     db.execute('INSERT OR REPLACE INTO residential_sites VALUES(?,?,?)',('football-field',*center))
                 break
