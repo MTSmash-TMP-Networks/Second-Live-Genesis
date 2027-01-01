@@ -50,24 +50,22 @@ async function villageNpcOverrides(){
 const villageBounds=new Map(),villageTemplates=new Map();
 let templateClock=0,templateIdleTimer=null,worldAvatarQueue=Promise.resolve();
 const templateIdleMs=30000;
-// Network transfers have their own bounded pool. Only parsing, rig fitting
+// Unique network transfers start immediately. Only parsing, rig fitting
 // and GPU preparation occupy this serialized, frame-friendly work queue.
 function worldAvatarWork(task){
  const job=worldAvatarQueue.then(task);
  worldAvatarQueue=job.then(()=>{},()=>{}).then(()=>new Promise(resolve=>setTimeout(resolve,150)));
  return job;
 }
-let active=0;
 function avatarProgress(job,loaded,attempt=job.attempt){
  job.attempt=attempt;
  job.progress={loaded,total:job.size,attempt};
  for(const u of job.users)if(!u.disposed)u.realisticProgress=job.progress;
 }
 function pump(){
- while(active<3&&queue.length){
+ while(queue.length){
   const job=queue.shift();
   if([...job.users].every(u=>u.disposed)){pending.delete(job.file);job.reject(Error('Avatar no longer needed'));continue;}
-  active++;
   const url=base+job.file+'?v='+job.version;
   startupFetch(url,async res=>{
    const bytes=await res.arrayBuffer();
@@ -82,7 +80,7 @@ function pump(){
    .then(bytes=>{
     retainAvatarBytes(job.file,bytes);
     job.resolve(bytes);
-   }).catch(job.reject).finally(()=>{pending.delete(job.file);active--;pump();});
+   }).catch(job.reject).finally(()=>{pending.delete(job.file);});
  }
 }
 function requestModel(entry,u){

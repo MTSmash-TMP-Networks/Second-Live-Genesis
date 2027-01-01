@@ -168,8 +168,8 @@ assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away w
 assert.throws(()=>buildWorldAssetPlan(snapshot,{...manifests,service:{files:[]}}),/Originalmodell fehlt/);
 for(const bad of ['https://outside.invalid/model.glb','/api/account','/assets/polyhaven/../private','/assets/polyhaven/%2e%2e/%2e%2e/private','//outside.invalid/a','/assets/polyhaven/a\\b'])assert.equal(localAssetURL(bad),null);
 const bounded=backgroundAssetPlan([{url:'large',bytes:33*1024*1024},{url:'one',bytes:20*1024*1024},{url:'two',bytes:12*1024*1024},{url:'overflow',bytes:1},{url:'unknown',bytes:null}]);
-assert.deepEqual(bounded.map(a=>a.url),['one','two']);
-assert.equal(backgroundAssetPlan(Array.from({length:25},(_,i)=>({url:String(i),bytes:1}))).length,12);
+assert.deepEqual(bounded.map(a=>a.url),['large','one','two','overflow','unknown']);
+assert.equal(backgroundAssetPlan(Array.from({length:25},(_,i)=>({url:String(i),bytes:1}))).length,25);
 assert.equal(backgroundAllowed({hidden:false,connection:{saveData:true}}),false);assert.equal(backgroundAllowed({hidden:false,connection:{effectiveType:'2g'}}),false);assert.equal(backgroundAllowed({hidden:true}),false);assert.equal(backgroundAllowed({hidden:false,connection:{effectiveType:'4g'}}),true);
 
 let active=0,peak=0;const requests=[];
@@ -178,7 +178,7 @@ const preloader=new WorldPreloader({fetcher:async(url,options)=>{
  const asset=plan.find(a=>a.url===url);return new Response(new Uint8Array(asset.bytes),{headers:{'Content-Length':String(asset.bytes)}});
 }});
 const reports=[];await preloader.download(plan,{onProgress:p=>reports.push(p)});
-assert.equal(peak,2);assert.equal(reports.at(-1).completed,plan.length);assert.equal(reports.at(-1).loaded,plan.reduce((sum,a)=>sum+a.bytes,0));assert.equal(reports.at(-1).ratio,1);
+assert.equal(peak,plan.length);assert.equal(reports.at(-1).completed,plan.length);assert.equal(reports.at(-1).loaded,plan.reduce((sum,a)=>sum+a.bytes,0));assert.equal(reports.at(-1).ratio,1);
 assert.ok(reports.every(p=>p.completed<=p.files&&p.loaded<=p.total&&p.ratio>=0&&p.ratio<=1));
 assert.ok([...preloader.completed.values()].every(Number.isFinite),'cache bookkeeping must not retain GLB bytes or decoded scenes');
 assert.ok(requests.every(r=>r.options.cache==='default'&&r.options.credentials==='same-origin'));
@@ -188,7 +188,7 @@ const controller=new AbortController(),started=[];
 const cancellable=new WorldPreloader({fetcher:(url,{signal})=>new Promise((resolve,reject)=>{
  started.push(url);signal.addEventListener('abort',()=>reject(abortError()),{once:true});
 })});
-const cancelled=cancellable.download(plan,{signal:controller.signal});await pause(0);assert.equal(started.length,2);controller.abort();await assert.rejects(cancelled,e=>e.name==='AbortError');assert.equal(started.length,2);
+const cancelled=cancellable.download(plan,{signal:controller.signal});await pause(0);assert.equal(started.length,plan.length);controller.abort();await assert.rejects(cancelled,e=>e.name==='AbortError');assert.equal(started.length,plan.length);
 let fail=true;const retry=new WorldPreloader({fetcher:async()=>fail?new Response('error',{status:503}):new Response(new Uint8Array(4),{headers:{'Content-Length':'4'}})}),single=[{url:'/assets/polyhaven/retry.glb',bytes:4,label:'Original'}];
 await assert.rejects(retry.download(single),/HTTP 503/);assert.equal(retry.completed.size,0);fail=false;await retry.download(single);assert.equal(retry.completed.size,1);
 const invalid=new WorldPreloader({fetcher:async()=>new Response(new Uint8Array(2))});await assert.rejects(invalid.download(single),/Dateigröße/);assert.equal(invalid.completed.size,0);
@@ -200,13 +200,12 @@ await ticking.download(single);assert.equal(ticking.completed.size,1,'an active 
 const stalledManifest=new WorldPreloader({inactivityMs:15,fetcher:(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(abortError()),{once:true}))});
 await assert.rejects(stalledManifest.plan(snapshot),/Kein Ladefortschritt/);
 
-// Every idle pass spends its bounded budget only on unfinished assets.
-// A cached prefix must not starve later files for the lifetime of the tab.
+// Every selected asset is warmed in one pass; completed paths are not repeated.
 {
- const fetched=[],warm=new WorldPreloader({fetcher:async (url,options)=>{assert.equal(options.headers?.['X-SecondLive-Preload'],'background');assert.equal(options.cache,'default');fetched.push(url);return new Response(new Uint8Array(1));}});
+ let active=0,peak=0;const fetched=[],warm=new WorldPreloader({fetcher:async (url,options)=>{assert.equal(options.headers?.['X-SecondLive-Preload'],'background');assert.equal(options.cache,'default');fetched.push(url);active++;peak=Math.max(peak,active);await pause(2);active--;return new Response(new Uint8Array(1));}});
  const assets=Array.from({length:14},(_,i)=>({url:'/assets/polyhaven/background-'+i+'.glb',bytes:1,label:'Model '+i}));
  warm.plan=async()=>assets;warm.idle=async()=>{};
- await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.slice(0,12).map(a=>a.url));
+ await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.map(a=>a.url));assert.equal(peak,assets.length);
  warm.backgroundAt=-Infinity;await warm.warmBackground(snapshot);assert.deepEqual(fetched,assets.map(a=>a.url));
  warm.backgroundAt=-Infinity;await warm.warmBackground(snapshot);assert.equal(fetched.length,14,'completed assets must not be downloaded again in idle passes');
 }
@@ -376,4 +375,4 @@ const lobbySource=between(game,'async function updateLobby(){','setInterval(upda
  const update=new Function('context','with(context){return ('+lobbySource+');}')(c);await update();assert.equal(calls.length,1);assert.equal(calls[0].lease,'hall');
  c.worldPreparation.phase='joining';visit.lastPollAt=-Infinity;await update();assert.equal(calls.length,1,'no late corridor mutation during world commit');
 }
-console.log('World preload: bounded exact-URL downloads, truthful progress, cancellation/retry, paint boundary, retained shader resources and pre-join lease lifecycle passed');
+console.log('World preload: concurrent exact-URL downloads, truthful progress, cancellation/retry, paint boundary, retained shader resources and pre-join lease lifecycle passed');

@@ -14,6 +14,10 @@ const existing=createCharacter({...DEFAULT_CHARACTER,model:13},{villageNpc:true}
 const meshes=root=>{let num=0;root.traverseVisible(o=>{if(o.isMesh)num++;});return num;};
 window.npcStatus=()=>[addon,existing].map(a=>({status:a.userData.realisticStatus,visible:meshes(a),error:a.userData.realisticError,source:a.userData.realisticSource}));
 window.initial=window.npcStatus();
+window.npcMore=()=>{
+ const extras=[14,15].map(model=>createCharacter({...DEFAULT_CHARACTER,model},{villageNpc:true}));
+ window.extraNpcStatus=()=>extras.map(a=>({status:a.userData.realisticStatus,source:a.userData.realisticSource}));
+};
 window.retryAddon=()=>prepareRealistic(addon,addon.userData.character,CHARACTER_OPTIONS);
 window.npcFrame=()=>{
  const r=addon.userData.realistic;if(!r)return null;

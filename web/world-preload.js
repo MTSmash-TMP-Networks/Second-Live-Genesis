@@ -1,7 +1,7 @@
 // Prepare public originals through the verified disk cache (when supported)
 // and normal HTTP cache. Only the renderer owns decoded/GPU model resources.
 const MiB=1024*1024;
-export const WORLD_PRELOAD_LIMITS=Object.freeze({radius:55,backgroundBytes:32*MiB,backgroundFiles:12,foregroundConcurrency:2});
+export const WORLD_PRELOAD_LIMITS=Object.freeze({radius:55});
 const PREFIX='/assets/polyhaven/';
 const manifestPaths=Object.freeze({service:PREFIX+'service-models/manifest.json',world:PREFIX+'world-models/manifest.json',vehicles:PREFIX+'vehicles/manifest.json',premium:PREFIX+'premium-vehicles/manifest.json',nature:PREFIX+'nature/manifest.json'});
 export function abortError(){return new DOMException('Laden abgebrochen','AbortError');}
@@ -62,8 +62,6 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_L
   const model=row.assetModel||row.kind;
   if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
   cars.push({model,premium:!['sedan','hatchback','suv','taxi'].includes(model)});
-  // Bounded plans stream the remaining cars after entry.
-  if(!fullWorld&&cars.length>=3)break;
  }
  return {spawn,radius,publicRadius,fullWorld,service:[...service],world:[...world],cars};
 }
@@ -101,9 +99,10 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
  for(const key of ['leaf','pine'])if(nature?.foliage?.[key]){const path=nature.foliage[key],e=modelRecord(nature,path.split('/').pop())||modelRecord(nature,path)||modelRecord(nature,path.replace(PREFIX,''));add(path,e?.bytes,'Vegetation · '+key,3);}
  return assets.sort((a,b)=>a.priority-b.priority);
 }
-export function backgroundAssetPlan(plan,{maxBytes=WORLD_PRELOAD_LIMITS.backgroundBytes,maxFiles=WORLD_PRELOAD_LIMITS.backgroundFiles}={}){
- let bytes=0;
- return plan.filter(asset=>{if(!asset.bytes||bytes+asset.bytes>maxBytes||maxFiles<=0)return false;bytes+=asset.bytes;maxFiles--;return true;});
+export function backgroundAssetPlan(plan){
+ // All selected public originals can be warmed; the browser controls its
+ // own connection pool and storage quota. No artificial byte/file ceiling.
+ return plan;
 }
 export function backgroundAllowed({connection=globalThis.navigator?.connection,hidden=globalThis.document?.hidden}={}){
  return !hidden&&!connection?.saveData&&!['slow-2g','2g'].includes(connection?.effectiveType);
@@ -201,12 +200,12 @@ export class WorldPreloader{
   const manifests={};
   // Small manifests are revalidated for every preparation. Cache warming
   // uses exactly the URL later requested by the existing model loaders.
-  for(const kind of kinds){
+  await Promise.all(kinds.map(async kind=>{
    checkAbort(signal);const watch=activityWatch(signal,this.inactivityMs,'Asset-Verzeichnis '+kind);
    try{const r=await this.fetcher(manifestPaths[kind],{credentials:'same-origin',cache:'no-store',signal:watch.signal});watch.touch();
     if(!r.ok)throw Error('Asset-Verzeichnis nicht erreichbar: '+kind+' (HTTP '+r.status+')');manifests[kind]=await r.json();checkAbort(watch.signal);
    }catch(error){throw watch.error(error);}finally{watch.stop();}
-  }
+  }));
   return buildWorldAssetPlan(snapshot,manifests,{...selection,preferCompressed:this.preferCompressed()});
  }
  async download(plan,{signal,onProgress=()=>{},background=false}={}){
@@ -215,16 +214,15 @@ export class WorldPreloader{
   // A shared asset may be referenced by several nearby objects. Download it
   // once per pass; the service worker also joins cross-loader cache misses.
   plan=[...new Map(plan.map(asset=>[asset.url,asset])).values()];
-  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false,cached:false}));let cursor=0,lastReport=-Infinity;
+  const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false,cached:false}));let lastReport=-Infinity;
   const report=(force=false)=>{
    const now=performance.now();if(background&&!force&&now-lastReport<250)return;lastReport=now;
    const known=progress.every(p=>Number.isFinite(p.total)&&p.total>0),done=progress.filter(p=>p.done).length;
    const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null,cachedFiles=progress.filter(p=>p.done&&p.cached).length;
    onProgress({phase:'download',completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known,cachedFiles});
   };
-  const worker=async()=>{
-   while(cursor<plan.length){
-    checkAbort(controller.signal);const index=cursor++,p=progress[index];
+  const worker=async(index)=>{
+    checkAbort(controller.signal);const p=progress[index];
     let asset=plan[index];
     // Optional compressed variants must never prevent loading a valid world.
     for(;;){
@@ -253,14 +251,12 @@ export class WorldPreloader{
     }finally{watch.stop();watch.signal.removeEventListener('abort',stopReader);reader?.releaseLock();}
     break;
     }
-    // Bound bookkeeping as well as work; no model data is retained here.
-    while(this.completed.size>96)this.completed.delete(this.completed.keys().next().value);
-    if(background)await this.idle(controller.signal);
-   }
   };
   report();
   try{
-   const jobs=Array.from({length:Math.min(plan.length,background?1:WORLD_PRELOAD_LIMITS.foregroundConcurrency)},()=>worker());
+   // Submit each unique request immediately. The browser/HTTP transport
+   // negotiates the available connections; this never decodes GPU models.
+   const jobs=plan.map((_,index)=>worker(index));
    await Promise.all(jobs.map(p=>p.catch(e=>{controller.abort();throw e;})));
   }finally{signal?.removeEventListener('abort',cancel);}
  }
@@ -280,8 +276,7 @@ export class WorldPreloader{
   globalThis.document?.addEventListener('visibilitychange',hidden);globalThis.navigator?.connection?.addEventListener?.('change',hidden);
   const job=(async()=>{
    await this.idle(controller.signal);
-   // Completed files must not consume this pass's budget, otherwise the
-   // first twelve cached files permanently starve every remaining asset.
+   // Do not repeatedly warm already downloaded files within this tab.
    const remaining=(await this.plan(snapshot,{signal:controller.signal})).filter(a=>!this.completed.has(a.url));
    const plan=backgroundAssetPlan(remaining);
    if(plan.length)await this.download(plan,{signal:controller.signal,background:true,onProgress:this.onBackground});

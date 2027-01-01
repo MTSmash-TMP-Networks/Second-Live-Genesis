@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.7 · Zuverlässiges Nachladen der Originalmodelle**
+**V0.17.8 · Ungebremste Modell-Downloads**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.8 – Downloadlimits entfernt
+
+- Vorder- und Hintergrundtransfers ohne spielseitige Bandbreiten- oder Parallelitätsgrenzen, ohne Dateimengenbudget pro Vorbereitung.
+- Server liefert Originaldateien per Streaming mit unveränderten Prüfsummen; keine komplette Dateikopie pro HTTP-Request.
+- Arbeitsspeicher-, Browsercache-, GPU- und Fehlerwiederherstellungsgrenzen bleiben aktiv.
 
 ## Neu in 0.17.7 – Originalmodelle zuverlässig laden
 

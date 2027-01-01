@@ -578,7 +578,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
         from panorama_capture import PanoramaStore
         panorama = PanoramaStore(capture)
     class Handler(BaseHTTPRequestHandler):
-        server_version = "SecondLive/0.17.7"
+        server_version = "SecondLive/0.17.8"
 
         def log_message(self, fmt, *args):
             if urlsplit(self.path).path in ('/api/client-performance','/api/tactical-ops'):
@@ -655,19 +655,18 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
             self.send_data(status, body, vary_encoding=eligible)
 
         def send_file(self, filepath, content_type, cache_control="no-store"):
-            # Keep only validators, never another in-memory copy of the GLBs.
-            # A matching browser revalidation avoids both disk reads and transfer.
+            # Stream originals at socket speed rather than allocating one full
+            # copy per concurrent request. TLS is terminated by the proxy.
+            # Keep byte-exact ETags and revalidation for the browser cache.
             with filepath.open('rb') as source:
                 stat = os.fstat(source.fileno())
                 key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
                 with asset_etag_lock:
                     cached = asset_etags.get(str(filepath))
-                body = None
                 if cached is not None and cached[0] == key:
                     etag = cached[1]
                 else:
-                    body = source.read()
-                    etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                    etag = '"' + hashlib.file_digest(source, 'sha256').hexdigest() + '"'
                     with asset_etag_lock:
                         if len(asset_etags) >= 1024:
                             asset_etags.pop(next(iter(asset_etags)))
@@ -679,30 +678,21 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     self.headers_common(cache_control)
                     self.end_headers()
                     return
-                if body is None:
-                    body = source.read()
-            self.send_response(200)
-            self.send_header('Content-Type', content_type)
-            self.send_header('Content-Length', str(len(body)))
-            self.send_header('ETag', etag)
-            self.headers_common(cache_control)
-            self.end_headers()
-            # Only speculative public asset warming is paced. Ordinary model
-            # loads, API requests and explicit world entry retain full speed.
-            if (urlsplit(self.path).path.startswith("/assets/polyhaven/")
-                    and self.headers.get("X-SecondLive-Preload") == "background"
-                    and len(body) > 65536):
-                rate, chunk = 2 * 1024 * 1024, 65536
-                start = time.monotonic()
+                self.send_response(200)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(stat.st_size))
+                self.send_header('ETag', etag)
+                self.headers_common(cache_control)
                 try:
-                    for offset in range(0, len(body), chunk):
-                        delay = start + offset / rate - time.monotonic()
-                        if delay > 0: time.sleep(delay)
-                        self.wfile.write(memoryview(body)[offset:offset + chunk])
-                except (BrokenPipeError, ConnectionResetError):
-                    return
-            else:
-                self.wfile.write(body)
+                    self.end_headers()
+                    self.wfile.flush()
+                    if stat.st_size:
+                        source.seek(0)
+                        # socket.sendfile uses the kernel's zero-copy path
+                        # when available and otherwise streams via send().
+                        self.connection.sendfile(source, offset=0, count=stat.st_size)
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True
 
         def auth_ok(self):
             if not token:
@@ -1064,7 +1054,7 @@ def make_handler(store: ScanStore, token: str, updater=None, guest_game=False, w
                     return
                 self.send_file(filepath, typ, "no-store" if rel.endswith("manifest.json") or rel=="hospital-interior-profile.json" else "public, max-age=3600")
             elif path == "/api/health":
-                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.7", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
+                self.send_json(200, {"ok": True, "name": "Second Live", "version": "0.17.8", "accounts": bool(accounts), "hotel_lobby": bool(lobby), "free_world": bool(free_world), "revision": os.getenv("SECOND_LIVE_REVISION", "local"), "personal_world": bool(capture), "world_capture": bool(capture and legacy_capture), "requires_token": bool(token), "requires_game_token": bool(token) and not guest_game, "graphics_assets": (WEB / "assets/polyhaven/manifest.json").is_file() and (WEB / "engine/renderer.bundle.js").is_file() and (WEB / "engine/vehicle-physics-worker.bundle.js").is_file() and (WEB / "engine/npc-gait-worker.bundle.js").is_file()})
             elif path == "/api/update/status":
                 if self.require_admin(): self.send_json(200, updater.status())
             elif path.startswith("/api/free-world/texture/") or path.startswith("/api/free-world/model/"):
