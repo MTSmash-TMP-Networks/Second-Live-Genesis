@@ -1,9 +1,6 @@
 """Fire station parcel, walkable interior and two drive-through exits to the road."""
 import math
 
-from village import overlap
-
-
 # Local metres (right, bottom, outward, width, height, depth). The facade
 # faces east. The two appliances face the same direction, ready to pull out.
 def floor_plan():
@@ -37,36 +34,103 @@ def floor_plan():
     return parts
 
 
-def station_at(z):
-    return {'origin': [-20.5, 0., z], 'bounds': [[-26.5, 0., z-10.5], [22.7, 5.6, 21.]],
-            'building': [[-26., 0., z-9.8], [11., 5.44, 19.6]],
-            'entrance': [-15., .06, z-6.],
-            'parking': [{'position': [-9., .085, z+offset], 'yaw': -math.pi/2}
+# Keep the original nine sites first to preserve existing layouts. The
+# additional metre-spaced sites on both verges are only searched at startup.
+LEGACY_SITES = (132, 108, 118, 96, 137, 78, 86, 124, 102)
+WEST_SITES = LEGACY_SITES + tuple(z for z in range(73, 140) if z not in LEGACY_SITES)
+EAST_SITES = (138, 139, 137) + tuple(z for z in range(73, 137))
+CANDIDATES = tuple((z, -1) for z in WEST_SITES) + tuple((z, 1) for z in EAST_SITES)
+
+
+def station_at(z, side=-1):
+    """Same original layout, rotated 180 degrees on the opposite verge."""
+    f = -side
+    x = -20.5*f
+    return {'origin': [x, 0., z], 'side': side, 'yaw': f*math.pi/2,
+            'bounds': [[x-6. if f>0 else x-16.7, 0., z-10.5], [22.7, 5.6, 21.]],
+            'building': [[x-5.5, 0., z-9.8], [11., 5.44, 19.6]],
+            'entrance': [-15.*f, .06, z-6.*f],
+            'parking': [{'position': [-9.*f, .085, z+offset*f], 'yaw': -f*math.pi/2}
                         for offset in (6., 0.)],
             'parts': floor_plan()}
 
 
-def choose_fire_station(world, occupied):
-    # The west verge of the hotel road leaves the crossing and the hotel
-    # entrance clear. Even destroyed or felled scenery can be restored.
+def load_reservation(db):
+    db.execute('CREATE TABLE IF NOT EXISTS fire_station_site(id INTEGER PRIMARY KEY CHECK(id=1), z REAL NOT NULL, side INTEGER NOT NULL)')
+    row = db.execute('SELECT z,side FROM fire_station_site WHERE id=1').fetchone()
+    return station_at(*row) if row and tuple(row) in CANDIDATES else None
+
+
+def save_reservation(db, station):
+    if station:
+        db.execute('INSERT OR REPLACE INTO fire_station_site VALUES(1,?,?)',
+                   (station['origin'][2], station['side']))
+
+
+def reserved_boxes(world, occupied):
+    from residential_expansion import path_segments
+    from town_growth import reserved_lots
     boxes = list(occupied)
-    boxes.extend(r['bounds'] for r in world.village.rows.values())
+    for row in world.village.rows.values():
+        boxes.append(row['bounds'])
+        boxes.extend(row.get('estateClearance', ()))
+        if row.get('visualBounds'):boxes.append(row['visualBounds'])
+        boxes.extend(box for path in row.get('estatePaths', ()) for box in path_segments(path))
     boxes.extend(r['bounds'] for r in world.street_furniture.values())
-    for r in (world.police_station, world.village.construction):
-        if r:
-            boxes.append(r['bounds'])
-    for z in (132., 108., 118., 96., 137., 78., 86., 124., 102.):
-        station = station_at(z)
-        base, size = station['bounds']
-        if any(overlap(base, size, b, s) for b, s in boxes):
-            continue
-        if any(abs(world.terrain.height(x, t)) > .01 or world.terrain.water(x, t) > 0
-               for x in range(-28, -1, 2) for t in range(int(z)-12, int(z)+13, 2)):
-            continue
-        if any(-27. < n['position'][0] < -3.3 and abs(n['position'][2]-z) < 11.
-               for n in world.village.npcs):
-            continue
-        return station
+    boxes.extend(r['bounds'] for r in world.terrain.doc.get('frontier', {}).get('sites', {}).values())
+    boxes.extend(p['bounds'] for p in getattr(world, 'frontier_parts', ()))
+    boxes.extend(reserved_lots(getattr(world, 'native_buildings', {}).get('village', {})))
+    for r in (getattr(world, 'police_station', None), getattr(world.village, 'construction', None)):
+        if r:boxes.append(r['bounds'])
+    return boxes
+
+
+def site_free(world, station, boxes):
+    base, size = station['bounds']
+    z=station['origin'][2]
+    side=station['side']
+    # Protect the parcel and the short driveway/footway across the verge.
+    # Do not reserve the public carriageway itself.
+    verge = [[-3.8 if side<0 else 3.25,0.,z-9.], [.55,4.,18.]]
+    for a,s in (station['bounds'],verge):
+        # Planar reservation includes raised architecture and all saved builds.
+        if any(a[0]<b[0]+t[0] and a[0]+s[0]>b[0] and a[2]<b[2]+t[2] and a[2]+s[2]>b[2]
+               for b,t in boxes):return False
+    # Candidate frontage must not cross another road, e.g. the military
+    # base entrance. The hotel road itself is outside the parcel.
+    for road in world.terrain.doc.get('roads',()):
+        margin=road['width']/2+.1
+        for a,b in zip(road['points'],road['points'][1:]):
+            dx,dz=b[0]-a[0],b[1]-a[1]
+            length=math.hypot(dx,dz)
+            if length<1e-8:continue
+            u,v=dx/length,dz/length
+            hx,hz=size[0]/2,size[2]/2
+            x=base[0]+hx-(a[0]+b[0])/2
+            t=base[2]+hz-(a[1]+b[1])/2
+            # Exact oriented road rectangle, not a square cap that would
+            # falsely reserve the opposite side of a T-junction.
+            half=length/2+.01
+            if (abs(x)<hx+half*abs(u)+margin*abs(v)
+                    and abs(t)<hz+half*abs(v)+margin*abs(u)
+                    and abs(x*u+t*v)<half+hx*abs(u)+hz*abs(v)
+                    and abs(t*u-x*v)<margin+hx*abs(v)+hz*abs(u)):
+                return False
+    terrain=world.terrain
+    xs=range(-28,-1,2) if side<0 else range(2,29,2)
+    if any(abs(terrain.height(x,t))>.01 or terrain.water(x,t)>0
+           for x in xs for t in range(int(z)-12,int(z)+13,2)):return False
+    return not any(base[0]-.5<n['position'][0]<base[0]+size[0]+.5 and abs(n['position'][2]-z)<11.
+                   for n in world.village.npcs)
+
+
+def choose_fire_station(world, occupied, preferred=None, *, only_preferred=False):
+    boxes=reserved_boxes(world,occupied)
+    if preferred and site_free(world,preferred,boxes):return preferred
+    if only_preferred:return None
+    for z,side in CANDIDATES:
+        station=station_at(z,side)
+        if site_free(world,station,boxes):return station
     return None
 
 
@@ -74,7 +138,8 @@ def fire_solids(station):
     if not station:
         return
     x, _, z = station['origin']
+    f=-station.get('side',-1)
     for i, (name, u, y, v, w, h, d) in enumerate(station['parts']):
         yield {'id': f'firehouse:{name}:{i}', 'kind': 'fire-station', 'hp': 100,
-               'bounds': [[x+v-d/2, y, z-u-w/2], [d, h, w]],
+               'bounds': [[x+f*v-d/2, y, z-f*u-w/2], [d, h, w]],
                **({'vehicleSurface': True} if name == 'apron' else {})}

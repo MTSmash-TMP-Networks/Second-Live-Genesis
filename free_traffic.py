@@ -1458,12 +1458,16 @@ class Traffic:
             if taxi:taxi.update(position=parking['position'][:],yaw=parking['yaw'],parked=True)
             b,s=parking['bounds'];self.tire_surfaces.add_rect(b[0],b[2],s[0],s[2],'parking')
         static=self.static(world)
+        fire=getattr(world,'_reserved_fire_station',None)
+        from village import overlap
+        def free(c,p,yaw):
+            return (not fire or not overlap(*car_bounds(p,yaw,c),*fire['bounds'])) and not self.occupied(world,c,p,yaw,static)
         for key,c in list(self.cars.items()):
-            if not self.occupied(world,c,c['position'],c['yaw'],static):continue
+            if free(c,c['position'],c['yaw']):continue
             route=self.routes[c['route']]
             for i in range(1,81):
                 nd=(c['d']+i*5.)%route.length;x,z,yaw=route.sample(nd);p=[x,self.terrain.height(x,z)+.085,z]
-                if not self.occupied(world,c,p,yaw,static):
+                if free(c,p,yaw):
                     c.update(position=p,yaw=yaw,d=nd,parked=False);break
             else:self.cars.pop(key,None)
     def arm_tip(self,c,angles=None):

@@ -1,0 +1,34 @@
+name: Fire station placement and response
+on:
+  pull_request:
+    paths:
+      - 'fire_station.py'
+      - 'fire_service.py'
+      - 'free_world.py'
+      - 'free_traffic.py'
+      - 'public_parking.py'
+      - 'residential_expansion.py'
+      - 'optional-residential/**'
+      - 'web/engine/fire_station.js'
+      - 'tests/test_fire_station.py'
+      - 'scripts/fire_station_smoke.mjs'
+      - '.github/workflows/fire-station.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          python scripts/build_server_geometry.py
+          python -m unittest tests.test_fire_station tests.test_fire_service tests.test_public_parking tests.test_building_spread tests.test_crater_crew -v
+      - run: npm install --no-save --no-audit --no-fund three@0.170.0 esbuild@0.25.10
+      - run: node scripts/fire_station_smoke.mjs

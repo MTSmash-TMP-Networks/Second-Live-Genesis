@@ -217,6 +217,7 @@ function updatePerformanceHud(now,jsMs){
   ...Object.entries(freeView.village.modelErrors||{}).filter(([,v])=>v).map(([k,v])=>'Stadt-Asset '+k+': '+v),
   'Service-Modelle: '+Object.entries({...freeView.traffic.service.modelStatus,...freeView.traffic.medical.modelStatus}).map(([k,v])=>k+':'+v).join(' | '),
   ...Object.entries({...freeView.traffic.service.modelErrors,...freeView.traffic.medical.modelErrors}).filter(([,v])=>v).map(([k,v])=>'Service-Asset '+k+': '+v),
+  'Feuerwehr: '+(freeState.terrain?.fireStation?'Standort '+freeState.terrain.fireStation.origin.map(v=>Math.round(v)).join(' / ')+' | Fahrzeuge '+cars.filter(a=>a.row.fireEngine).length+'/2':'kein Standort verfügbar'),
   'Rettungsdienst: '+(freeState.ambulance?.phase||'nicht verfügbar')+' | '+(freeState.ambulance?.reason||'')+' | Wartend: '+(freeState.ambulance?.queued||0)+' | Rückweg: '+(freeState.npcs||[]).filter(n=>n.medicalState==='returning').length,
   'Abschleppdienst: '+(freeState.towTruck?.phase||'nicht verfügbar')+' | '+(freeState.towTruck?.reason||'')+' | Offen: '+(freeState.towTruck?.queued||0)+' | Werkstatt: '+cars.filter(a=>a.row.serviceState==='repairing').length,
   'Verdeckte statische Batches: '+(stats.occludedStatic||0),
@@ -3903,11 +3904,6 @@ function updateMinimap(now,vr=false){
    if(coast.sites.base)marker(36,122,'M','#4e5436',67);
    for(const a of freeState.aircraft||[])if(a.id!==freeState.vehicle)dot(project(a.position[0],a.position[2]),'#faf3ba',3.3);
   }
-  const fireStation=freeState.terrain?.fireStation;
-  if(fireStation){
-   const [x,,z]=fireStation.origin;
-   fireMarker(ctx,...minimapEdge(project(x,z),79),7);
-  }
   const police=freeState.terrain?.policeStation;
   if(police){
    const [x,,z]=police.origin;
@@ -3919,6 +3915,25 @@ function updateMinimap(now,vr=false){
   if(freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0&&Math.hypot(hotel[0]-96,hotel[1]-96)>17)hotelMarker(ctx,...hotel);
   const football=footballMapSite(freeState);
   if(football)footballMarker(ctx,...footballMinimapPoint(football,project));
+  // The station marker comes from terrain metadata and survives unloaded
+  // meshes. Keep it separate from overlapping edge markers and the arrow.
+  const fireStation=freeState.terrain?.fireStation;
+  if(fireStation){
+   const [x,,z]=fireStation.origin,q=project(x,z);
+   const other=[minimapEdge(project(player.x,player.z-100),80)];
+   for(const [site,r] of [[freeState.hospital,75],[freeState.serviceStation,75],[police,70]]){
+    if(site){const [a,,b]=site.origin;other.push(minimapEdge(project(a,b),r));}
+   }
+   if(coast?.sites.airport)other.push(minimapEdge(project(0,-110),82));
+   if(coast?.sites.base)other.push(minimapEdge(project(36,122),67));
+   if(freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0)other.push(hotel);
+   if(football)other.push(footballMinimapPoint(football,project));
+   const candidates=[79,58,43,27].map(r=>minimapEdge(q,r));
+   candidates.push([96,73],[119,96],[73,96],[96,119]);
+   const p=candidates.find(p=>Math.hypot(p[0]-96,p[1]-96)>=19&&other.every(a=>Math.hypot(p[0]-a[0],p[1]-a[1])>=17))||
+    (Math.hypot(q[0]-96,q[1]-96)<19?[96,73]:minimapEdge(q,79));
+   fireMarker(ctx,...p,7);
+  }
  }else if(lobbyState){
   for(const peer of renderer.lobby.peers.values()){const v=peer.g.position;dot(project(v.x,v.z),'#8db8f5',3.5);}
   const npc=renderer.lobby.npc;if(npc?.visible)dot(project(npc.position.x,npc.position.z),'#e9bc74',3.5);
