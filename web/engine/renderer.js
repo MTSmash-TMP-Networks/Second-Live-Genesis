@@ -27,7 +27,7 @@ import { isolateDisplayProp } from './display_prop.js';
 import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
 import {startupAsset,startupFetch,startupError,startupProgress} from './startup_assets.js';
-export {startupHealth,startupError} from './startup_assets.js';
+export {startupHealth,startupError,assetTransferMonitor} from './startup_assets.js';
 import {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
 import WEAPON_ASSETS from './weapon_pack_assets.json';
 export {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant} from './weapon_pack.js';
@@ -43,6 +43,7 @@ export {vehicleBlocked,vehicleInReach,nearestVehicle,vehicleCameraPose,vehicleOr
 import {configureAvatarQuality} from './avatar_images.js';
 import {configureModelTextureCompression} from './model_texture_loader.js';
 export {modelTextureStats} from './model_texture_loader.js';
+export {avatarPreparationStats} from './realistic_character.js';
 import {worldPixelRatio,freeSkyState} from './free_world.js';
 import {WorldGpuTimer} from './world_gpu_timer.js';
 import {withOffscreenShadowCasters} from './world_render_pass.js';

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.16
+
+- Gemeinsame, während der gesamten Free-World-Vorbereitung sichtbare Transferdiagnose (offene Anfragen, aktueller Empfang, Originalbytes einschließlich Cache, bestätigte Cache-Treffer und Modellverarbeitung).
+- Fortschreitende öffentliche GLB- und Personenmodell-Downloads werden auch außerhalb des verifizierten Standard-Modellladers nicht durch ein festes Gesamtzeitlimit unterbrochen. Fortschritt aller beobachteten Transfers hält die vorbereitende Weltprüfung aktiv.
+
 ## 0.17.15
 
 - Verhindert erneute GLB-Downloads durch unterschiedliche Vorlade- und Modell-URLs; Integritätsprüfung des lokalen Caches bleibt erhalten.

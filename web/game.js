@@ -1,19 +1,20 @@
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.16';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.16';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.16';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.16';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.16';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
-const worldLoading=new WorldLoadingOverlay(document);
+const worldLoading=new WorldLoadingOverlay(document,{monitor:assetTransferMonitor,modelStats:()=>[modelTextureStats(),avatarPreparationStats()]});
 function bootPhase(value,message){$('phone-boot-progress').value=value;$('phone-boot-status').textContent=message;}
 function startPhoneBoot(){$('phone-boot').setAttribute('aria-busy','true');$('phone-boot').hidden=false;}
 function finishPhoneBoot(){$('phone-boot').setAttribute('aria-busy','false');$('phone-boot').hidden=true;}
-const worldPreloader=new WorldPreloader({preferCompressed:()=>modelTextureStats().enabled,onBackground:progress=>{
+const worldPreloader=new WorldPreloader({monitor:assetTransferMonitor,preferCompressed:()=>modelTextureStats().enabled,onBackground:progress=>{
  const node=$('world-preload-status');if(!node)return;
  node.hidden=!started||!!freeState||!!lobbyState||lobbyTransition||progress.phase==='paused'||progress.phase==='error'||progress.phase==='ready'&&!worldPreloader.completed.size;
  if(!node.hidden)node.textContent=progress.phase==='ready'?'Startdateien im Zwischenspeicher':'Startbereich wird im Hintergrund vorgeladen · '+progress.completed+' / '+progress.files+' Dateien';
@@ -2258,7 +2259,7 @@ async function prepareFreeWorld(hall){
  const profile=accountProfile;
  while(true){
   const controller=new AbortController();worldPreparation={hall,profile,controller,phase:'download'};
-  worldLoading.open('Free World betreten',{cancel:()=>controller.abort()});
+  worldLoading.open('Free World betreten',{cancel:()=>controller.abort(),trackTransfers:true});
   try{
    worldLoading.update({phase:'Startbereich wird ermittelt',detail:'Die Hotelsitzung bleibt verbunden.'});
    await nextPaint(controller.signal);

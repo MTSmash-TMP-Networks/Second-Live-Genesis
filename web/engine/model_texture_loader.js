@@ -3,12 +3,12 @@
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
-import {startupFetch} from './startup_assets.js';
+import {startupFetch,assetTransferMonitor} from './startup_assets.js';
 
 let decoder=null,rendererRef=null,disabled=false,decodeQueue=Promise.resolve();
 const failures=new Map(),loaded=new Map(),pendingModels=new Set();
 let transferProgress=0;
-export function modelTransferProgress(){return transferProgress;}
+export function modelTransferProgress(){return transferProgress+assetTransferMonitor.serial;}
 export function configureModelTextureCompression(renderer){
  if(typeof window==='undefined'||rendererRef===renderer)return;
  decoder?.dispose();decoder=null;rendererRef=renderer;disabled=false;decodeQueue=Promise.resolve();failures.clear();loaded.clear();
@@ -184,5 +184,5 @@ export async function prepareImportedWorldModel(model,owner,alive=()=>true){
 export function modelTextureStats(){
  let compressed=0,png=0;
  for(const mode of loaded.values())if(mode==='KTX2')compressed++;else png++;
- return {compressed,png,failures:failures.size,enabled:!!decoder&&!disabled,pending:[...pendingModels].slice(0,5).map(p=>({...p}))};
+ return {compressed,png,failures:failures.size,enabled:!!decoder&&!disabled,pendingCount:pendingModels.size,pending:[...pendingModels].slice(0,5).map(p=>({...p}))};
 }

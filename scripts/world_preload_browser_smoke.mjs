@@ -16,7 +16,7 @@ import {chromium} from 'playwright-core';
 const web=new URL('../web/',import.meta.url),prefix='/assets/polyhaven/';
 const gpuBundle=await build({entryPoints:[fileURLToPath(new URL('./world_preload_webgl_fixture.mjs',import.meta.url))],bundle:true,platform:'browser',format:'esm',target:'es2020',write:false,
  alias:{'@dimforge/rapier3d-compat':fileURLToPath(new URL('../node_modules/@dimforge/rapier3d-compat/rapier.es.js',import.meta.url))}});
-const staticNames=['index.html','game.css','world-preload.js','manifest.webmanifest','favicon.ico','icon.svg',
+const staticNames=['index.html','game.css','world-preload.js','engine/startup_assets.js','manifest.webmanifest','favicon.ico','icon.svg',
  ...(await readdir(new URL('assets/brand/',web))).map(name=>'assets/brand/'+name)];
 const staticFiles=new Map(await Promise.all(staticNames.map(async name=>['/'+name,await readFile(new URL(name,web))])));
 const types={html:'text/html; charset=utf-8',js:'text/javascript; charset=utf-8',css:'text/css; charset=utf-8',png:'image/png',webp:'image/webp',ico:'image/x-icon',svg:'image/svg+xml',webmanifest:'application/manifest+json'};
@@ -103,7 +103,9 @@ try{
  assert.equal(await page.locator('#start').isVisible(),false);
  await page.evaluate(async()=>{
   const module=await import('/world-preload.js');
-  globalThis.preloadTest={module,overlay:new module.WorldLoadingOverlay(document)};
+  const {assetTransferMonitor}=await import('/engine/startup_assets.js');
+  const modelStats=[{pendingCount:0,pending:[]}];
+  globalThis.preloadTest={module,monitor:assetTransferMonitor,modelStats,overlay:new module.WorldLoadingOverlay(document,{monitor:assetTransferMonitor,modelStats:()=>modelStats})};
   const boot=document.getElementById('phone-boot');
   document.getElementById('phone-boot-progress').value=4;
   boot.setAttribute('aria-busy','false');boot.hidden=true;
@@ -198,6 +200,27 @@ try{
   assert.equal(file.requests,2);assert.equal(file.revalidations,1,'A renderer revalidation must receive 304');assert.equal(file.bytesSent,file.body.length,'304 must not retransmit model bytes');
  }
 
+ // The same monitor spans the preloader and model decoding phase, even
+ // when the progress bar is stationary. Confirm cache and active reads.
+ const monitored=asset(prefix+'world-models/monitor-fixture.glb',modelBytes('monitor'),{holdFirst:true,noStore:true});
+ await page.evaluate(plan=>{
+  const h=globalThis.preloadTest,p=new h.module.WorldPreloader({monitor:h.monitor}),controller=new AbortController();
+  h.overlay.open('Live-Diagnose',{trackTransfers:true,cancel:()=>controller.abort()});
+  h.monitored=p.download([plan],{signal:controller.signal,completeWorld:true,onProgress:r=>h.overlay.download(r)}).catch(()=>{});
+  h.stopMonitored=()=>controller.abort();
+ },requestPlan(monitored));
+ await page.waitForFunction(()=>document.getElementById('world-loading-transfer-summary').textContent.includes('1 aktive Anfragen'));
+ assert.match(await page.locator('#world-loading-transfer-files').textContent(),/monitor-fixture.glb/);
+ assert.match(await page.locator('#world-loading-transfer-rate').textContent(),/inkl. Cache/);
+ await page.evaluate(async()=>{
+  const h=globalThis.preloadTest;h.stopMonitored();await h.monitored;
+  h.modelStats[0]={pendingCount:1,pending:[{file:'prop-workbench-png.glb',stage:'GLB-Dekodierung'}]};
+  h.overlay.update({phase:'Originalmodelle werden vorbereitet',ratio:.5});
+ });
+ await page.waitForFunction(()=>document.getElementById('world-loading-transfer-models').textContent.includes('GLB-Dekodierung')&&document.getElementById('world-loading-transfer-summary').textContent.includes('0 aktive Anfragen'));
+ assert.equal(await visible('#world-loading-transfers'),true);
+ await page.evaluate(()=>globalThis.preloadTest.overlay.close());
+ assert.equal(await visible('#world-loading-transfers'),false);
  // Cancel via the actual overlay button while a real response body is pending.
  await page.evaluate(plan=>{
   const h=globalThis.preloadTest;h.cancelLoader=new h.module.WorldPreloader();h.cancelResult=null;h.cancelProgress=[];h.cancelClicks=0;
