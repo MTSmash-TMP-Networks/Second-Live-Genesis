@@ -2,8 +2,8 @@
 // and normal HTTP cache. Only the renderer owns decoded/GPU model resources.
 const MiB=1024*1024;
 export const WORLD_PRELOAD_LIMITS=Object.freeze({radius:55});
-const PREFIX='/assets/polyhaven/';
-const manifestPaths=Object.freeze({service:PREFIX+'service-models/manifest.json',world:PREFIX+'world-models/manifest.json',vehicles:PREFIX+'vehicles/manifest.json',premium:PREFIX+'premium-vehicles/manifest.json',nature:PREFIX+'nature/manifest.json'});
+const PREFIX='/assets/polyhaven/',AVATARS='/assets/avatars/data/';
+const manifestPaths=Object.freeze({service:PREFIX+'service-models/manifest.json',world:PREFIX+'world-models/manifest.json',vehicles:PREFIX+'vehicles/manifest.json',premium:PREFIX+'premium-vehicles/manifest.json',nature:PREFIX+'nature/manifest.json',residential:PREFIX+'residential/manifest.json',vegetation:PREFIX+'vegetation/manifest.json',avatars:'/engine/rocketbox_manifest.json',playerAvatars:'/engine/player_avatar_manifest.json',npcOverrides:'/assets/avatars/data/npc-overrides.json'});
 export function abortError(){return new DOMException('Laden abgebrochen','AbortError');}
 export function checkAbort(signal){if(signal?.aborted)throw signal.reason?.name==='AbortError'?signal.reason:abortError();}
 export function nextPaint(signal){
@@ -32,25 +32,23 @@ export function boundsDistance(bounds,position){
 }
 const positionDistance=(p,q)=>finitePosition(p)?Math.hypot(p[0]-q[0],p[2]-q[2]):Infinity;
 export function localAssetURL(value){
- if(typeof value!=='string'||!value.startsWith(PREFIX)||/[\\\u0000-\u0020]/.test(value)||value.includes('..')||value.includes('#'))return null;
+ if(typeof value!=='string'||!(value.startsWith(PREFIX)||value.startsWith(AVATARS))||/[\\\u0000-\u0020]/.test(value)||value.includes('..')||value.includes('#'))return null;
  const url=new URL(value,'https://second-live.invalid');
- return url.origin==='https://second-live.invalid'&&url.pathname.startsWith(PREFIX)?url.pathname+url.search:null;
+ return url.origin==='https://second-live.invalid'&&(url.pathname.startsWith(PREFIX)||url.pathname.startsWith(AVATARS))?url.pathname+url.search:null;
 }
 function modelRecord(manifest,file){return (manifest?.files||[]).find(e=>e.file===file);}
 function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>boundsDistance(p.bounds,spawn)<=radius)||positionDistance(station?.origin,spawn)<=radius;}
-// A Free World entry must not depend on every distant actor/model being
-// decoded and uploaded. Always use the local start radius, regardless of
-// device memory or GPU texture compression; the live scene streams originals
-// using its existing distance budgets. Explicit full-map plans remain useful
-// for diagnostics, not the normal hotel -> world transition.
-export function foregroundPreloadOptions(){return {};}
-export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_LIMITS.radius,publicRadius=fullWorld?430:radius}={}){
+// Warm the complete public world on disk, but use the normal draw radius for
+// decoded actors and GPU uploads. An explicit diagnostic fullWorld pass is
+// independent of this production loading gate.
+export function foregroundPreloadOptions(){return {completeWorld:true,radius:125};}
+export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,radius=WORLD_PRELOAD_LIMITS.radius,publicRadius=completeWorld?Infinity:fullWorld?430:radius}={}){
  const spawn=finitePosition(snapshot?.spawn)?snapshot.spawn:[0,0,146],service=new Set(),world=new Set(),cars=[];
- if(stationNear(snapshot?.serviceStation,spawn,publicRadius)){service.add('fuel');service.add('workshop');}
- if(stationNear(snapshot?.hospital,spawn,publicRadius))service.add('hospital');
- if(positionDistance(snapshot?.towTruck?.position,spawn)<=publicRadius)service.add('tow-truck');
- if(positionDistance(snapshot?.ambulance?.position,spawn)<=publicRadius)service.add('ambulance');
- for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=publicRadius&&/^(house-[ab]|shop-[ab])$/.test(row.modelKey||''))world.add(row.modelKey);
+ if(snapshot?.serviceStation&&stationNear(snapshot.serviceStation,spawn,publicRadius)){service.add('fuel');service.add('workshop');}
+ if(snapshot?.hospital&&stationNear(snapshot.hospital,spawn,publicRadius))service.add('hospital');
+ if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=publicRadius)service.add('tow-truck');
+ if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=publicRadius)service.add('ambulance');
+ for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=publicRadius&&(completeWorld?/^(house-[ab]|shop-[ab]|residence-(deck|terrace|concept))$/:/^(house-[ab]|shop-[ab])$/).test(row.modelKey||''))world.add(row.modelKey);
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
@@ -63,7 +61,7 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,radius=WORLD_PRELOAD_L
   if(!/^[a-z][a-z-]+$/.test(model)||cars.some(r=>r.model===model))continue;
   cars.push({model,premium:!['sedan','hatchback','suv','taxi'].includes(model)});
  }
- return {spawn,radius,publicRadius,fullWorld,service:[...service],world:[...world],cars};
+ return {spawn,radius,publicRadius,fullWorld,completeWorld,service:[...service],world:[...world],cars};
 }
 export function buildWorldAssetPlan(snapshot,manifests,options={}){
  const needs=worldAssetNeeds(snapshot,options),assets=[],seen=new Set();
@@ -81,15 +79,47 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
  };
  for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',needs.world,'world-models']])for(const key of keys){
   const local=key==='ambulance'&&type==='service'&&manifests.service?.medical?.silverado;
-  const file=key+'-png.glb',e=local?.file==='silverado.glb'?local:modelRecord(manifests[type],file);
+  const residential=key.startsWith('residence-'),manifest=residential?manifests.residential:manifests[type];
+  const file=key+'-png.glb',e=local?.file==='silverado.glb'?local:modelRecord(manifest,file);
   if(!e)throw Error('Originalmodell fehlt im Build: '+key);
-  addModel(folder,manifests[type],e,key,type==='service'?0:2);
+  addModel(residential?'residential':folder,manifest,e,key,type==='service'?0:2);
  }
  for(const {model,premium} of needs.cars){
   const manifest=manifests[premium?'premium':'vehicles'];
   const e=modelRecord(manifest,model+'-lod1-png.glb')||modelRecord(manifest,model+'-lod0-png.glb');
   if(!e)throw Error('Fahrzeugmodell fehlt im Build: '+model);
   addModel(premium?'premium-vehicles':'vehicles',manifest,e,model,1);
+  if(needs.completeWorld)for(const level of [0,1,2]){const r=modelRecord(manifest,model+'-lod'+level+'-png.glb');if(r)addModel(premium?'premium-vehicles':'vehicles',manifest,r,model+' · LOD '+level,1);}
+ }
+ if(needs.completeWorld){
+  // Furniture, construction parts and hospital modules share the world
+  // manifest. Download their originals once, before the first movement.
+  for(const record of manifests.world?.files||[])if(/^(prop-|hospital-|construction-).*?-png\.glb$/.test(record.file))addModel('world-models',manifests.world,record,record.file,2);
+  if(snapshot.scenery?.some(r=>r.modelKey==='football-field')){
+   const record=modelRecord(manifests.residential,'football-field-png.glb');
+   if(!record)throw Error('Originalmodell fehlt im Build: Fußballplatz');
+   addModel('residential',manifests.residential,record,'Fußballplatz',2);
+  }
+  if(snapshot.scenery?.some(r=>r.kind==='beach'))for(const file of ['tiki-bar.glb?v=bae1973c678a','lounger.glb?v=38c3f339f1e7','umbrella.glb?v=a6e0fb69f0b3'])add(PREFIX+'beach/'+file,null,'Strand · '+file.split('?')[0],2);
+  if(snapshot.vehicles?.some(r=>r.publicBus))add(PREFIX+'vehicles/school-bus.glb?v=59f9c1f65806',null,'Schulbus',1);
+  // These two pinned files are delivered directly by Docker/Debian, outside
+  // the generated vehicle manifest.
+  if(snapshot.vehicles?.some(r=>r.kind==='tank')){
+   add(PREFIX+'vehicles/titan-lod0.glb?v=60eea077963e',3716704,'TITAN · LOD 0',1);
+   add(PREFIX+'vehicles/titan-lod1.glb?v=37e17e4f3271',844744,'TITAN · LOD 1',1);
+  }
+  for(const [kind,version] of Object.entries({pizzeria:'a51cd6e71c61',tree:'9bf432c8aea5',props:'38e4e41077bb'}))
+   if(snapshot.terrain?.harbor?.models?.includes(kind))add(PREFIX+'harbor/'+kind+'.glb?v='+version,null,'Hafen · '+kind,2);
+  const vegetation=manifests.vegetation;
+  for(const path of Object.values(vegetation?.models||{})){
+   const record=(vegetation.files||[]).find(f=>PREFIX+'vegetation/'+f.file===path);
+   if(record)addModel('vegetation',vegetation,record,'Vegetation · '+record.file,3);
+   else add(path,null,'Vegetationsmodell',3);
+  }
+  for(const record of [...(manifests.avatars?.models||[]),...(manifests.playerAvatars?.models||[]),...(manifests.npcOverrides?.models||[])]){
+   if(!/^[a-zA-Z0-9_-]+\.glb$/.test(record.file||'')||!Number.isSafeInteger(record.size)||record.size<=0)continue;
+   add(AVATARS+record.file+'?v='+(record.sha256?.slice(0,16)||'0.12.0'),record.size,'Person · '+record.file,1);
+  }
  }
  const nature=manifests.nature;
  for(const key of ['grass','forest','rock','path','bark']){
@@ -192,23 +222,25 @@ export function fetchHotelPreview({revision=-1,...options}={}){
 }
 export class WorldPreloader{
  constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false}={}){this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
- async plan(snapshot,{signal,fullWorld=false,publicRadius}={}){
-  const selection={fullWorld,publicRadius};
+ async plan(snapshot,{signal,fullWorld=false,completeWorld=false,publicRadius,radius}={}){
+  const selection={fullWorld,completeWorld,publicRadius,radius};
   const needs=worldAssetNeeds(snapshot,selection),kinds=['nature'];
   if(needs.service.length)kinds.push('service');if(needs.world.length)kinds.push('world');
   if(needs.cars.some(c=>c.premium))kinds.push('premium');if(needs.cars.some(c=>!c.premium))kinds.push('vehicles');
+  if(completeWorld)for(const kind of ['world','residential','vehicles','vegetation','avatars','playerAvatars','npcOverrides'])if(!kinds.includes(kind))kinds.push(kind);
   const manifests={};
   // Small manifests are revalidated for every preparation. Cache warming
   // uses exactly the URL later requested by the existing model loaders.
   await Promise.all(kinds.map(async kind=>{
    checkAbort(signal);const watch=activityWatch(signal,this.inactivityMs,'Asset-Verzeichnis '+kind);
    try{const r=await this.fetcher(manifestPaths[kind],{credentials:'same-origin',cache:'no-store',signal:watch.signal});watch.touch();
+    if(kind==='npcOverrides'&&r.status===404)return;
     if(!r.ok)throw Error('Asset-Verzeichnis nicht erreichbar: '+kind+' (HTTP '+r.status+')');manifests[kind]=await r.json();checkAbort(watch.signal);
    }catch(error){throw watch.error(error);}finally{watch.stop();}
   }));
   return buildWorldAssetPlan(snapshot,manifests,{...selection,preferCompressed:this.preferCompressed()});
  }
- async download(plan,{signal,onProgress=()=>{},background=false}={}){
+ async download(plan,{signal,onProgress=()=>{},background=false,completeWorld=false}={}){
   checkAbort(signal);
   const controller=new AbortController(),cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});
   // A shared asset may be referenced by several nearby objects. Download it
@@ -216,7 +248,7 @@ export class WorldPreloader{
   plan=[...new Map(plan.map(asset=>[asset.url,asset])).values()];
   const progress=plan.map(a=>({loaded:0,total:a.bytes,done:false,cached:false}));let lastReport=-Infinity;
   const report=(force=false)=>{
-   const now=performance.now();if(background&&!force&&now-lastReport<250)return;lastReport=now;
+   const now=performance.now();if(!force&&now-lastReport<250)return;lastReport=now;
    const known=progress.every(p=>Number.isFinite(p.total)&&p.total>0),done=progress.filter(p=>p.done).length;
    const loaded=progress.reduce((n,p)=>n+p.loaded,0),total=known?progress.reduce((n,p)=>n+p.total,0):null,cachedFiles=progress.filter(p=>p.done&&p.cached).length;
    onProgress({phase:'download',completed:done,files:plan.length,loaded,total,ratio:!plan.length?1:known?Math.min(1,loaded/total):done/plan.length,bytesKnown:known,cachedFiles});
@@ -256,7 +288,11 @@ export class WorldPreloader{
   try{
    // Submit each unique request immediately. The browser/HTTP transport
    // negotiates the available connections; this never decodes GPU models.
-   const jobs=plan.map((_,index)=>worker(index));
+   // A complete city contains far more files than the start-area plan.
+   // Keep HTTP transfers busy without arming idle timers for queued requests.
+   // No byte-rate cap or total download ceiling.
+   let cursor=0;
+   const jobs=completeWorld?Array.from({length:Math.min(12,plan.length)},async()=>{while(cursor<plan.length)await worker(cursor++);}):plan.map((_,index)=>worker(index));
    await Promise.all(jobs.map(p=>p.catch(e=>{controller.abort();throw e;})));
   }finally{signal?.removeEventListener('abort',cancel);}
  }

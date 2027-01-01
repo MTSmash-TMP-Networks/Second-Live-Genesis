@@ -254,14 +254,14 @@ export class PublicParks {
   this.applyImpacts();
   this.beachReady=Promise.all(pending);
  }
- updateFootballRange(player,radius){
+ updateFootballRange(player,radius,force=false){
   const entry=this.footballGroup;
   if(!entry||typeof window==='undefined')return;
   const [b,s]=entry.row.bounds;
   const distance=Math.hypot(Math.max(b[0]-player.x,0,player.x-b[0]-s[0]),Math.max(b[2]-player.z,0,player.z-b[2]-s[2]));
   entry.group.visible=distance<radius;
-  if(entry.installed||entry.loading||(entry.retryAt||0)>performance.now()||distance>Math.min(radius+20,100))return;
-  entry.loading=true;
+  if(entry.installed||entry.loading||(entry.retryAt||0)>performance.now()||(!force&&distance>Math.min(radius+20,100)))return;
+  entry.loading=true;entry.error=null;
   this.footballAsset??=(async()=>{
    const base='/assets/polyhaven/residential/';
    const response=await fetch(base+'manifest.json',{cache:'no-store'});
@@ -286,7 +286,7 @@ export class PublicParks {
   }).catch(error=>{
    console.warn('Football field could not load',error);
    // Do not issue another download from every render frame.
-   entry.loading=false;entry.failures=(entry.failures||0)+1;entry.retryAt=performance.now()+Math.min(60000,3000*2**Math.min(entry.failures-1,5));this.footballAsset=null;
+   entry.loading=false;entry.error=String(error.message||error);entry.failures=(entry.failures||0)+1;entry.retryAt=performance.now()+Math.min(60000,3000*2**Math.min(entry.failures-1,5));this.footballAsset=null;
   });
  }
  barSign(group,bar){

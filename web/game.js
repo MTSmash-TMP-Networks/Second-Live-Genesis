@@ -2262,14 +2262,22 @@ async function prepareFreeWorld(hall){
   try{
    worldLoading.update({phase:'Startbereich wird ermittelt',detail:'Die Hotelsitzung bleibt verbunden.'});
    await nextPaint(controller.signal);
-   const snapshot=await prepareWorldSnapshot(hall,controller.signal,p=>worldLoading.update(p));
+   let snapshot=await prepareWorldSnapshot(hall,controller.signal,p=>worldLoading.update(p));
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    const selection=foregroundPreloadOptions(mobile,navigator,modelTextureStats().enabled);
-   const needs=worldAssetNeeds(snapshot,selection),fullWorld=needs.fullWorld;
+   let needs=worldAssetNeeds(snapshot,selection);const fullWorld=needs.fullWorld;worldPreparation.completeWorld=needs.completeWorld;
    const plan=await worldPreloader.plan(snapshot,{signal:controller.signal,...selection});
-   await worldPreloader.download(plan,{signal:controller.signal,onProgress:p=>worldLoading.download(p)});
+   await worldPreloader.download(plan,{signal:controller.signal,completeWorld:needs.completeWorld,onProgress:p=>worldLoading.download(p)});
+   if(needs.completeWorld){
+    worldLoading.update({phase:'Aktuelle Welt wird abgeglichen',detail:'Neue Objekte und aktuelle NPC-Positionen werden übernommen.'});
+    snapshot=await prepareWorldSnapshot(hall,controller.signal,p=>worldLoading.update(p));
+    needs=worldAssetNeeds(snapshot,selection);
+    const previous=new Set(plan.map(a=>a.url));
+    const extra=(await worldPreloader.plan(snapshot,{signal:controller.signal,...selection})).filter(a=>!previous.has(a.url));
+    if(extra.length)await worldPreloader.download(extra,{signal:controller.signal,completeWorld:true,onProgress:p=>worldLoading.download(p)});
+   }
    checkAbort(controller.signal);worldPreparation.phase='graphics';
-   worldLoading.update({phase:fullWorld?'Free World wird aufgebaut':'Startbereich wird aufgebaut',detail:fullWorld?'Originalmodelle der gesamten Welt vorbereiten':'Originalmodelle und Spielwelt vorbereiten'});
+   worldLoading.update({phase:'Free World wird aufgebaut',detail:'Gebäude, Fahrzeuge, Personen und Spielwelt werden vorbereitet'});
    await nextPaint(controller.signal);
    await renderer.waitForWorldPreparation(controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
@@ -2319,8 +2327,19 @@ async function enterFreeWorld(){
   freeState={lease:result.lease,life:0,blocks:[],peers:[],scenery:[],npcs:[],npcShots:new Map(),textures:[],revision:-1,online:1,hp:100,score:0,lastOK:performance.now(),pending:null,editing:false};
   freeHeld=null;freeSize=2;freeShape='cube';freeTexture=null;freeModelSource=null;freeLibrary=[];freeLibraryKey='';freeHintUntil=performance.now()+4000;freeNoticeUntil=0;freeLastNotice='';document.body.classList.remove('free-armed');
   document.body.classList.add('free-playing');$('free-hud').hidden=false;
-  applyFreeSnapshot(freeState,result,true);audio.play('door');$('notice').textContent='Willkommen in der Free World';
-  void freeView.village.loadModels();
+  applyFreeSnapshot(freeState,result,true);
+  // A slow first download may span an NPC shift change or another player's
+  // arrival. Keep the overlay until the actual joined scene is reconciled.
+  // Never send a second enter; the server grants a 150 s initial lease.
+  if(worldPreparation.completeWorld){
+   const snapshot={...result,spawn:result.position};
+   const needs=worldAssetNeeds(snapshot,foregroundPreloadOptions());
+   void freeView.village.loadModels(needs.world);
+   worldLoading.update({phase:'Aktuelle Spielwelt wird fertiggestellt',detail:'Letzte Änderungen seit der Vorbereitung'});
+   await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:result.blocks,signal:worldPreparation.controller.signal,maxWaitMs:90000,onProgress:p=>worldLoading.update(p)});
+   freeState.lastOK=performance.now();
+  }
+  audio.play('door');$('notice').textContent='Willkommen in der Free World';
  }catch(e){
   $('notice').textContent=e.name==='AbortError'?'Weltwechsel abgebrochen. Du bleibst im Hotel.':e.message||'Free World nicht erreichbar';
   if(joined||e.entryCommitted)recoverWorldTransition('Der Weltwechsel wurde bestätigt. Die Ansicht wird neu aufgebaut.');
@@ -4030,7 +4049,7 @@ let frameLimit=-1;
 function frame(now,xrFrame){
   // The branded overlay is animated by CSS. Yield WebGL completely while
   // the existing scene uploads/compiles; the corridor heartbeat is separate.
-  if(!started&&!studioOpen||worldTransitionRecovery||worldPreparation?.phase==='graphics'||tacticalLoading){framePacer.reset();return;}
+  if(!started&&!studioOpen||worldTransitionRecovery||(worldPreparation?.phase==='graphics'||worldPreparation?.phase==='joining'&&freeState)||tacticalLoading){framePacer.reset();return;}
   const policy=presentationPolicy({hidden:document.hidden,focused:document.hasFocus(),playing:canPlay(true),studio:studioOpen,vr:!!renderer.xrMode?.active,limit:frameLimit});
   const oldMode=framePacer.mode,oldRate=framePacer.limit;
   if(!framePacer.allow(now,policy.mode,policy.rate))return;

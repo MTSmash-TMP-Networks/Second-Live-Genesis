@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.11
+
+- Vollständige öffentliche Free-World-Dateivorbereitung vor dem Beitritt: entfernte Originalgebäude, LODs, Personen, Sportplatz, Hafen, Baustelle und Möbel.
+- Strikter Bereitschaftstest für Originale im sichtbaren Startbereich inklusive Fahrzeuginsassen; erneuter Abgleich der laufenden Welt vor und nach dem Beitritt.
+- Keine globale GPU-Residenz; begrenzte parallele aktive Transfers ohne Bandbreitenlimit und vorhandene Cache-/Renderingbudgets bleiben erhalten.
+
 ## 0.17.10
 
 - Persistenter Feuerwachen-Standort; erweiterte, kollisionsgeprüfte Standortwahl auf beiden Straßenseiten.

@@ -91,7 +91,7 @@ function disposeScene(scene){
 const versions={pizzeria:'a51cd6e71c61',tree:'9bf432c8aea5',props:'38e4e41077bb'};
 export function harborDetails(group,slots,models,snow){
  const loader=new GLTFLoader(),sets=[];
- let stopped=false,loading=null;
+ let stopped=false,loading=null;const errors=[];
  const impacts=new CurvedImpacts();
  function refresh(entry){
   if(entry.kind==='pizzeria'){
@@ -181,16 +181,20 @@ export function harborDetails(group,slots,models,snow){
   refresh(entry);
   sets.push(entry);root.visible=false;group.add(root);
  }
- function update(day,p){
-  const dist=Math.hypot(p.x-slots.site.x,p.z-slots.site.z);
-  if(!loading&&dist<125){
+ function prepare(){
+  if(!loading){
    loading=(async()=>{
     for(const key of Object.keys(versions)){
      if(stopped||!models.includes(key))continue;
-     try{await load(key);}catch(err){if(!stopped)console.warn('Hafenmodell',key,err.message);}
+     try{await load(key);}catch(err){if(!stopped){errors.push(key+': '+err.message);console.warn('Hafenmodell',key,err.message);}}
     }
    })();
   }
+  return loading.then(()=>{if(errors.length)throw Error(errors.join('; '));});
+ }
+ function update(day,p){
+  const dist=Math.hypot(p.x-slots.site.x,p.z-slots.site.z);
+  if(!loading&&dist<125)void prepare().catch(()=>{});
   for(const entry of sets){
    const far=dist>(entry.kind==='pizzeria'?110:68)+(entry.distant?0:8);
    if(entry.distant!==far){
@@ -206,7 +210,7 @@ export function harborDetails(group,slots,models,snow){
    }
   }
  }
- return {update,setDamage(){for(const entry of sets)refresh(entry);},get ready(){return loading;},dispose(){
+ return {update,prepare,setDamage(){for(const entry of sets)refresh(entry);},get ready(){return loading;},dispose(){
   stopped=true;controller.abort();impacts.clear();for(const {root} of sets)disposeScene(root);sets.length=0;
  }};
 }

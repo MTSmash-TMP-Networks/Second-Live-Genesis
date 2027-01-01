@@ -835,10 +835,10 @@ export class FreeWorldView{
   this.traffic.performance=profile;this.nature.performance=profile;this.weather.performance=profile;
   this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
  }
- async prepareSpawn({position=layout.spawn,needs,blocks=[],signal,onProgress=()=>{}}={}){
+ async prepareSpawn({position=layout.spawn,needs,blocks=[],signal,maxWaitMs,onProgress=()=>{}}={}){
   // Both entry modes share the live scene and existing template owners.
   // Private models and textures always use the local radius.
-  const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55,fullWorld=!!needs?.fullWorld;
+  const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55,fullWorld=!!needs?.fullWorld,completeWorld=!!needs?.completeWorld;
   const aborted=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
   const tasks=[],observe=(label,status,error,retryable=false,streamable=false)=>tasks.push({label,status,error,retryable,streamable});
   const promise=(label,job)=>{const entry={value:'loading',error:null};Promise.resolve(job).then(()=>entry.value='ready',e=>{entry.value='error';entry.error=e;});observe(label,()=>entry.value,()=>entry.error);};
@@ -856,9 +856,9 @@ export class FreeWorldView{
   const distance=a=>Math.hypot(a.row.position[0]-player.x,a.row.position[2]-player.z);
   const carNames=new Set((needs?.cars||[]).map(c=>c.model));
   const publicRadius=needs?.publicRadius??radius;
-  const cars=[...this.traffic.cars.values()].filter(a=>a.row.kind!=='tank'&&distance(a)<=publicRadius&&
-   (carNames.has(a.row.assetModel||a.row.kind)||(fullWorld&&a.row.kind==='excavator')))
-   .sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld?Infinity:3);
+  const cars=[...this.traffic.cars.values()].filter(a=>(completeWorld||a.row.kind!=='tank')&&distance(a)<=(completeWorld?this.performance.carRadius:publicRadius)&&
+   (carNames.has(a.row.assetModel||a.row.kind)||((fullWorld||completeWorld)&&a.row.kind==='excavator')||(completeWorld&&a.row.kind==='tank')))
+   .sort((a,b)=>distance(a)-distance(b)).slice(0,fullWorld||completeWorld?Infinity:3);
   // Normal traffic uses LOD1. Keep a better original when it is resident.
   // The separately delivered TITAN must never hold up world entry.
   // The live distance scheduler loads its real model on approach, including
@@ -871,11 +871,33 @@ export class FreeWorldView{
   // Existing shared avatars are promoted in place. The normal distance
   // scheduler retains all other actors and continues streaming after entry.
   const actorDistance=a=>Math.hypot(a.g.position.x-player.x,a.g.position.z-player.z);
-  const actors=[...this.peers.values()].filter(a=>!a.target.dead&&
+  const actors=completeWorld?selectDetailedActors([...this.peers.values()],player,this.performance):[...this.peers.values()].filter(a=>!a.target.dead&&
    ((fullWorld&&a.target.slot<0)||actorDistance(a)<=24))
    .sort((a,b)=>actorDistance(a)-actorDistance(b)).slice(0,fullWorld?43:2);
-  if(fullWorld&&this.village.constructionRow)observe('Baustelle',()=>this.village.modelStatus.construction,()=>this.village.modelErrors.construction);
-  for(const a of actors)observe(fullWorld?'Person in der Welt':'Person im Startbereich',()=>foregroundAvatarStatus(a),()=>a.g.userData.realisticError,false,true);
+  if((fullWorld||completeWorld)&&this.village.constructionRow)observe('Baustelle',()=>this.village.modelStatus.construction,()=>this.village.modelErrors.construction);
+  if(completeWorld){
+   const parks=this.village.parks;
+   const harbor=this.harbor?.userData.details;if(harbor)promise('Hafenmodelle',harbor.prepare());
+   const interiorReady=root=>{const u=root?.userData;if(!u)return;if(u.modelError)throw Error(u.modelError);return u.interiorReady||u.hospitalReady;};
+   for(const view of [this.traffic.service,this.traffic.medical]){
+    for(const root of [...(view?.interiorModules?.values()||[]),...[...(view?.partMeshes?.values()||[])].map(p=>p.mesh)]){
+     const job=interiorReady(root);if(job)promise(root.name,job.then(()=>{if(root.userData.modelError)throw Error(root.userData.modelError);}));
+    }
+   }
+   if(parks.footballGroup){
+    parks.updateFootballRange(player,this.viewRange?.radius||radius,true);
+    observe('Fußballplatz',()=>parks.footballGroup?.installed?'ready':parks.footballGroup?.error?'error':'loading',()=>parks.footballGroup?.error);
+   }
+   promise('Strandausstattung',parks.beachReady.then(()=>{
+    for(const [name,asset] of parks.beachModels)if(!asset.model)throw Error('Strandmodell fehlt: '+name);
+   }));
+   // The bus's native rig owns the asynchronous visual model.
+   for(const a of this.traffic.cars.values())if(a.model?.publicShuttle&&a.model.ready)
+    promise('Schulbus',a.model.ready.then(ok=>{if(!ok)throw Error('Schulbusmodell konnte nicht geladen werden');}));
+  }
+  for(const a of actors)observe(fullWorld||completeWorld?'Original-Personenmodell':'Person im Startbereich',
+   ()=>completeWorld?a.g.userData.realisticStatus==='ready'?'ready':a.g.userData.realisticStatus==='fallback'?'error':'loading':foregroundAvatarStatus(a),
+   ()=>a.g.userData.realisticError,false,!completeWorld);
   for(const [id,e] of this.models.entries){
    const block=this.modelRefs.get(id);if(!block)continue;const {p,s}=freeBounds(block);
    if(Math.hypot(Math.max(0,Math.abs(p[0]-player.x)-s[0]/2),Math.max(0,Math.abs(p[2]-player.z)-s[2]/2))<=radius){
@@ -893,15 +915,23 @@ export class FreeWorldView{
    const job=this.textureJobs.get(key);job?.promise.finally(()=>signal?.removeEventListener('abort',cancel)).catch(()=>{});
    observe('Eigene Blocktextur',()=>this.textureJobs.get(key)?.status||'error',()=>this.textureJobs.get(key)?.error||'Textur nicht verfügbar',true);
   }
-  const started=performance.now();let essentialReadyAt=null;
+  const started=performance.now(),observedInteriors=new Set();let essentialReadyAt=null;
   while(true){
    aborted();const now=performance.now();
    const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
    if(failed){const error=Error(failed.label+': '+(failed.error()||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable;throw error;}
    const isReady=t=>String(t.status()).startsWith('ready')||t.status()==='legacy';
+   if(completeWorld){
+    // Houses create their furniture only after the facade has been installed.
+    for(const {root} of this.village.interior?.entries?.values()||[]){
+     const u=root.userData;if(!u.interiorReady||observedInteriors.has(root))continue;
+     // Register by root, not by asset: each clone must have landed.
+     observedInteriors.add(root);promise(root.name,u.interiorReady.then(()=>{if(u.modelError)throw Error(u.modelError);}));
+    }
+   }
    const pending=tasks.filter(t=>!isReady(t)),ready=tasks.length-pending.length;
    const waiting=pending.find(t=>!t.streamable)||pending[0];
-   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld?' Komponenten in der Welt':' Komponenten im Startbereich')+(waiting?' · '+waiting.label:''),ratio:tasks.length?ready/tasks.length:1});
+   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld||completeWorld?' Komponenten der Welt':' Komponenten im Startbereich')+(waiting?' · '+waiting.label:''),ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
    // Continue after a bounded grace period once the actual world is safe.
    // Slow avatars keep their existing distance bodies and retry on demand.
@@ -912,7 +942,7 @@ export class FreeWorldView{
      onProgress({phase:'Welt bereit',detail:'Personenmodelle werden im Spiel weiter geladen',ratio:1});break;
     }
    }else essentialReadyAt=null;
-   if(now-started>(fullWorld?300000:120000))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
+   if(now-started>(maxWaitMs??(fullWorld||completeWorld?300000:120000)))throw Error('Die Grafikvorbereitung dauert zu lange. Bitte erneut versuchen.');
    const next=cars.find(a=>!carReady(a)&&!a.pending);if(next)this.traffic.load(next,1,true);
    const a=actors.find(a=>foregroundAvatarStatus(a)==='loading'&&a.g.userData.realisticStatus!=='loading'&&now>=(a.g.userData.realisticRetryAt||0));
    if(a)this.replacePeerDetail(a,true);
@@ -931,20 +961,22 @@ export class FreeWorldView{
   // clothing together during the first turn in traffic. Keep loading bounded
   // and cancellable. Distant or slow actors keep the normal streaming path.
   const cabins=[...this.traffic.cars.values()].filter(a=>a.driver||a.passenger)
-   .filter(a=>distance(a)<=30).sort((a,b)=>distance(a)-distance(b))
-   .flatMap(a=>[a.driver,a.passenger]).filter(Boolean).slice(0,3);
+   .filter(a=>distance(a)<=(completeWorld?Math.max(28,this.performance.driverRadius+4):30)).sort((a,b)=>distance(a)-distance(b))
+   .flatMap(a=>[a.driver,a.passenger]).filter(Boolean).slice(0,completeWorld?Infinity:3);
   if(cabins.length){
-   const until=performance.now()+6000;
+   const until=completeWorld?started+(maxWaitMs??300000):performance.now()+6000;
    for(const [i,g] of cabins.entries()){
-    if(performance.now()>=until)break;
+    if(performance.now()>=until){if(completeWorld)throw Error('Fahrzeuginsassen noch nicht vollständig vorbereitet.');break;}
     aborted();
     const u=g.userData;
-    if(u.disposed||u.realistic||u.realisticStatus==='fallback')continue;
+    if(u.disposed||u.realistic)continue;
+    if(u.realisticStatus==='fallback'){if(completeWorld)throw Error(u.realisticError||'Fahrzeuginsasse konnte nicht geladen werden.');continue;}
     onProgress({phase:'Fahrzeuginsassen werden vorbereitet',detail:(i+1)+' / '+cabins.length,ratio:i/cabins.length});
     if(u.realisticStatus!=='loading')prepareRealistic(g,u.character,CHARACTER_OPTIONS);
     while(u.realisticStatus==='loading'&&!u.disposed&&performance.now()<until){
      await new Promise(resolve=>setTimeout(resolve,30));aborted();
     }
+    if(completeWorld&&!u.disposed&&u.realisticStatus!=='ready'&&!u.realistic)throw Error(u.realisticError||'Fahrzeuginsasse konnte nicht vollständig geladen werden.');
    }
    // Seat fitting is sliced over frames. A partially fitted driver is
    // invisible to the six-direction shader pass, even with its GLB ready.

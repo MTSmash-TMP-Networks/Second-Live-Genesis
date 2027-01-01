@@ -138,6 +138,29 @@ try{
  assert.equal(warm.completed,normalAssets.length);assert.deepEqual(warm.urls,cold.plan.map(row=>row.url));
  for(const file of normalAssets)assert.equal(file.requests,1,'A second preloader must read '+file.path+' from the native HTTP cache');
  assert.ok([...manifestHits.values()].every(hits=>hits===2),'Manifests must still be refreshed for a new plan');
+ // The new foreground profile must include map-wide originals and avatars,
+ // and the subsequent pass should hit HTTP cache even when the map is larger.
+ const distantVilla=asset(prefix+'residential/residence-concept-png.glb',modelBytes('villa'));
+ const pitch=asset(prefix+'residential/football-field-png.glb',modelBytes('football'));
+ const avatar=asset('/assets/avatars/data/ryan_smart.glb',modelBytes('avatar'));
+ const bus=asset(prefix+'vehicles/school-bus.glb',modelBytes('bus'));
+ manifests.set(prefix+'world-models/manifest.json',{files:[]});
+ manifests.set(prefix+'residential/manifest.json',{files:[record(distantVilla),record(pitch)]});
+ manifests.set(prefix+'vegetation/manifest.json',{models:{},files:[]});
+ manifests.set('/engine/rocketbox_manifest.json',{models:[{file:'ryan_smart.glb',size:avatar.body.length}]});
+ manifests.set('/engine/player_avatar_manifest.json',{models:[]});
+ manifests.set('/assets/avatars/data/npc-overrides.json',{models:[]});
+ const whole={...snapshot,scenery:[{kind:'house',modelKey:'residence-concept',bounds:[[900,0,900],[20,10,20]]},{kind:'park',modelKey:'football-field',bounds:[[1200,0,1200],[100,1,70]]}]};
+ const prepared=await page.evaluate(async snapshot=>{
+  const h=globalThis.preloadTest,p=new h.module.WorldPreloader(),options=h.module.foregroundPreloadOptions();
+  const plan=await p.plan(snapshot,options);await p.download(plan,options);await p.download(plan,options);
+  return {urls:plan.map(x=>x.url),count:p.completed.size};
+ },whole);
+ for(const file of [distantVilla,pitch,avatar,bus]){
+  assert.ok(prepared.urls.some(url=>url.startsWith(file.path+'?')),file.path);
+  assert.equal(file.requests,1,'Full-world source must be in the browser cache');
+ }
+ assert.equal(prepared.urls.length,prepared.count);
  const verified=await page.evaluate(async()=>Promise.all(globalThis.preloadTest.plan.map(async row=>{
   const r=await fetch(row.url,{cache:'no-cache'}),body=await r.arrayBuffer();
   return {ok:r.ok,bytes:body.byteLength,hash:[...new Uint8Array(await crypto.subtle.digest('SHA-256',body))].map(x=>x.toString(16).padStart(2,'0')).join('')};

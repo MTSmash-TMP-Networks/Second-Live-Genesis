@@ -116,6 +116,23 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
  assert.throws(()=>buildWorldAssetPlan({spawn:position,vehicles:[shuttle,{kind:'suv',assetModel:'luxury-suv',position}]},{}),
   /Fahrzeugmodell fehlt im Build: luxury-suv/);
 }
+// Production plan includes remote static models, original NPC source bytes,
+ // every vehicle LOD and the exact bus/football URLs but doesn't force a
+ // global GPU visibility pass.
+{
+ const whole={...snapshot,scenery:[...snapshot.scenery,{kind:'house',modelKey:'residence-concept',bounds:[[900,0,800],[12,8,12]]},{kind:'park',modelKey:'football-field',bounds:[[900,0,900],[100,1,70]]},{kind:'beach',bounds:[[1200,0,1200],[30,1,50]]}]};
+ const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},
+  world:{files:[...manifests.world.files,...records(['shop-b','construction-frame','prop-shelf'])]},
+  residential:{files:records(['residence-concept','football-field'])},
+  vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'taxi-lod1-png.glb',bytes:19},{file:'taxi-lod2-png.glb',bytes:20}]},
+  avatars:{models:[{file:'ryan_smart.glb',size:13017120}]},playerAvatars:{models:[{file:'player-jason.glb',size:99,sha256:'a'.repeat(64)}]},
+  npcOverrides:{models:[{file:'npc-01-aaaaaaaaaaaa.glb',size:77,sha256:'b'.repeat(64)}]}};
+ const opts=foregroundPreloadOptions(),all=worldAssetNeeds(whole,opts),assets=buildWorldAssetPlan(whole,full,opts);
+ assert.ok(all.world.includes('residence-concept'));
+ for(const path of ['residence-concept-png.glb','football-field-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','taxi-lod1-png.glb','taxi-lod2-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=0.12.0','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
+  assert.ok(assets.some(a=>a.url.includes(path)),path);
+ assert.equal(assets.length,new Set(assets.map(a=>a.url)).size);
+}
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
 for(const plan of [
  foregroundPreloadOptions(false,{deviceMemory:4}),
@@ -126,9 +143,9 @@ for(const plan of [
  foregroundPreloadOptions(false,{connection:{saveData:true}})
 ]){
  const local=worldAssetNeeds(outer,plan);
- assert.equal(local.publicRadius,55);assert.equal(local.fullWorld,false);
- assert.ok(!local.service.includes('hospital')&&!local.service.includes('ambulance'),'Remote services must never hold up normal world entry');
- assert.equal(local.radius,55,'Private block budget must remain bounded');
+ assert.equal(local.publicRadius,Infinity);assert.equal(local.fullWorld,false);assert.equal(local.completeWorld,true);
+ assert.ok(local.service.includes('hospital')&&local.service.includes('ambulance'),'Remote services must be prepared before entry');
+ assert.equal(local.radius,125,'Private block budget must remain bounded');
 }
 assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan stays small');
 assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
@@ -300,6 +317,19 @@ const prepareSource='(()=>{'+avatarStatusSource+';return ('+prepareBody+');})()'
  view.village.modelStatus.construction='error';view.village.modelErrors.construction='Construction unavailable';
  await assert.rejects(prepare.call(view,{position,needs}),/Construction unavailable/);
 }
+{
+ const actor={target:{slot:-1},g:{position:{x:1,z:0},userData:{realisticStatus:'loading'}}};
+ const football={installed:false},beach=deferred(),progress=[];
+ const view={performance:{carRadius:120},nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},
+  traffic:{cars:new Map(),step(){}},village:{updateRange(){},parks:{footballGroup:football,updateFootballRange(_p,_r,force){assert.equal(force,true);},beachReady:beach.promise,beachModels:new Map()}},
+  peers:new Map([[1,actor]]),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),updateSky(){},step(){}};
+ const prepare=new Function('selectDetailedActors','return ('+prepareSource+');')(a=>a);
+ let done=false;const loading=prepare.call(view,{position:[0,0,0],needs:{completeWorld:true},onProgress:p=>progress.push(p)}).then(()=>done=true);
+ await pause(5);beach.resolve();football.installed=true;await pause(100);assert.equal(done,false,'An actual pending NPC cannot pass the entry gate');
+ actor.g.userData.realisticStatus='ready';await loading;assert.equal(done,true);assert.equal(progress.at(-1).ratio,1);
+ actor.g.userData.realisticStatus='fallback';actor.g.userData.realisticError='Original NPC unavailable';
+ await assert.rejects(prepare.call(view,{position:[0,0,0],needs:{completeWorld:true}}),/Original NPC unavailable/);
+}
 const entrySource=between(game,'async function enterFreeWorld(){','async function leaveFreeWorld(){');
 const recoverySource=between(game,'function recoverWorldTransition(','async function enterFreeWorld(){');
 const hallEntrySource=between(game,'async function enterLobby(){','function openTacticalSelection(){');
@@ -333,7 +363,18 @@ function hallEntryContext(){
 }
 {
  const c=entryContext(),p=c.enter();await pause(0);assert.deepEqual(c.order,['prepare']);assert.equal(c.freeState,null);c.ready.resolve();await p;
- assert.deepEqual(c.order,['prepare','enter','snapshot','stream','close']);assert.equal(c.freeState.lease,'world');assert.equal(c.lobbyState,null);assert.equal(c.worldPreparation,null);assert.equal(c.lobbyTransition,false);
+ assert.deepEqual(c.order,['prepare','enter','snapshot','close']);assert.equal(c.freeState.lease,'world');assert.equal(c.lobbyState,null);assert.equal(c.worldPreparation,null);assert.equal(c.lobbyTransition,false);
+}
+{
+ const c=entryContext(),finalGate=deferred();
+ c.prepareFreeWorld=async hall=>{c.worldPreparation={hall,controller:new AbortController(),phase:'graphics',completeWorld:true};c.order.push('prepare');};
+ c.freeRequest=async()=>{c.order.push('enter');return {lease:'world',position:[0,0,0],blocks:[]};};
+ c.worldAssetNeeds=worldAssetNeeds;c.foregroundPreloadOptions=foregroundPreloadOptions;
+ c.freeView.prepareSpawn=async opts=>{assert.equal(opts.maxWaitMs,90000);c.order.push('final-assets');await finalGate.promise;};
+ const p=c.enter();await pause(0);
+ assert.deepEqual(c.order,['prepare','enter','snapshot','stream','final-assets']);assert.equal(c.lobbyTransition,true);
+ finalGate.resolve();await p;
+ assert.deepEqual(c.order,['prepare','enter','snapshot','stream','final-assets','close']);assert.equal(c.lobbyTransition,false);
 }
 {
  const c=entryContext(),p=c.enter();c.ready.reject(abortError());await p;
