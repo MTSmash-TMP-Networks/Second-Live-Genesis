@@ -174,6 +174,20 @@ try{
  }
  assert.equal(prepared.urls.length,prepared.count);
  for(const file of [bus,...premiumCars])assert.ok(file.bytesSent<file.body.length/5,'Gzip must reduce wire bytes without changing decoded sizes');
+ // A longer real HTTP/1.1 queue must finish every file without launching
+ // all requests at once. The browser, not the application, owns sockets.
+ const many=Array.from({length:36},(_,i)=>asset(prefix+'world-models/adaptive-'+i+'.glb',modelBytes('parallel-'+i,256),{noStore:true}));
+ peakActive=0;
+ const parallel=await page.evaluate(async plan=>{
+  const h=globalThis.preloadTest,p=new h.module.WorldPreloader(),events=[];let detail='';
+  h.overlay.open('Paralleltest');
+  await p.download(plan,{completeWorld:true,onProgress:r=>{events.push(r);h.overlay.download(r);if(r.parallel>0&&r.completed<r.files)detail=document.getElementById('world-loading-detail').textContent;}});
+  h.overlay.close();
+  return {count:p.completed.size,peak:Math.max(...events.map(r=>r.parallel||0)),detail};
+ },many.map(requestPlan));
+ assert.equal(parallel.count,many.length);assert.ok(parallel.peak>=6&&parallel.peak<=24);
+ assert.ok(peakActive>=2&&peakActive<=12);assert.match(parallel.detail,/parallele Anfragen/);
+ for(const file of many){assert.equal(file.requests,1);assert.equal(file.bytesSent,file.body.length);}
  const verified=await page.evaluate(async()=>Promise.all(globalThis.preloadTest.plan.map(async row=>{
   const r=await fetch(row.url,{cache:'no-cache'}),body=await r.arrayBuffer();
   return {ok:r.ok,bytes:body.byteLength,hash:[...new Uint8Array(await crypto.subtle.digest('SHA-256',body))].map(x=>x.toString(16).padStart(2,'0')).join('')};

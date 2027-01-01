@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.14
+
+- Adaptive parallele Free-World-Downloads (12–24 regulär, 6–12 bei langsamer Verbindung/Datensparmodus), mit Rücknahme erfolgloser Steigerungen und sichtbarer Anzahl offener Anfragen.
+- Keine Änderung am Modellumfang, an der Grafikqualität oder an Serverlimits.
+
 ## 0.17.13
 
 - Lossless, prebuilt gzip transport for public GLB assets on Docker and Debian. Serve only sidecars matched to original content; distinct representation ETags and Accept-Encoding negotiation; no live compression CPU cost.
