@@ -35,7 +35,7 @@ export function createOriginalInterior(item,origin=[0,0,0]){
  root.name='Original interior '+item.asset;root.userData.nativeInterior=true;
  root.position.set(b[0]+s[0]/2-origin[0],b[1]-origin[1],b[2]+s[2]/2-origin[2]);
  root.rotation.y=item.yaw||0;
- if(typeof window!=='undefined')originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
+ if(typeof window!=='undefined')root.userData.interiorReady=originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
  return root;
 }
 // Shared render batches are built once per original asset and reused by all

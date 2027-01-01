@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.10 · Dauerhafte Feuerwache**
+**V0.17.11 · Vollständige Weltvorbereitung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.11 – Vollständige Weltvorbereitung
+
+- Laden der öffentlichen Originalmodelle der gesamten Free World noch vor dem Betreten (auch entfernte Wohnhäuser, Fahrzeug-LOD-Dateien, Personen, Fußballplatz, Hafen und Einrichtung).
+- Der Ladebildschirm wartet auf Gebäude und sichtbare Original-NPCs statt Platzhalter als fertig zu melden. Aktuelle Weltdaten werden vor und nach dem Beitritt abgeglichen.
+- Download-Cache statt globaler GPU-Residenz: unveränderte Sicht-, LOD- und Speicherbudgets; eigene Uploads außerhalb des Startbereichs und später neu auftauchende Objekte werden weiterhin dynamisch verarbeitet.
 
 ## Neu in 0.17.10 – Dauerhafte Feuerwache
 
