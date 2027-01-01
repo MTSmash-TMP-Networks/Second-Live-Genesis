@@ -17,6 +17,7 @@ SURVEYS={
     'residence-terrace':dict(size=[8.9,8.98,9.3], plot=[-113.,17.], entry=[-2.90,3.16,.885,2.13]),
     'residence-concept':dict(size=[17.0,5.62,17.69], plot=[-7.,14.], entry=[0.,2.1,1.05,2.17], generatedDoor=True),
 }
+LEGACY_CONCEPT_HASH='6ad93b16dab6905cd1b283a2a0036695b7be51496dff4137a34c7f925b263f72'
 PITCH_CENTER=(-17.4,-52.)
 PITCH_SIZE=(51.2,32.0)
 def model_bounds(path):
@@ -129,6 +130,13 @@ def load_profiles(asset_root):
             print('Residential asset identity mismatch:',key,flush=True);continue
         if key=='football-field':
             result[key]={'nativeHash':r['sha256'],'fixtures':r['fixtures']};continue
+        # A native installation may still have the previous verified asset
+        # during an upgrade. Never apply the raised estate to the old model
+        # or use an unrecognised full estate with missing terrain metadata.
+        if key=='residence-concept' and not (r.get('estateGrade') and r.get('features')):
+            if digest!=LEGACY_CONCEPT_HASH:
+                print('Residential villa terrain metadata missing:',key,flush=True);continue
+            print('Residential villa upgrade pending: previous verified asset installed',flush=True)
         survey=SURVEYS[key]
         x,z,width,height=survey['entry']
         # Existing furniture IDs and interaction categories are used verbatim.
@@ -316,7 +324,7 @@ def load_profiles(asset_root):
                 {'floor':upper,'points':[[-1.5,-.65],[-3.4,-.65],[-3.4,-1.8]]},
                 {'floor':upper,'points':[[-1.5,-.65],[.87,-.35],[.87,.6],[2.5,.65]]},
                 {'floor':upper,'points':[[-1.5,-.65],[.87,-.90],[.87,-2.75],[2.0,-2.75]]}]
-        if key=='residence-concept':
+        if key=='residence-concept' and r.get('estateGrade') and r.get('features'):
             result[key]['estateGrade']=r['estateGrade']
             result[key]['estateFeatures']=r['features']
         if walk:result[key]['nativeWalk']=walk
@@ -353,7 +361,7 @@ def house_rows(profiles,terrain=None,occupied=(),saved=None):
     for i,key in enumerate(HOUSE_KEYS):
         if key not in profiles:continue
         fit=profiles[key];size=fit['size'];ident=f'building-extension-{i}'
-        x,z=SURVEYS[key]['plot']
+        x,z=(-118.,-20.) if key=='residence-concept' and not fit.get('estateGrade') else SURVEYS[key]['plot']
         candidates=nearby_sites(x,z)
         if ident in saved:
             from itertools import chain

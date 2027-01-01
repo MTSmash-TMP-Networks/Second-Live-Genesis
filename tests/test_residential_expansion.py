@@ -145,6 +145,20 @@ class ResidentialExpansionTests(unittest.TestCase):
         self.load()
         self.assertEqual(self.world.terrain.doc['footballField'],location)
 
+    def test_incomplete_estate_manifest_does_not_abort_world_start(self):
+        import json
+        root=Path(self.temp.name)/'optional-residential';root.mkdir()
+        original=self.root/'optional-residential'
+        data=json.loads((original/'manifest.json').read_text())
+        record=next(r for r in data['files'] if r['file']=='residence-concept-png.glb')
+        record.pop('estateGrade');record.pop('features')
+        for r in data['files']:(root/r['file']).symlink_to(original/r['file'])
+        (root/'manifest.json').write_text(json.dumps(data))
+        profiles=load_profiles(root)
+        self.assertNotIn('residence-concept',profiles)
+        self.assertIn('residence-terrace',profiles)
+        self.assertIn('football-field',profiles)
+
     def test_existing_npc_neighbourhood_preserved(self):
         import json
         from town_growth import LOTS,house,intersects_area
