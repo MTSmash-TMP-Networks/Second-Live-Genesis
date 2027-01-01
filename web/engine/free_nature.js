@@ -6,7 +6,7 @@ export {lakeShader};
 import {streetMaterial,wetStreet,roadPaint,snowSurface} from './street_finish.js';
 import {Reflector} from 'three/addons/objects/Reflector.js';
 import {VegetationView,vegetationClearance} from './free_vegetation.js';
-import {GrassField,grassLawn,loadGrassField} from './grass_field.js';
+import {GrassField,grassLawn,loadGrassField,meadowTint} from './grass_field.js';
 import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask} from './free_terrain.js';
 
 function random(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
@@ -319,7 +319,16 @@ export class NatureSurface{
    shader.vertexShader='attribute vec2 natureBlend; varying vec2 vNatureBlend; varying vec2 vNatureUV;\n'+shader.vertexShader;
    shader.vertexShader=shader.vertexShader.replace('#include <uv_vertex>','#include <uv_vertex>\nvNatureBlend=natureBlend; vNatureUV=uv;');
    shader.fragmentShader='uniform sampler2D natureForest; uniform sampler2D natureRock; varying vec2 vNatureBlend; varying vec2 vNatureUV;\n'+shader.fragmentShader;
-   shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>','#include <map_fragment>\ndiffuseColor.rgb=mix(diffuseColor.rgb,texture2D(natureForest,vNatureUV*2.1).rgb,vNatureBlend.x); diffuseColor.rgb=mix(diffuseColor.rgb,texture2D(natureRock,vNatureUV*1.65).rgb,vNatureBlend.y);');
+   shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',`#include <map_fragment>
+    float forestWeight=vNatureBlend.x;
+    #ifdef SL_MEADOW
+     ${meadowTint}
+     // Keep the installed meadow visible across the full terrain, blending
+     // back into the existing wet bank and exposed rock materials.
+     forestWeight*=mix(.08,1.,smoothstep(.84,.95,forestWeight));
+    #endif
+    diffuseColor.rgb=mix(diffuseColor.rgb,texture2D(natureForest,vNatureUV*2.1).rgb,forestWeight);
+    diffuseColor.rgb=mix(diffuseColor.rgb,texture2D(natureRock,vNatureUV*1.65).rgb,vNatureBlend.y);`);
   };
   this.groundMaterial.customProgramCacheKey=()=> 'free-nature-terrain-v1';
   this.pathMaterial=new THREE.MeshStandardMaterial({map:materialTexture(923,[127,108,78]),alphaMap:edgeTexture(),transparent:true,alphaTest:.06,depthWrite:false,roughness:1,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2});
@@ -348,6 +357,7 @@ export class NatureSurface{
   const grass=manifest.grassField?base.ground:base;
   if(manifest.grassField){
    this.grassField=new GrassField(this.vegetation.root,base,this.vegetation.uniforms,this.snowCover);
+   this.groundMaterial.defines.SL_MEADOW=1;
    grassLawn(this.lawnMaterial,grass);
    this.resetGrass();
   }

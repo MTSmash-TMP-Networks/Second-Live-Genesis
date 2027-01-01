@@ -1,9 +1,36 @@
 import * as THREE from 'three';
-import {WORLD_PERFORMANCE_PROFILES,worldViewRange,worldRenderFar,drivingWorldProfile} from '../web/engine/free_world.js';
+import {FreeWorldView,WORLD_PERFORMANCE_PROFILES,worldViewRange,worldRenderFar,drivingWorldProfile} from '../web/engine/free_world.js';
+import {NatureSurface} from '../web/engine/free_nature.js';
+import {vegetationClearance} from '../web/engine/free_vegetation.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
 import {grassBrowser} from './grass_browser.mjs';
+
+function checkStopClearance(){
+ const doc={},roads=Object.freeze([{kind:'parking',yaw:Math.PI/2,x:12,z:12,w:2,d:6}]);
+ let wild,grass;
+ const view={weather:{setRoads(){}},nature:{setObstacles(boxes,roads,grassLayout){
+  wild=vegetationClearance(doc,boxes,roads);
+  NatureSurface.prototype.resetGrass.call({doc,vegetation:{boxes,roads},grassLayout,grassField:{reset(_,blocked){grass=blocked;}}});
+ }}};
+ for(const yaw of [0,.83,-Math.PI/2]){
+  const c=Math.cos(yaw),s=Math.sin(yaw);
+  const at=(u,v)=>[7.9+u*c+v*s,-.1-u*s+v*c];
+  const [x,z]=at(2.1,0);
+  const stop={kind:'transit-stop',bounds:[[4,0,4],[.24,1.55,1.12]],hp:0,
+   platform:{position:[7.9,.085,-.1],board:[x,0,z],yaw}};
+  FreeWorldView.prototype.setVegetationObstacles.call(view,[stop],roads);
+  for(const blocked of [wild,grass]){
+   for(const [u,v] of [[0,0],[-1.73,3.63],[1.73,-3.63],[1.4,0],[3.15,-3.23],[3.15,3.23]])
+    check(blocked(...at(u,v)),'Vegetation entered a bus bay, stripe or platform');
+   check(blocked(4,4)&&blocked(12,15)&&!blocked(15,12),'Keep the sign and world-aligned parking clear');
+   check(!blocked(...at(-2.2,0)),'Do not erase the meadow beside a rotated bus bay');
+  }
+ }
+}
+
 window.runWorldVisibility=async rows=>{
+ checkStopClearance();
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
  const profile=WORLD_PERFORMANCE_PROFILES[1],driving=drivingWorldProfile(profile);

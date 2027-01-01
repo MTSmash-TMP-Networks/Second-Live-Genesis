@@ -8,18 +8,18 @@ function terrain(height=()=>0){
  for(let z=-16;z<=32;z+=2)for(let x=-16;x<=16;x+=2)heights.push(height(x,z));
  return {half:16,south:32,step:2,heights};
 }
-function read(sample,tx=0,tz=0){
+function read(sample,tx=0,tz=0,scale=1){
  const m=new Float32Array(400*16).fill(NaN),rgb=new Float32Array(400*3).fill(NaN);
- const n=sample(tx,tz,m,rgb),out=[];
+ const n=sample(tx,tz,m,rgb,scale),out=[];
  assert.ok(Number.isInteger(n)&&n>=0&&n<=400);
  for(let i=0;i<n;i++){
   const matrix=m.slice(i*16,i*16+16),color=rgb.slice(i*3,i*3+3);
   const [x,y,z]=matrix.subarray(12);
   assert.ok(matrix.every(Number.isFinite)&&matrix[15]===1);
-  assert.ok(x>=tx*4&&x<(tx+1)*4&&z>=tz*4&&z<(tz+1)*4);
+  assert.ok(x>=tx*4*scale&&x<(tx+1)*4*scale&&z>=tz*4*scale&&z<(tz+1)*4*scale);
   const width=Math.hypot(matrix[0],matrix[2]);
-  assert.ok(width>=.26999&&width<=.47001&&matrix[5]>=.07999&&matrix[5]<=.19001);
-  assert.ok(color.every(v=>v>.62&&v<1.1));
+  assert.ok(width>=.33999&&width<=.46001&&matrix[5]>=.12199&&matrix[5]<=.21801);
+  assert.ok(color.every(v=>v>.16&&v<2)&&color[1]>color[0]&&color[1]>color[2]);
   out.push({x,y,z,matrix,color});
  }
  return out;
@@ -27,7 +27,28 @@ function read(sample,tx=0,tz=0){
 
 const doc=terrain(),sample=grassSampler(doc,open);
 const first=read(sample,-1,0);
-assert.ok(first.length>220&&first.length<400);
+assert.equal(first.length,300);
+// Every open 20 cm cell has exactly one root, including across world zero,
+// and every 80 cm block keeps one of those plants to the furthest distance.
+const plain=grassSampler({half:32,step:2,heights:new Array(33**2).fill(0)},open);
+for(const tx of [-1,0]){
+ const occupied=new Set();
+ for(const scale of [1,2,4]){
+  const batch=read(plain,tx,0,scale);
+  assert.equal(batch.length,scale===4?400:300);
+  const blocks=new Set();
+  for(const {x,z} of batch){
+   const key=Math.floor(x*5)+':'+Math.floor(z*5);
+   if(x>=tx*4&&x<(tx+1)*4&&z<4){
+    assert.ok(!occupied.has(key),'No duplicate plants at different ranges');
+    occupied.add(key);
+   }
+   blocks.add(Math.floor(x/.8)+':'+Math.floor(z/.8));
+  }
+  assert.equal(blocks.size,25*scale*scale);
+ }
+ assert.equal(occupied.size,400,'No bare cells in the full meadow');
+}
 assert.ok(new Set(first.map(r=>r.color[1])).size>100);
 assert.ok(read(sample,1,7).length>200,'include the southern extension');
 assert.equal(read(sample,0,8).length,0);
@@ -42,7 +63,7 @@ assert.ok(lawn.some(r=>r.x<2)&&lawn.some(r=>r.x>2));
 for(const r of lawn)assert.ok(r.z>=1&&Math.abs(r.y-(r.x<2?.0375:0))<1e-6);
 const lake={x:2,z:2,level:.72,rx:1,rz:1};
 const bank=read(grassSampler({...doc,lakes:[lake]},open));
-assert.ok(bank.length>100&&bank.every(r=>Math.hypot(r.x-2,r.z-2)>=1.3));
+assert.ok(bank.length>120&&bank.every(r=>Math.hypot(r.x-2,r.z-2)>=1.38));
 const frontier={level:.12,shore:[[-16,14],[32,14]],river:[[-16,2,1],[16,2,1]]};
 const coast=grassSampler({...doc,frontier},open);
 assert.equal(read(coast,0,0).length,0,'river');

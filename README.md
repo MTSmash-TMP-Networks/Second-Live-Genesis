@@ -1,12 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.24 · Realistic Grass für Wiesen und Parks**
+**V0.17.25 · Dichtere Wiesen und freie Bushaltestellen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.17.24 – Realistic Grass für Wiesen und Parks
+## Neu in 0.17.25 – Dichtere Wiesen und freie Bushaltestellen
 
-Das optionale Graspaket bringt die Bodentextur und dreidimensionale Grasbüschel auf freie Flächen und in Parks. Die Büschel bewegen sich im Wind, folgen dem Gelände und versinken im Schnee. Das Spiel hält die Bodenfläche durchgehend sichtbar. Die Halme blenden zwischen 10 und 15 Metern weich aus. Beim Fahren verwendet der Renderer die vorhandenen Grafikpuffer weiter.
+Auf Wiesen und Parkrasen stehen die Grashalme jetzt gleichmäßiger und reichen bis zu 48 Meter weit. Die Wurzeln bleiben beim Fahren an ihren festen Positionen. Mit zunehmender Entfernung werden weniger Halme sichtbar, während die abgestimmte Bodentextur die Wiese bis in die Ferne fortsetzt. Alle Halme verwenden dieselbe Geometrie und Textur. An Bushaltestellen bleiben Bucht, Wartefläche und Einstiegsmarkierung frei.
+
+Wer das private Graspaket aus 0.17.24 installiert hat, braucht nur das Spiel zu aktualisieren und die Seite neu zu laden. Wind, Schnee und Geländeänderungen wirken weiterhin auf den Bewuchs.
 
 ### Installation für Betreiber
 

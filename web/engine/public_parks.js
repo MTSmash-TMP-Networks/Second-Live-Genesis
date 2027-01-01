@@ -65,6 +65,17 @@ function releaseBeach(model){
  model.material.dispose();
 }
 
+// Only the sign has collision bounds. Share the actual bus bay, waiting
+// platform and boarding stripe with the vegetation clearance grid.
+export function transitSlabs({position,board,yaw}){
+ const slab=(mat,[x,,z],w,d,y)=>({kind:'transit-stop',mat,x,y,z,w,d,yaw});
+ return [
+  slab('bay',position,2.7,6.5,.024),
+  slab('path',board,1.35,5.7,.030),
+  slab('mark',[board[0]-.7*Math.cos(yaw),0,board[2]+.7*Math.sin(yaw)],.075,5.6,.049)
+ ];
+}
+
 // Each park uses at most nine instanced material batches, regardless of the
 // number of slats or flowers. The same authoritative boxes drive collisions.
 export class PublicParks {
@@ -290,16 +301,11 @@ export class PublicParks {
   };
   if(row.kind==='park')surface(row.bounds,'lawn',.025);
   if(row.kind==='transit-stop'&&row.platform){
-   const {position,board,yaw}=row.platform;
-   const slab=(mat,p,w,d,y)=>{
+   for(const {mat,x,y,z,w,d,yaw} of transitSlabs(row.platform)){
     const mesh=new THREE.Mesh(this.cube,this.materials[mat]);
-    mesh.position.set(p[0],y,p[2]);mesh.scale.set(w,.024,d);mesh.rotation.y=yaw;
+    mesh.position.set(x,y,z);mesh.scale.set(w,.024,d);mesh.rotation.y=yaw;
     mesh.receiveShadow=true;group.add(mesh);
-   };
-   slab('bay',position,2.7,6.5,.024);
-   slab('path',board,1.35,5.7,.030);
-   // One unobtrusive painted boarding line beside the waiting area.
-   slab('mark',[board[0]-.7*Math.cos(yaw),0,board[2]+.7*Math.sin(yaw)],.075,5.6,.049);
+   }
   }
   // The beach reserves sand around the counter, without paving over it.
   if(row.kind!=='beach')for(const path of row.paths)surface(path,'path',.047);

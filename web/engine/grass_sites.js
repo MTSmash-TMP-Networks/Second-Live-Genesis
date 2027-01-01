@@ -1,12 +1,24 @@
 import {frontierLine} from './world_collision_math.js';
 
-// 20 × 20 jittered roots in a 4 m tile. The widest tuft reaches .47 × .55 m
-// plus .035 m of wind. The clearance grid already pads roads and obstacles.
-const EDGE=.30,CELL=.2;
+// Include the spread of the tips and their wind displacement at obstacles.
+const EDGE=.38,CELL=.2;
 function mix(n){
  n=Math.imul(n^(n>>>16),0x7feb352d);
  n=Math.imul(n^(n>>>15),0x846ca68b);
  return n^(n>>>16);
+}
+
+// Partition each 4×4 block of cells once. Twelve plants stay close, three
+// reach the middle distance and one reaches the horizon of the grass field.
+// Coarser batches span more ground but never contain more than 400 plants.
+const cells=new Map();
+for(const scale of [1,2,4]){
+ const list=[];
+ for(let j=0;j<20*scale;j++)for(let i=0;i<20*scale;i++){
+  const rank=(i|j)&1?1:(i|j)&2?2:4;
+  if(rank===scale)list.push(i,j);
+ }
+ cells.set(scale,list);
 }
 
 // Write world-space matrices and linear tints straight into the tile's
@@ -31,19 +43,21 @@ export function grassSampler(doc,blocked,parks=[]){
   }
   return false;
  }
- return (tileX,tileZ,target,colors)=>{
+ return (tileX,tileZ,target,colors,scale)=>{
   let count=0;
-  const seed=mix(tileX+tileZ*65536);
-  for(let j=0;j<20;j++)for(let i=0;i<20;i++){
-   // Address randomness by cell. Clearing a single path never changes
-   // the positions, sizes or colors of the surrounding blades.
-   const bits=mix(seed+20*j+i);
+  const sites=cells.get(scale),x0=tileX*20*scale,z0=tileZ*20*scale;
+  for(let n=0;n<sites.length;n+=2){
+   // Shuffle *within* a world block so the longer-lived roots don't form
+   // rows. Tile recycling, new paths and camera motion never reseed a plant.
+   const a0=x0+sites[n],b0=z0+sites[n+1];
+   const shuffle=mix((a0>>2)+(b0>>2)*65536);
+   const i=a0^(shuffle&3),j=b0^((shuffle>>>2)&3);
+   const bits=mix(i+j*65536);
    // Query the exact Float32 position the GPU will draw at path edges.
-   const x=Math.fround(tileX*4+(i+.1+(bits&255)*(.8/256))*CELL);
-   const z=Math.fround(tileZ*4+(j+.1+((bits>>>8)&255)*(.8/256))*CELL);
+   const x=Math.fround((i+.16+(bits&255)*(.68/256))*CELL);
+   const z=Math.fround((j+.16+((bits>>>8)&255)*(.68/256))*CELL);
    if(x<EDGE-half||x>half-EDGE||z<EDGE-half||z>south-EDGE||blocked(x,z))continue;
    const patch=.5*(Math.sin(.71*x+.39*z)+Math.cos(.67*z-.28*x));
-   if((bits>>>24)>245+Math.min(0,patch+.52)*295)continue;
    // Same diagonal as terrainHeight. Recover both derivatives from the
    // triangle under the root so all three planes follow its slope.
    const u=(x+half)/step,v=(z+half)/step,a=Math.floor(u),b=Math.floor(v),k=b*stride+a;
@@ -62,15 +76,16 @@ export function grassSampler(doc,blocked,parks=[]){
    const slope=Math.sqrt(gx*gx+gz*gz);
    if(slope>.44||(slope-.32)*1.6+Math.max(0,y-12)*.065>.38)continue;
    const style=mix(bits^0x51f15e);
-   const width=.27+(style&255)*(.20/255),height=.08+((style>>>8)&255)*(.11/255);
+   const width=.34+(style&255)*(.12/255),height=.14+.018*patch+((style>>>8)&255)*(.06/255);
    const yaw=((bits>>>16)&255)*(Math.PI/128),c=Math.cos(yaw)*width,s=Math.sin(yaw)*width;
    const m=count*16,t=count*3;
    target[m]=c;target[m+1]=gx*c-gz*s;target[m+2]=-s;target[m+3]=0;
    target[m+4]=0;target[m+5]=height;target[m+6]=0;target[m+7]=0;
    target[m+8]=s;target[m+9]=gx*s+gz*c;target[m+10]=c;target[m+11]=0;
    target[m+12]=x;target[m+13]=y;target[m+14]=z;target[m+15]=1;
-   const shade=.83+.06*patch+(style>>>24)*(.15/255),warm=((style>>>16)&255)*(.09/255);
-   colors[t]=shade*(.94+warm);colors[t+1]=shade;colors[t+2]=shade*(.97-warm);
+   const clump=Math.sin(4.7*x+patch*4+1.6*z)*Math.cos(3.9*z-2.7*x);
+   const shade=.84+.15*patch+.26*clump+(style>>>24)*(.20/255),warm=((style>>>16)&255)*(.13/255);
+   colors[t]=shade*(.68+warm);colors[t+1]=shade*1.32;colors[t+2]=shade*(.55-warm);
    count++;
   }
   return count;
