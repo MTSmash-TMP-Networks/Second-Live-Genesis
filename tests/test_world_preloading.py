@@ -72,6 +72,41 @@ class WorldPreparationHTTPTest(unittest.TestCase):
         self.assert_status(403, '/api/free-world/prepare', {}, {'Origin': 'https://foreign.invalid'})
         self.assert_status(403, '/api/free-world/prepare', {}, {'Sec-Fetch-Site': 'cross-site'})
 
+    def test_asset_plan_skips_full_snapshot_and_preserves_planning_inputs(self):
+        path = '/api/free-world/prepare'
+        self.req('/api/hotel/world', {'sleeping': False})
+        self.assertTrue(self.req(path, {'assetPlan': True})['assetPlan'])
+        hall = self.req('/api/lobby', {'action': 'enter'})
+        data = {'lease': hall['lease'], 'assetPlan': True}
+        before = copy.deepcopy(self.lobby.players[self.player])
+        with patch.object(self.world, 'window_snapshot', side_effect=AssertionError('Full snapshot during planning')):
+            packed, headers = self.req(path, data, {'Accept-Encoding': 'gzip'}, raw=True)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        plan = json.loads(gzip.decompress(packed))
+        self.assertTrue(plan['assetPlan'])
+        self.assertTrue({'blocks', 'peers', 'npcs', 'terrainVisual', 'lease'}.isdisjoint(plan))
+        self.assertEqual(self.lobby.players[self.player], before)
+        self.assertNotIn(self.player, self.world.players)
+        self.assert_status(409, path, {**data, 'lease': 'wrong'})
+        self.assert_status(401, path, data, {'Cookie': ''})
+        full = self.req(path, {'lease': hall['lease']})
+        self.assertNotIn('assetPlan', full)
+        self.assertIn('terrainVisual', full)
+        self.assertLess(len(packed), len(gzip.compress(json.dumps(full).encode())) // 4)
+        self.assertEqual(plan['terrain'], {'harbor': {'models': full['terrain']['harbor']['models']}})
+        self.assertEqual(plan['spawn'], full['spawn'])
+        self.assertEqual(plan['villageRoads'], full['villageRoads'])
+        self.assertEqual(plan['scenery'], [
+            {k: row[k] for k in ('kind', 'modelKey', 'bounds') if k in row}
+            for row in full['scenery'] if row.get('modelKey') or row.get('kind') == 'beach'])
+        for key in ('serviceStation', 'hospital'):
+            self.assertEqual(plan[key]['origin'], full[key]['origin'])
+            self.assertEqual(plan[key]['parts'], [{'bounds': p['bounds']} for p in full[key]['parts']])
+        for car in plan['vehicles']:
+            self.assertTrue({'kind', 'assetModel', 'position'} <= car.keys())
+            self.assertTrue({'avatar', 'passengerAvatar', 'driverSlot'}.isdisjoint(car))
+        self.assertCountEqual([c['assetModel'] for c in plan['vehicles']], [c['assetModel'] for c in full['vehicles']])
+
     def test_world_preview_compression_is_negotiated_and_byte_exact(self):
         # Exercise the real authenticated HTTP route with a deterministic
         # snapshot, independent of the continuously moving world clock.

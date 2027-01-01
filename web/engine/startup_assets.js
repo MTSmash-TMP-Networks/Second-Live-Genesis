@@ -22,9 +22,17 @@ export class AssetTransferMonitor{
  stop(){this.running=false;}
  begin(url){
   if(typeof url!=='string'||!/^\/assets\/(?:polyhaven|avatars\/data)\//.test(url))return null;
-  const entry={file:url.split('?')[0].split('/').at(-1),at:-Infinity,cache:false,closed:false};
+  const entry={url,file:url.split('?')[0].split('/').at(-1),at:-Infinity,cache:false,closed:false};
   this.active.add(entry);
+  let checkedAt=this.now();
   return {
+   // A service worker may hold response headers until another loader has
+   // received and verified this exact version of the same original.
+   sharedProgress:()=>{
+    const since=checkedAt;checkedAt=this.now();
+    for(const other of this.active)if(other!==entry&&other.url===url&&other.at>since)return true;
+    return false;
+   },
    response:r=>{if(!entry.closed){entry.cache=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';}},
    receive:n=>{if(entry.closed||!(n>0))return;entry.at=this.now();this.serial++;if(this.running)this.received+=n;},
    end:(success=false)=>{if(entry.closed)return;entry.closed=true;this.active.delete(entry);if(success&&this.running&&entry.cache)this.cached++;}

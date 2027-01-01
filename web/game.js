@@ -1,12 +1,12 @@
-import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.18';
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.18';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.18';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.18';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.19';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.19';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.19';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.19';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.18';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.19';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -2216,13 +2216,13 @@ function applyHitCamera(s,eye,target,now){
  target[2]+=dx*side*.021*amplitude;
  target[1]+=range*.032*amplitude*Math.sin(t*46);
 }
-async function prepareWorldSnapshot(hall,signal,onProgress){
- return fetchWorldPreparation({lease:hall?.lease,headers:freeTextureHeaders(),signal,onProgress});
+async function prepareWorldSnapshot(hall,signal,{assetPlan=false,onProgress}={}){
+ return fetchWorldPreparation({lease:hall?.lease,headers:freeTextureHeaders(),signal,onProgress,assetPlan,priority:hall?'high':'low'});
 }
 async function preloadWorldInHotel(){
  if(!inSharedRoom()||studioOpen||worldBackgroundRequest||!backgroundAllowed()||performance.now()-worldBackgroundAt<30000)return;
  const controller=new AbortController(),profile=accountProfile;worldBackgroundRequest=controller;worldBackgroundAt=performance.now();
- try{const snapshot=await prepareWorldSnapshot(null,controller.signal);if(inSharedRoom()&&!studioOpen&&profile===accountProfile&&backgroundAllowed())void worldPreloader.warmBackground(snapshot);}
+ try{const snapshot=await prepareWorldSnapshot(null,controller.signal,{assetPlan:true});if(inSharedRoom()&&!studioOpen&&profile===accountProfile&&backgroundAllowed())void worldPreloader.warmBackground(snapshot);}
  catch{}finally{if(worldBackgroundRequest===controller)worldBackgroundRequest=null;}
 }
 function prepareWorldView(snapshot,needs){
@@ -2266,16 +2266,17 @@ async function prepareFreeWorld(hall){
   try{
    worldLoading.update({phase:'Startbereich wird ermittelt',detail:'Die Hotelsitzung bleibt verbunden.'});
    await nextPaint(controller.signal);
-   let snapshot=await prepareWorldSnapshot(hall,controller.signal,p=>worldLoading.update(p));
-   if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    const selection=foregroundPreloadOptions(mobile,navigator,modelTextureStats().enabled);
+   const onProgress=p=>worldLoading.update(p);
+   let snapshot=await prepareWorldSnapshot(hall,controller.signal,{assetPlan:selection.completeWorld,onProgress});
+   if(lobbyState!==hall||accountProfile!==profile)throw abortError();
    let needs=worldAssetNeeds(snapshot,selection);const fullWorld=needs.fullWorld;worldPreparation.completeWorld=needs.completeWorld;
    const plan=await worldPreloader.plan(snapshot,{signal:controller.signal,...selection});
    await worldPreloader.download(plan,{signal:controller.signal,completeWorld:needs.completeWorld,onProgress:p=>worldLoading.download(p)});
    if(needs.completeWorld){
     worldLoading.update({phase:'Aktuelle Welt wird abgeglichen',detail:'Neue Objekte und aktuelle NPC-Positionen werden übernommen.'});
-    snapshot=await prepareWorldSnapshot(hall,controller.signal,p=>worldLoading.update(p));
-    needs=worldAssetNeeds(snapshot,selection);
+    snapshot=await prepareWorldSnapshot(hall,controller.signal,{onProgress});
+    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
     const previous=new Set(plan.map(a=>a.url));
     const extra=(await worldPreloader.plan(snapshot,{signal:controller.signal,...selection})).filter(a=>!previous.has(a.url));
     if(extra.length)await worldPreloader.download(extra,{signal:controller.signal,completeWorld:true,onProgress:p=>worldLoading.download(p)});

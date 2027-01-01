@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {mock} from 'node:test';
 import {readFileSync,existsSync} from 'node:fs';
 import {basename} from 'node:path';
 const source=name=>{
@@ -6,8 +7,9 @@ const source=name=>{
  throw Error('Missing fixture source '+name);
 };
 const moduleSource=source('world-preload.js');
-const {WorldPreloader,DownloadConcurrency,foregroundPreloadOptions,foregroundGraphicsOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
+const {WorldPreloader,DownloadConcurrency,foregroundPreloadOptions,foregroundGraphicsOptions,worldAssetNeeds,buildWorldAssetPlan,backgroundAssetPlan,backgroundAllowed,localAssetURL,nextPaint,checkAbort,abortError,fetchWorldPreparation,fetchHotelPreview,fetchWorldEntry}=await import('data:text/javascript;base64,'+Buffer.from(moduleSource).toString('base64'));
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
+const pauseTurn=()=>new Promise(resolve=>setImmediate(resolve));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 // Read-only entry preparation: distinguish slow progressing transfers from
@@ -36,6 +38,43 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  for(const status of [401,409,503])await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response(JSON.stringify({error:'Test'}),{status})}),e=>e.status===status&&e.message==='Test');
  await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response('<html>proxy error</html>',{status:502})}),e=>e.status===502);
  await assert.rejects(fetchWorldPreparation({fetcher:async()=>new Response('{}')}),/Ungültige Weltvorbereitung/);
+ // Only incoming world bytes extend the idle timer. Four real chunks at
+ // 35-second intervals must cross the former two-minute wall deadline.
+ mock.timers.enable({apis:['setTimeout']});
+ try{
+  let stream;
+  const body=new ReadableStream({start(c){stream=c;}});
+  const slow=fetchWorldPreparation({fetcher:async()=>new Response(body)});
+  await pauseTurn();
+  for(let i=0;i<4;i++){
+   mock.timers.tick(35000);
+   stream.enqueue(bytes.slice(i*10,i===3?undefined:(i+1)*10));
+   await pauseTurn();
+  }
+  stream.close();
+  assert.deepEqual(await slow,payload);
+  const pendingPreview=assert.rejects(fetchHotelPreview({fetcher:stall,inactivityMs:150000}),/Fenstervorschau: Zeitlimit/);
+  const pendingEntry=assert.rejects(fetchWorldEntry({lease:'hall',fetcher:stall,inactivityMs:150000}),/Weltbeitritt: Zeitlimit/);
+  mock.timers.tick(120000);
+  await Promise.all([pendingPreview,pendingEntry]);
+ }finally{mock.timers.reset();}
+ const compact={assetPlan:true,spawn:payload.spawn,terrain:{harbor:{models:[]}},scenery:[],vehicles:[]};
+ const reply=value=>async()=>new Response(JSON.stringify(value));
+ assert.deepEqual(await fetchWorldPreparation({assetPlan:true,lease:'hall',fetcher:async(_,opts)=>{
+  assert.deepEqual(JSON.parse(opts.body),{lease:'hall',assetPlan:true});
+  return new Response(JSON.stringify(compact));
+ }}),compact);
+ assert.deepEqual(await fetchWorldPreparation({assetPlan:true,fetcher:reply(payload)}),payload,'older servers can return full snapshots');
+ await assert.rejects(fetchWorldPreparation({fetcher:reply(compact)}),/Ungültige Weltvorbereitung/);
+ let oversizedCancelled=false;
+ await assert.rejects(fetchWorldPreparation({maxBytes:bytes.length-1,fetcher:async()=>new Response(new ReadableStream({
+  start(c){c.enqueue(bytes.slice(0,10));c.enqueue(bytes.slice(10));},cancel(){oversizedCancelled=true;}
+ }),{headers:{'Content-Encoding':'gzip','Content-Length':'10'}})}),/Antwort zu groß/);
+ assert.equal(oversizedCancelled,true);
+ const buffered=async()=>({ok:true,arrayBuffer:async()=>bytes.buffer});
+ assert.deepEqual(await fetchWorldPreparation({fetcher:buffered}),payload);
+ await assert.rejects(fetchWorldPreparation({maxBytes:1,fetcher:buffered}),/Antwort zu groß/);
+ await assert.rejects(fetchWorldPreparation({maxBytes:1,fetcher:async()=>new Response('denied',{status:409})}),e=>e.status===409);
  const preview={revision:3,terrain:payload.terrain,vehicles:[],npcs:[]};
  assert.deepEqual(await fetchHotelPreview({revision:2,fetcher:async(url,options)=>{
   assert.equal(url,'/api/hotel/preview');assert.equal(options.priority,'low');assert.deepEqual(JSON.parse(options.body),{revision:2});
@@ -322,6 +361,44 @@ await ticking.download(single);assert.equal(ticking.completed.size,1,'an active 
 const stalledManifest=new WorldPreloader({inactivityMs:15,fetcher:(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(abortError()),{once:true}))});
 await assert.rejects(stalledManifest.plan(snapshot),/Kein Ladefortschritt/);
 
+// Simulate a queued fetch before headers, including a service worker waiting
+// for the same URL. Neither case may extend the clock of a stalled body.
+{
+ const {AssetTransferMonitor}=await import('data:text/javascript;base64,'+Buffer.from(source('engine/startup_assets.js')).toString('base64'));
+ const first={url:'/assets/avatars/data/priya_casual.glb?v=1234',bytes:4,label:'Priya'};
+ const second={...first,url:'/assets/avatars/data/arjun_smart.glb?v=5678',label:'Arjun'};
+ let now=0;
+ mock.timers.enable({apis:['setTimeout']});
+ try{
+  for(const mode of ['queued','shared','wrong-version','stalled-body']){
+   const monitor=new AssetTransferMonitor(()=>now),headers=deferred();
+   const render=monitor.begin(mode==='wrong-version'?first.url+'0':first.url);
+   let stream;
+   const loader=new WorldPreloader({monitor,fetcher:async(url,{signal})=>{
+    if(url===second.url)return new Response(new ReadableStream({start(c){stream=c;}}));
+    if(mode==='stalled-body')return new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array(1));}}));
+    signal.addEventListener('abort',()=>headers.reject(abortError()),{once:true});
+    return headers.promise;
+   }});
+   const loading=loader.download(mode==='queued'||mode==='stalled-body'?[first,second]:[first],{completeWorld:true});
+   const timedOut=mode==='wrong-version'||mode==='stalled-body';
+   const done=timedOut?assert.rejects(loading,/Kein Ladefortschritt/):loading;
+   await pauseTurn();
+   for(let i=0;i<2;i++){
+    now+=16000;mock.timers.tick(16000);
+    if(i===0){stream?.enqueue(new Uint8Array(1));if(mode!=='queued')render.receive(1);}
+    await pauseTurn();
+   }
+   if(!timedOut){
+    headers.resolve(new Response(new Uint8Array(4)));
+    if(stream){stream.enqueue(new Uint8Array(3));stream.close();}
+   }
+   await done;render.end();await pauseTurn();
+   assert.equal(monitor.snapshot().active,0);
+  }
+ }finally{mock.timers.reset();}
+}
+
 // Every selected asset is warmed in one pass; completed paths are not repeated.
 {
  let active=0,peak=0;const fetched=[],warm=new WorldPreloader({fetcher:async (url,options)=>{assert.equal(options.headers?.['X-SecondLive-Preload'],'background');assert.equal(options.cache,'default');fetched.push(url);active++;peak=Math.max(peak,active);await pause(2);active--;return new Response(new Uint8Array(1));}});
@@ -346,6 +423,24 @@ if(oldRAF)globalThis.requestAnimationFrame=oldRAF;else delete globalThis.request
 // if a cancelled transition mutates authority, or an uncertain join retries.
 const game=source('game.js');
 const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
+// Exercise the real two-stage controller. A new asset discovered during
+// refresh must finish before the full scene is passed to the renderer.
+{
+ const hall={lease:'hall'},calls=[],compact={...snapshot,assetPlan:true},full={...snapshot,blocks:[],terrain:{},revision:7};
+ const c={lobbyState:hall,accountProfile:{},worldPreparation:null,worldBackgroundRequest:null,
+  foregroundPreloadOptions,foregroundGraphicsOptions,worldAssetNeeds,mobile:false,navigator:{},modelTextureStats:()=>({enabled:true}),
+  checkAbort,abortError,nextPaint:async()=>{},freeTextureHeaders:()=>({}),
+  fetchWorldPreparation:async opts=>{assert.equal(opts.lease,'hall');calls.push(opts.assetPlan?'plan':'full');return opts.assetPlan?compact:full;},
+  worldPreloader:{stopBackground:async()=>{},plan:async s=>s===compact?[{url:'one'}]:[{url:'one'},{url:'two'}],
+   download:async a=>calls.push(a.map(x=>x.url).join(','))},
+  prepareWorldView:s=>{assert.equal(s,full);calls.push('view');},
+  renderer:{waitForWorldPreparation:async()=>{},prepareWorld:async()=>calls.push('graphics')},
+  freeView:{prepareSpawn:async()=>calls.push('spawn')},worldLoading:{open(){},update(){},retry(e){throw e;}}};
+ const wrapper=between(game,'async function prepareWorldSnapshot(','async function preloadWorldInHotel(');
+ const prepare=between(game,'async function prepareFreeWorld(',"window.addEventListener('sl-account-change'");
+ await new Function('context','with(context){'+wrapper+prepare+'return prepareFreeWorld;}')(c)(hall);
+ assert.deepEqual(calls,['plan','one','full','two','view','spawn','graphics']);
+}
 const avatarStatusSource=between(source('engine/free_world.js'),'export function foregroundAvatarStatus(','export function worldRenderFar(').replace(/^export /,'');
 const prepareBody=between(source('engine/free_world.js'),' async prepareSpawn(',' async prepareResidentGraphics(').trim().replace(/^async prepareSpawn\(/,'async function prepareSpawn(');
 const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="function"?modelProgress:()=>0;'+avatarStatusSource+';return ('+prepareBody+');})()';

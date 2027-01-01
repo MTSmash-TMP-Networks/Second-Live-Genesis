@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.19
+
+- Die erste Abfrage von `/api/free-world/prepare` unterstützt einen kompakten Ladeplan. Der vollständige Abgleich bleibt vor dem Beitritt erhalten. Ältere Clients erhalten weiterhin den vollständigen Weltzustand.
+- Bei der Weltvorbereitung ersetzen 45 Sekunden ohne Fortschritt und eine Größenprüfung von 32 MiB nach dem Entpacken das feste Gesamtzeitlimit. Die Fristen für Fenstervorschau und Beitritt bleiben unverändert.
+- Wartende Modellanfragen berücksichtigen laufende Übertragungen im selben Downloadvorgang oder derselben Modellversion. Bereits gestartete Antworten haben weiterhin eine eigene Prüfung auf Stillstand.
+
 ## 0.17.18
 
 - Vollständiger Dateidownload bleibt vom räumlich begrenzten Grafikaufbau getrennt. Originalgebäude werden mit unverändertem Sichtbereich und 35 Metern Vorlauf vorbereitet; entfernte Gebäudeinstanzen werden nicht am Start in den Rendergraphen geklont.

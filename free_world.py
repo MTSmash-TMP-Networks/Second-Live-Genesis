@@ -885,6 +885,35 @@ class FreeWorld:
                 items.append(event)
         return items
 
+    def asset_plan_snapshot(self):
+        """Only the public inputs used by worldAssetNeeds and buildWorldAssetPlan."""
+        def station(controller):
+            site = controller.station if controller else None
+            if not site:
+                return None
+            return {'origin': site.get('origin'),
+                    'parts': [{'bounds': p['bounds']} for p in site['parts']]}
+
+        def vehicle(controller):
+            if not controller or not controller.station:
+                return None
+            return {'position': controller.position[:]}
+
+        service = self.traffic.service
+        vehicle_keys = ('kind', 'assetModel', 'position', 'publicBus', 'serviceMachine', 'fireEngine')
+        return {
+            'assetPlan': True, 'revision': self.revision,
+            'terrain': {'harbor': {'models': self.terrain.doc.get('harbor', {}).get('models', [])}},
+            'scenery': [{k: row[k] for k in ('kind', 'modelKey', 'bounds') if k in row}
+                        for row in self.village.rows.values() if row.get('modelKey') or row.get('kind') == 'beach'],
+            'villageRoads': ROADS,
+            'trafficSignals': self.traffic.flow.snapshot(),
+            'serviceStation': station(service), 'hospital': station(self.medical),
+            'towTruck': vehicle(service), 'ambulance': vehicle(self.medical),
+            'vehicles': [{k: car[k] for k in vehicle_keys if k in car}
+                         for car in self.traffic.cars.values()],
+        }
+
     def window_snapshot(self,revision=-1):
         # Read-only public geometry and actors, without a Free World lease.
         if type(revision) is not int:revision=-1
