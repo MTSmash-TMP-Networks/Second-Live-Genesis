@@ -25,43 +25,63 @@ try{
  await page.goto('http://127.0.0.1:'+server.address().port+'/index.html');
  await page.waitForFunction(()=>window.npcStatus&&window.npcStatus()[0].status==='ready'&&['ready','fallback'].includes(window.npcStatus()[1].status),{},{timeout:20000});
  const initial=await page.evaluate(()=>window.initial),status=await page.evaluate(()=>window.npcStatus());
- assert.ok(initial.every(a=>a.visible>0),'NPC invisible while loading');
- assert.equal(status[0].source,'licensed-custom');assert.ok(status.every(a=>a.visible>0),'NPC invisible after load/error');
+ const pending=a=>a.originalOnly&&a.noSubstitute&&a.visible===0;
+ assert.ok(initial.every(pending),'World NPCs must have no temporary meshes while loading');
+ assert.equal(status[0].source,'licensed-custom');assert.ok(status[0].visible>0&&status.every(a=>a.originalOnly&&a.noSubstitute));
  assert.equal(status[1].status,rocketbox?'ready':'fallback');
- if(rocketbox)assert.equal(status[1].source,'Rocketbox');
+ if(rocketbox)assert.equal(status[1].source,'Rocketbox');else assert.ok(pending(status[1]));
+ const player=await page.evaluate(()=>window.startPlayer());
+ assert.ok(pending(player)&&!player.npc&&player.addon===null,'Player keeps the selected identity while loading');
+ await page.waitForFunction(()=>['ready','fallback'].includes(window.playerStatus().status),{},{timeout:20000});
+ const settledPlayer=await page.evaluate(()=>window.playerStatus());
+ assert.equal(settledPlayer.status,rocketbox?'ready':'fallback');
+ if(rocketbox)assert.ok(settledPlayer.source==='Rocketbox'&&settledPlayer.visible>0);
+ else assert.ok(pending(settledPlayer),'Failed player download must not display a substitute');
  const result=await page.evaluate(()=>window.npcFrame());
  assert.ok(result.moved>.05,'native walking clip did not articulate the knee');
- assert.ok(result.triangles>=23999);assert.ok(result.visible>0&&result.fallback>0);
+ assert.ok(result.triangles>=23999);assert.ok(result.visible>0);assert.equal(result.other>0,!!rocketbox);
  assert.equal(result.error,0);assert.deepEqual(errors,[]);
  const retained=await page.evaluate(()=>window.npcRetention());
- assert.deepEqual(retained.changes,[]);assert.ok(retained.original&&retained.visible>0);assert.equal(retained.status,'ready');assert.equal(retained.error,0);
- console.log('Real WebGL NPC rendering, texture decode, gait, visible load/failure and original model:',result,status);
+ assert.deepEqual(retained.changes,[[-3000,true]]);assert.ok(retained.culled&&retained.original&&retained.visible>0);assert.equal(retained.status,'ready');assert.equal(retained.error,0);
+ console.log('Real WebGL avatar rendering, gait, hidden failures and retained originals',result,status);
  const transition=await page.evaluate(()=>window.npcTransition());
  for(const key of ['respawn','stillOriginal','noFallback','samePending','swapped','oldDisposed'])assert.ok(transition[key],key+': '+JSON.stringify(transition));
  assert.equal(transition.status,'ready');assert.ok(transition.visible>0);assert.equal(transition.error,0);assert.deepEqual(errors,[]);
  console.log('Decoded NPC survives respawn and atomically changes outfit without a procedural model:',transition);
 
  // Reproduce a dropped NPC transfer during initial world preparation.
- // The existing body must remain visible and the exact licensed GLB must
- // be retryable without a page reload or replacing the actor identity.
+ // The exact licensed GLB must be retryable without a page reload or
+ // drawing a temporary character.
+ const manifest=JSON.parse(await readFile(resolve(dir,'npc-overrides.json'),'utf8'));
+ const original=manifest.models.find(m=>m.model===26);
+ const other={...original,model:13,scope:'village',file:original.file.replace('npc-26-','npc-13-')};
  const flaky=await browser.newPage({viewport:{width:480,height:480}}),pattern='**/npc-26-*.glb*';
+ const attempted=[];
+ flaky.on('request',req=>{const file=basename(new URL(req.url()).pathname);if(file.endsWith('.glb'))attempted.push(file);});
+ await flaky.route('**/npc-overrides.json',route=>route.fulfill({json:{...manifest,models:[original,other]}}));
+ await flaky.route('**/'+other.file+'*',route=>route.fulfill({status:503}));
  await flaky.route(pattern,route=>route.abort('failed'));
  await flaky.goto('http://127.0.0.1:'+server.address().port+'/index.html');
- await flaky.waitForFunction(()=>window.npcStatus?.()[0].status==='fallback',{},{timeout:20000});
- assert.ok((await flaky.evaluate(()=>window.npcStatus()))[0].visible>0,'Aborted NPC became invisible');
+ await flaky.waitForFunction(()=>window.npcStatus?.().every(a=>a.status==='fallback'),{},{timeout:20000});
+ assert.ok((await flaky.evaluate(()=>window.npcStatus())).every(pending),'Failed NPC acquired a substitute');
+ assert.deepEqual(new Set(attempted),new Set([original.file,other.file]),'No standard avatar request after a failed override');
  await flaky.unroute(pattern);
  // The original failed job has been removed from the queue by this point.
  await flaky.evaluate(()=>window.retryAddon());
  await flaky.waitForFunction(()=>window.npcStatus()[0].status==='ready',{},{timeout:20000});
- assert.equal((await flaky.evaluate(()=>window.npcStatus()))[0].source,'licensed-custom');
+ const recovered=(await flaky.evaluate(()=>window.npcStatus()))[0];
+ assert.equal(recovered.source,'licensed-custom');assert.ok(recovered.visible>0&&recovered.noSubstitute);
+ attempted.length=0;
+ await flaky.route('**/npc-overrides.json',route=>route.fulfill({status:503}));
+ await flaky.reload();
+ await flaky.waitForFunction(()=>window.npcStatus?.().every(a=>a.status==='fallback'),{},{timeout:20000});
+ assert.ok((await flaky.evaluate(()=>window.npcStatus())).every(pending));
+ assert.deepEqual(attempted,[],'An unreadable NPC manifest must not select arbitrary standard models');
  await flaky.close();
- console.log('Aborted NPC transfer: visible fallback and successful retry of the original model');
+ console.log('Aborted NPC transfer retried with the original model');
  // Two distinct licensed test fixtures, backed by the same real GLB bytes.
  // Holding one network response must not block a second NPC's decode/render.
  const concurrent=await browser.newPage({viewport:{width:480,height:480}});
- const manifest=JSON.parse(await readFile(resolve(dir,'npc-overrides.json'),'utf8'));
- const original=manifest.models.find(m=>m.model===26);
- const other={...original,model:13,scope:'village',file:original.file.replace('npc-26-','npc-13-')};
  const bytes=await readFile(resolve(dir,original.file));
  let release;const gate=new Promise(r=>{release=r;});
  await concurrent.route('**/npc-overrides.json',route=>route.fulfill({json:{...manifest,models:[original,other]}}));
@@ -71,7 +91,7 @@ try{
   await concurrent.goto('http://127.0.0.1:'+server.address().port+'/index.html');
   await concurrent.waitForFunction(()=>window.npcStatus?.()[1].status==='ready',{},{timeout:20000});
   const during=await concurrent.evaluate(()=>window.npcStatus());
-  assert.equal(during[0].status,'loading');assert.ok(during.every(a=>a.visible>0));
+  assert.equal(during[0].status,'loading');assert.ok(pending(during[0])&&during[1].visible>0);
   assert.equal(during[1].source,'licensed-custom');
   release();
   await concurrent.waitForFunction(()=>window.npcStatus?.()[0].status==='ready',{},{timeout:20000});

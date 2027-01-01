@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.21 · Free World und Bildaufbau beim Fahren**
+**V0.17.22 · Originalmodelle für Fahrzeuge und Figuren**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.22 – Stabile Originalmodelle in der Free World
+
+- Autos und TITAN behalten beim Annähern, Einsteigen und Aussteigen dasselbe Originalmodell. Der Schulbus erscheint mit der geladenen Karosserie. Die Feuerwehr und der Straßenbau behalten ihre Ausstattung auch aus der Ferne.
+- Die Weltvorbereitung umfasst auch entfernte Autos, NPCs und Fahrzeuginsassen. Beim Zurückkehren in ein Viertel verwendet das Spiel dieselben geladenen Figuren weiter, solange sie zur Welt gehören. Blaulicht, Taxischilder und Dienstkleidung bleiben erhalten.
+- Fehlende Originale werden als Ladefehler gemeldet. Später hinzukommende Personen erscheinen erst, wenn ihr Modell bereit ist. Die Sichtweite und die Häufigkeit der Animationsberechnungen richten sich weiterhin nach der Grafikleistung. Die Vorbereitung kann länger dauern und die Originale können mehr Grafikspeicher beanspruchen.
 
 ## Neu in 0.17.21 – Bildaufbau beim Fahren
 

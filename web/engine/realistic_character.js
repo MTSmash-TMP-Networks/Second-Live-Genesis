@@ -36,14 +36,17 @@ export function selectVillageNpcOverride(entries,model,specialEvent=false,addon=
 }
 async function villageNpcOverrides(){
  if(npcOverrides)return npcOverrides;
- if(performance.now()<npcOverrideRetryAt)return new Map();
+ if(performance.now()<npcOverrideRetryAt)return null;
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
  npcOverrides=fetch(base+'npc-overrides.json',{cache:'no-store',signal:controller.signal})
-  .then(r=>{if(!r.ok)throw Error('NPC manifest HTTP '+r.status);return r.json();})
-  .then(m=>new Map((m?.format==='npc-overrides-v1'&&Array.isArray(m.models)?m.models:[]).filter(e=>Number.isInteger(e.model)&&
+  .then(r=>{if(r.status===404)return {format:'npc-overrides-v1',models:[]};if(!r.ok)throw Error('NPC manifest HTTP '+r.status);return r.json();})
+  .then(m=>{
+   if(m?.format!=='npc-overrides-v1'||!Array.isArray(m.models))throw Error('Ungültiges NPC-Verzeichnis');
+   return new Map(m.models.filter(e=>Number.isInteger(e.model)&&
     (e.model>=1&&e.model<=20||e.model===26&&e.scope==='village-addon')&&
-    new RegExp('^npc-'+String(e.model).padStart(2,'0')+'-[0-9a-f]{12}\\.glb$').test(e.file)&&Number.isInteger(e.size)&&e.size>0&&e.size<=16*1024*1024).map(e=>[e.model,e])))
-  .catch(error=>{npcOverrides=null;npcOverrideRetryAt=performance.now()+15000;console.warn('NPC manifest:',error.message||error);return new Map();})
+    new RegExp('^npc-'+String(e.model).padStart(2,'0')+'-[0-9a-f]{12}\\.glb$').test(e.file)&&Number.isInteger(e.size)&&e.size>0&&e.size<=16*1024*1024).map(e=>[e.model,e]));
+  })
+  .catch(error=>{npcOverrides=null;npcOverrideRetryAt=performance.now()+15000;console.warn('NPC manifest:',error.message||error);return null;})
   .finally(()=>clearTimeout(timer));
  return npcOverrides;
 }
@@ -436,10 +439,15 @@ export function prepareRealistic(root,a,options,studio=false){
  const standardLook=resolveRocketboxLook(a,options);
  const load=async(forceStandard=false)=>{
   let look=standardLook;
-  if(u.villageNpc&&!u.arenaStandard&&!u.beachOutfit&&!forceStandard){const entry=selectVillageNpcOverride(await villageNpcOverrides(),a.model,u.specialEvent,u.npcAddon);if(entry)look={...standardLook,model:{...entry,customNpc:true}};}
-  if(u.disposed)return;
   let model=null,template=null,bytes=null;
   try{
+   if(u.villageNpc&&!u.arenaStandard&&!u.beachOutfit&&!forceStandard){
+    const entries=await villageNpcOverrides();
+    if(!entries&&u.originalOnly)throw Error('NPC-Verzeichnis konnte nicht geladen werden');
+    const entry=entries&&selectVillageNpcOverride(entries,a.model,u.specialEvent,u.npcAddon);
+    if(entry)look={...standardLook,model:{...entry,customNpc:true}};
+   }
+   if(u.disposed)return;
    if(u.npcAddon===26&&look.model.scope!=='village-addon')throw Error('Zusätzliches NPC-Modell wird erneut geladen');
    if(u.villageNpc){
     try{template=await acquireVillageTemplate(look.model,u);}catch(e){if(!look.model.customNpc||u.originalOnly||u.npcAddon)throw e;u.customNpcError=String(e.message||e).slice(0,280);console.warn('Optional NPC failed:',u.customNpcError);look=standardLook;template=await acquireVillageTemplate(look.model,u);}
@@ -509,7 +517,7 @@ export function prepareRealistic(root,a,options,studio=false){
    // Fit the clone only after caching the original identity's neutral bounds.
    if(u.villageNpc&&u.beachOutfit&&fitBeachOutfit(parts,look.model,u.beachOutfit))r.beachOutfit=u.beachOutfit;
    applyAppearance(r,look);
-   if(u.villageNpc){
+   if(u.villageNpc||root.worldAssetOwner){
     u.realisticStage='GPU-Vorbereitung';
     await prepareImportedWorldModel(pivot,root,()=>!u.disposed);
     if(u.disposed){releaseAvatarScene(model,template?.resources);releaseVillageTemplate(template);return;}
@@ -531,7 +539,7 @@ export function prepareRealistic(root,a,options,studio=false){
    u.body.visible=false;releaseFallbackVisuals(root);u.body.traverse(o=>{if(o.isMesh)o.raycast=()=>{};});
    u.realisticStatus='ready';u.realisticStage='';u.realisticLoad=null;u.realisticSource=look.model.customNpc?'licensed-custom':look.model.customPlayer?'player-pack':'Rocketbox';u.realisticFailures=0;u.realisticRetryAt=0;
    };
-   if(u.villageNpc)await worldAvatarWork(attach);else await attach();
+   if(u.villageNpc||root.worldAssetOwner)await worldAvatarWork(attach);else await attach();
   }catch(e){
    if(model)releaseAvatarScene(model,template?.resources);
    releaseVillageTemplate(template);

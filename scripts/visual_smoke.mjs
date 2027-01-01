@@ -568,22 +568,22 @@ import {freeWorldDoorAt} from './lobby_layout.js';
  for(let i=0;i<1200;i++)mobile.sample(16);
  assert.equal(mobile.tier,1);
  const profile=WORLD_PERFORMANCE_PROFILES[0];
- const actors=Array.from({length:10},(_,i)=>({detail:false,target:{position:[i+1,0,0]}}));
- assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},profile),actors.slice(0,2));
+ const actors=Array.from({length:10},(_,i)=>({detail:false,target:{slot:i,position:[i+1,0,0]}}));
+ assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},profile),actors);
  const distant=[{detail:false,target:{slot:1,position:[55,0,0]}},{detail:false,target:{slot:2,position:[80,0,0]}}];
- assert.deepEqual(selectDetailedActors(distant,{x:0,z:0},profile),distant.slice(0,1));
- assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},WORLD_PERFORMANCE_PROFILES[1]),actors.slice(0,4));
+ assert.deepEqual(selectDetailedActors([...distant].reverse(),{x:0,z:0},profile),distant);
+ assert.deepEqual(selectDetailedActors(actors,{x:0,z:0},WORLD_PERFORMANCE_PROFILES[1]),actors);
  const residents=Array.from({length:8},(_,i)=>({detail:false,target:{slot:-100-i,position:[i+1,0,0]},g:{userData:{}}}));
  for(const tier of WORLD_PERFORMANCE_PROFILES)
   assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},tier),residents,'all eight nearby village NPCs eligible');
  for(const a of residents){a.detail=true;a.g.userData.realisticStatus='ready';}
  assert.deepEqual(selectDetailedActors(residents,{x:0,z:0},profile),residents,'performance tier preserves loaded residents');
  assert.equal(selectDetailedActors(residents,{x:0,z:68},profile).length,8,'loaded village identities retained at edge of view');
- assert.equal(selectDetailedActors(residents,{x:16,z:310},profile).length,0,'distant village models released in coastal district');
+ assert.equal(selectDetailedActors(residents,{x:16,z:310},profile).length,8,'distant village originals remain resident');
  residents[0].target.dead=true;assert.ok(selectDetailedActors(residents,{x:0,z:0},profile).includes(residents[0]),'preserve loaded corpse appearance');
  const formerDrivers=Array.from({length:11},(_,i)=>({detail:false,target:{slot:-201-i,driverCar:'car-'+(i+1),position:[i+1,0,0]},g:{userData:{}}}));
  for(const tier of WORLD_PERFORMANCE_PROFILES)
-  assert.equal(selectDetailedActors([...residents,...formerDrivers],{x:0,z:0},tier).length,19,'former drivers have the resident real-model budget');
+  assert.equal(selectDetailedActors([...residents,...formerDrivers],{x:0,z:0},tier).length,19,'former drivers also retain their originals');
  const spike=new WorldPerformance(2);
  spike.sample(1600);assert.equal(spike.tier,0);assert.equal(spike.peakMs,1600);assert.equal(spike.stalls,1);
  for(let i=0;i<1000;i++)spike.sample(16);
@@ -1706,7 +1706,7 @@ import {roadStations,roadGeometry,NatureSurface,roadTrailMask} from './free_natu
 }
 console.log('Country roads, terrain-following meshes, junction markings and wet asphalt verified');
 
-import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,vehiclePresentationLod,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView,servicePartReplaced} from './free_traffic.js';
+import {TrafficView,vehicleBlocked,nearestVehicle,VehicleMotion,vehicleDent,applyVehicleDamage,residentVehicleLod,importedVehicleSatisfied,vehicleVisualState,VehicleFireEffects,VehicleServiceView,fitServiceModel,ServiceModelDamage,serviceSignAnchor,patchServiceDamageShader,hospitalShellPart,serviceClearances,serviceDamageZones,towedVehiclePose,TrafficSignalView,servicePartReplaced} from './free_traffic.js';
 {
  const scene=new THREE.Scene(),traffic=new TrafficView(scene);
  // World entry builds the taxi stand before loading the vehicle models.
@@ -1862,45 +1862,17 @@ console.log('Authoritative traffic lights, phase changes and scene cleanup verif
  const rows=Array.from({length:5},(_,i)=>({id:'budget-car-'+i,kind:'sedan',color:'#aabbcc',position:[i*2,0,0],yaw:0,speed:2,avatar:DEFAULT_CHARACTER}));
  traffic.sync(rows);
  traffic.step(.016,{x:0,y:0,z:0},null,false,1,1000);
- assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===0).length,0);
- assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===1).length,5);
+ assert.equal([...traffic.cars.values()].filter(a=>a.requestedLod===0).length,5);
  assert.ok([...traffic.cars.values()].every(a=>a.model.coarse&&!a.driver));
  assert.ok(traffic.headlights.lights.every(l=>l.visible));
  traffic.step(.016,{x:1000,y:0,z:1000},null,false,0,2000);
  assert.ok(traffic.headlights.lights.every(l=>l.visible&&l.intensity===0));
- const retained=traffic.cars.get(rows[0].id),originalModel=retained.model;
- // Simulate an already loaded imported original with its resident geometry.
- retained.row.assetModel='grand-tourer';retained.model.premium=true;retained.model.nativeLights={head:new Set(),rear:new Set(),blink:new Set()};retained.model.coarse=false;retained.lod=1;
- assert.ok(importedVehicleSatisfied(retained,1));assert.ok(!importedVehicleSatisfied(retained,0));
- traffic.load(retained,2);assert.equal(retained.model,originalModel,'distant loaded cars are not discarded');
- traffic.step(.016,{x:0,y:0,z:0},null,false,0,2400);assert.equal(retained.model,originalModel);
- traffic.step(.016,{x:1000,y:0,z:1000},null,false,0,2800);assert.equal(retained.model,originalModel);assert.ok(!retained.root.visible);
- assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
- retained.lod=0;assert.equal(residentVehicleLod(retained,200,false),2);assert.equal(residentVehicleLod(retained,20,false),1);assert.equal(residentVehicleLod(retained,20,true),0);
- assert.equal(residentVehicleLod({model:{coarse:true}},150,false),2);
- const second=traffic.cars.get(rows[1].id);
- second.row.assetModel='luxury-suv';second.row.speed=0;
- retained.row.speed=7;
- assert.equal(residentVehicleLod(retained,2,false,true),1,'passing traffic stays on the lighter model');
- retained.row.speed=0;
- assert.equal(residentVehicleLod(retained,8,false,true),1);
- traffic.planDetails({x:0,z:0},null,3200);
- assert.equal(retained.requestedLod,0);
- assert.equal(second.requestedLod,1,'only one parked vehicle in inspection detail');
- assert.equal(residentVehicleLod(retained,8,false,true),0,'do not swap on a doorstep');
- assert.equal(residentVehicleLod(retained,11,false,true),1);
- traffic.planDetails({x:0,z:0},second.row.id,3300);
- assert.equal(retained.requestedLod,1);assert.equal(second.requestedLod,0,'driver takes priority');
- const farReal={row:{assetModel:'grand-tourer'},model:{nativeLights:{},premium:false},lod:2};
- assert.ok(!importedVehicleSatisfied(farReal,2));assert.ok(!importedVehicleSatisfied(farReal,1));
+ assert.equal(residentVehicleLod({model:{coarse:true}},150,false),0);
  const sample=traffic.cars.get(rows[0].id);let tris=0;sample.model.root.traverse(o=>{if(o.isMesh)tris+=(o.geometry.index?.count||o.geometry.attributes.position.count)/3;});
  assert.ok(tris<20000,'bounded distance model triangles');
- assert.equal(vehiclePresentationLod(13,false,profile,0),0);
- assert.equal(vehiclePresentationLod(13,false,profile,1),1);
- assert.equal(vehiclePresentationLod(200,true,profile),0);
  traffic.clear();assert.equal(scene.children.length,0);
 }
-console.log('Vehicle resident original models, distance visibility and own-car priority verified');
+console.log('Legacy vehicle original requests and headlight visibility verified');
 {
  const motion=new VehicleMotion(),row={position:[0,0,0],yaw:Math.PI-.1,speed:4,steer:0,npc:true,spawnSeq:0};
  for(let i=0;i<4;i++)motion.push({...row,position:[0,0,-i],yaw:i?-Math.PI+.1:row.yaw},100+i*.25,1000+i*250);
@@ -1968,21 +1940,24 @@ console.log('Vehicle timestamp interpolation, regional deformation and repair ve
 console.log('Traffic fire stages, bounded particle pools, distance culling and cleanup verified');
 
 import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureFittedDriver,applyVehicleDriverPose,seatedDriverTop,taxiPassengerSeat,setWheelBurstVisual,disposeWheelBurstVisual} from './free_traffic.js';
+function premiumFixture(name){
+ const spec=premiumModelSpec(name),raw=new THREE.Group();
+ const paint=new THREE.MeshPhysicalMaterial({color:0x992222,clearcoat:.8});paint.name=spec.paint;
+ const body=new THREE.Mesh(new THREE.BoxGeometry(...spec.size),paint);body.name='Body';
+ body.position.set(0,spec.minY+spec.size[1]/2,-spec.centerZ);raw.add(body);
+ for(const [i,key] of ['Wheel_FL','Wheel_FR','Wheel_RL','Wheel_RR'].entries()){
+  const wheel=new THREE.Mesh(new THREE.BoxGeometry(.2,.6,.6),new THREE.MeshStandardMaterial());wheel.name=key;
+  wheel.position.set(i%2===0?.7:-.7,.31,i<2?1.3:-1.3);raw.add(wheel);
+ }
+ const steering=new THREE.Group();steering.name='Steering_Wheel';raw.add(steering);
+ steering.position.set(spec.hip[0],spec.hip[1]+.25,spec.hip[2]+.5);
+ return {model:normalizeVehicleTemplate(raw,name),paint,dispose(){raw.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose();}});}};
+}
 {
  const names=['boxy-off-roader','grand-tourer','luxury-suv','mid-engine-supercar','muscle-coupe'];
  assert.equal(premiumModelSpec('__proto__'),null);
  for(const name of names){
-  const spec=premiumModelSpec(name),raw=new THREE.Group();
-  const paint=new THREE.MeshPhysicalMaterial({color:0x992222,clearcoat:.8});paint.name=spec.paint;
-  const body=new THREE.Mesh(new THREE.BoxGeometry(...spec.size),paint);body.name='Body';
-  body.position.set(0,spec.minY+spec.size[1]/2,-spec.centerZ);raw.add(body);
-  for(const [i,key] of ['Wheel_FL','Wheel_FR','Wheel_RL','Wheel_RR'].entries()){
-   const wheel=new THREE.Mesh(new THREE.BoxGeometry(.2,.6,.6),new THREE.MeshStandardMaterial());wheel.name=key;
-   wheel.position.set(i%2===0?.7:-.7,.31,i<2?1.3:-1.3);raw.add(wheel);
-  }
-  const steering=new THREE.Group();steering.name='Steering_Wheel';raw.add(steering);
-  steering.position.set(spec.hip[0],spec.hip[1]+.25,spec.hip[2]+.5);
-  const model=normalizeVehicleTemplate(raw,name),d=model.userData.driver;
+  const {model,paint,dispose}=premiumFixture(name),d=model.userData.driver;
   assert.ok(Math.abs(model.scale.x-model.scale.y)<1e-9&&Math.abs(model.scale.y-model.scale.z)<1e-9);
   const size=new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
   assert.ok(size.x<=1.951&&size.z<=4.801&&size.y<=1.741);
@@ -1997,10 +1972,70 @@ import {normalizeVehicleTemplate,premiumModelSpec,createImportedVehicle,measureF
   assert.equal(paint.color.getHex(),0x992222);
   assert.equal(!!instance.root.getObjectByName('Premium taxi roof sign'),taxi);
   for(const m of instance.root.userData.ownedMaterials)m.dispose();
-  raw.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose();}});
+  dispose();
  }
 }
 console.log('Premium vehicle orientation, proportional scaling, driver seats, steering pivots and taxi repaint verified');
+{
+ const scene=new THREE.Scene(),traffic=new TrafficView(scene,{streaming:true,originalOnly:true});
+ const rows=['grand-tourer','luxury-suv'].map((assetModel,i)=>({id:'resident-'+i,kind:i?'suv':'sedan',assetModel,
+  position:[i*3,0,0],color:'#aabbcc',speed:0,yaw:0,steer:0,hp:100,spawnSeq:0}));
+ const loads=[];
+ traffic.performance=WORLD_PERFORMANCE_PROFILES[0];
+ traffic.load=(a,lod)=>loads.push([a.row.id,lod]);
+ traffic.sync(rows,[],0,0);
+ traffic.step(.016,{x:0,y:0,z:110},null,false,0,100);
+ assert.deepEqual(loads,rows.map(r=>[r.id,0]),'Both cars need their original on first sight');
+ delete traffic.load;
+ const residents=rows.map(row=>{
+  const a=traffic.cars.get(row.id);
+  assert.equal(residentVehicleLod(a,200,false),0,'A distant first sighting needs the original');
+  assert.ok(!a.model.coarse&&!a.model.root.children.length&&!importedVehicleSatisfied(a,2));
+  const fixture=premiumFixture(row.assetModel),model=createImportedVehicle(fixture.model,row,0);
+  const assetKey='premium:'+row.assetModel+':0';
+  a.model.root.removeFromParent();a.root.add(model.root);
+  Object.assign(a,{model,assetKey,lod:0,loadStatus:'ready'});
+  for(const lod of [0,1,2]){
+   assert.ok(importedVehicleSatisfied(a,lod));
+   for(const invalid of [{lod:1},{assetKey:'premium:muscle-coupe:0'},{assetKey:'premium:'+row.assetModel+':1'},
+    {model:{...model,nativeLights:null}},{model:{...model,premium:false}}]){
+    assert.ok(!importedVehicleSatisfied({...a,...invalid},lod),'Only the exact original can satisfy a vehicle request');
+   }
+   traffic.load(a,lod);
+   assert.ok(!a.pending&&!a.wanted);
+  }
+  return {a,model,root:model.root,assetKey,dispose:fixture.dispose};
+ });
+ traffic.load=()=>assert.fail('A resident original must never trigger another load');
+ let now=100;
+ for(const profile of WORLD_PERFORMANCE_PROFILES){
+  traffic.performance=profile;
+  // Repeat the approach across the old distance and inspection thresholds.
+  // Keep the other parked car in view while switching drivers.
+  for(const [z,own=null,speed=0,scoped=false] of [[220],[220,null,0,true],[110],[11],[8],[2,null,7],[2],
+   [2,rows[0].id],[2],[2,rows[1].id],[2],[8],[11],[110],[220]]){
+   now+=z===110?4000:400;
+   traffic.sync(rows.map(r=>({...r,speed,position:[r.position[0],0,speed?2.8:0],driverSlot:r.id===own?1:null})),[],now/1000,now);
+   traffic.step(.016,{x:0,y:0,z},own,!!own,0,now,scoped);
+   for(const {a,model,root,assetKey} of residents){
+    assert.equal(traffic.cars.get(a.row.id),a);
+    assert.equal(residentVehicleLod(a,z,a.row.id===own),0);
+    assert.equal(a.requestedLod,0);assert.equal(a.lod,0);assert.equal(a.assetKey,assetKey);
+    assert.equal(a.model,model);assert.equal(a.model.root,root);assert.equal(root.parent,a.root);
+    assert.equal(a.root.visible,scoped||z<profile.carRadius);
+    assert.equal(a.root.parent,a.root.visible?scene:null);
+   }
+  }
+ }
+ // Only an authoritative model change may replace an actor with the same ID.
+ traffic.sync([{...rows[0],assetModel:'muscle-coupe'},rows[1]]);
+ assert.notEqual(traffic.cars.get(rows[0].id),residents[0].a);
+ assert.equal(residents[0].root.parent,null);
+ assert.equal(traffic.cars.get(rows[1].id).model,residents[1].model);
+ traffic.clear();assert.equal(scene.children.length,0);
+ for(const {dispose} of residents)dispose();
+}
+console.log('Two simultaneous original cars survive approach, driving, exit and culling without reloads');
 {
  const wheel=new THREE.Group(),rubber=new THREE.MeshStandardMaterial(),metal=new THREE.MeshStandardMaterial();
  rubber.name='Tire_Rubber';metal.name='Original_Alloy_Rim';
@@ -3766,7 +3801,7 @@ import {FireStationView,fireStationSolids} from './fire_station.js';
  assert.equal(cooled.fire,0);
  traffic.sync([{...crew,waterTarget:null,blueLight:false},manual],[],100.2,1200);
  traffic.step(.036,{x:85,y:0,z:0},null,false,1,1250);
- assert.ok(!truck.water.flow.visible&&!truck.detail.visible);
+ assert.ok(!truck.water.flow.visible&&truck.detail.visible);
  assert.ok(truck.strobes.every(m=>m.emissiveIntensity<.1));
  let disposed=0;
  truck.water.spray.geometry.addEventListener('dispose',()=>disposed++);

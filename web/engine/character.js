@@ -160,7 +160,7 @@ export function createCharacter(value,{legacyOnly=false,studio=false,villageNpc=
    arms.push(arm);elbows.push(part(arm,[0,-.29,0]));legs.push(leg);knees.push(part(leg,[0,-.425,0]));
   }
   const height=[.925,1,1.075][a.height];body.scale.y=height;body.visible=false;
-  root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,lowDetail,specialEvent:!!specialEvent,originalOnly:!deferredVisual,
+  root.userData={character:a,body,head,arms,elbows,legs,knees,phase:0,height,villageNpc,lowDetail,specialEvent:!!specialEvent,originalOnly:originalOnly||!deferredVisual,
    arenaStandard:!!arenaStandard,npcAddon:villageNpc&&value?.npcAddon===26?26:null,
    beachOutfit:villageNpc&&Number.isInteger(value?.beachOutfit)&&suits[value.beachOutfit-1]?value.beachOutfit:0};
   if(!legacyOnly)prepareRealistic(root,a,options,studio);

@@ -2,10 +2,7 @@ import * as THREE from 'three';
 import {loadVerifiedModel} from './model_texture_loader.js';
 import {startupError} from './startup_assets.js';
 
-const MODELS=[
- {file:'titan-lod0.glb',bytes:3716704,sha256:'60eea077963e399c2043ed076b9119da549010a2056769209273e80d71f78748'},
- {file:'titan-lod1.glb',bytes:844744,sha256:'37e17e4f327120a7c408a68a7b4ef2074ce230bffaaaa1a8628cc9b0d7a91fd1'}
-];
+const MODEL={file:'titan-lod0.glb',bytes:3716704,sha256:'60eea077963e399c2043ed076b9119da549010a2056769209273e80d71f78748'};
 const AXLE=new THREE.Vector3(1,0,0);
 
 // Each batch stores its original poses once. Movement is in chassis space
@@ -51,19 +48,11 @@ function runningGear(mesh,radius){
  };
 }
 
-export async function createTitan(lod=0,{residentLod=-1}={}){
- const preferred=lod>0?1:0;
- let level=preferred,gltf,warning='';
- for(const candidate of [preferred,1-preferred]){
-  // If the other original is already displayed, keep it rather than
-  // reparsing and uploading the very same geometry after a failed swap.
-  if(candidate===residentLod)break;
-  try{
-   gltf=await loadVerifiedModel('/assets/polyhaven/vehicles/',MODELS[candidate],[],{reliable:true});
-   level=candidate;break;
-  }catch(error){warning+=(warning?'; ':'')+startupError(error);}
- }
- if(!gltf)throw Error('TITAN X01: '+warning);
+export async function createTitan(){
+ // The verified loader retries the same original after a failed transfer.
+ let gltf;
+ try{gltf=await loadVerifiedModel('/assets/polyhaven/vehicles/',MODEL,[],{reliable:true});}
+ catch(error){throw Error('TITAN X01: '+startupError(error),{cause:error});}
  const {scene:root}=gltf;
  const owned=new Set(),images=new Set(),motion=[];
  const radii={Road:.331,Drive:.359,Idler:.290};
@@ -86,7 +75,7 @@ export async function createTitan(lod=0,{residentLod=-1}={}){
   }
  });
  return {
-  root,lod:level,warning,
+  root,lod:0,
   // Inputs are signed metres travelled this frame, including turns in place.
   update(leftDistance,rightDistance,dt){
    if((!leftDistance&&!rightDistance)||!Number.isFinite(leftDistance)||!Number.isFinite(rightDistance))return;
