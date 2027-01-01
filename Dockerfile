@@ -11,7 +11,7 @@ COPY web/engine/weapon_pack.js web/engine/weapon_pack.json web/engine/weapon_pac
 COPY web/engine/aircraft_receivers.js web/engine/aircraft_shadow.js web/engine/lake_surface_shader.js web/engine/public_parks.js web/engine/beach_outfit.js web/engine/beach_volley.js ./
 COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
-COPY web/engine/swimming.js web/engine/cabin_doors.js web/engine/cabin_cut.js web/engine/construction_work.js web/engine/site_vehicles.js web/engine/town_growth.js web/engine/town_streets.js web/engine/builder_pose.js web/engine/parachute.js web/engine/frontier_sites.js web/engine/frontier_sites.json web/engine/frontier_water.js web/engine/flight.js ./
+COPY web/engine/swimming.js web/engine/cabin_doors.js web/engine/driver_ejection.js web/engine/cabin_cut.js web/engine/construction_work.js web/engine/site_vehicles.js web/engine/town_growth.js web/engine/town_streets.js web/engine/builder_pose.js web/engine/parachute.js web/engine/frontier_sites.js web/engine/frontier_sites.json web/engine/frontier_water.js web/engine/flight.js ./
 COPY web/engine/street_finish.js web/engine/vehicle_finish.js web/engine/police_station.js web/engine/fire_station.js web/engine/fire_engine.js web/engine/vehicle_batch.js web/engine/repair_truck.js web/engine/repair_backhoe.js web/engine/suv_detail.js web/engine/weather_cycle.json web/engine/vehicle_crash.js ./
 COPY web/engine/avatar_images.js web/engine/service_model_damage.js web/engine/vehicle_damage_progressive.js ./
 COPY web/game.js web/index.html web/updater.js web/audio.js web/free-world-transport.js web/free-world-worker.js web/world-preload.js ./

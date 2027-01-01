@@ -97,11 +97,13 @@ class PoliceVehicleTests(unittest.TestCase):
 
     def test_patrol_takeover_preserves_officers_and_civilian_identities(self):
         self.enter('first',self.t.cars['car-1'])
+        self.now+=2.3
         self.request('first','vehicle_exit')
         for player,c in zip(('first','second'),self.patrols):
             self.enter(player,c)
             self.switch(player,c,'blueLight')
             self.switch(player,c,'siren')
+            self.now+=2.3
             self.request(player,'vehicle_exit')
             self.assertFalse(c['siren'] or c['blueLight'])
         drivers=[n for n in self.w.village.snapshot() if n['driverCar']]

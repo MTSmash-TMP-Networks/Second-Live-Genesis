@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.9
+
+- Sichtbare, serverautorisierte Fahrzeugübernahme mit animierter Fahrertür, Herausziehen und Aufstehen des bisherigen NPC-Fahrers.
+- Synchronisierte Zeitgeber und geprüfter Ausstiegsbereich, ohne Änderung an den Originalmodellen oder am allgemeinen Renderbudget.
+- Übernimmt #136 auf aktueller Basis; veralteter Performance-Entwurf #124 bleibt ungemergt.
+
 ## 0.17.8
 
 - Remove the background model transfer rate cap (2 MiB/s), fixed parallel download caps, and per-pass file/byte limits. Start all selected unique downloads through the browser's connection scheduler.
