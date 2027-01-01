@@ -931,7 +931,7 @@ export class FreeWorldView{
    }
    const pending=tasks.filter(t=>!isReady(t)),ready=tasks.length-pending.length;
    const waiting=pending.find(t=>!t.streamable)||pending[0];
-   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld||completeWorld?' Komponenten der Welt':' Komponenten im Startbereich')+(waiting?' · '+waiting.label:''),ratio:tasks.length?ready/tasks.length:1});
+   onProgress({phase:'Originalmodelle werden vorbereitet',detail:ready+' / '+tasks.length+(fullWorld||completeWorld?' Komponenten in der Welt':' Komponenten im Startbereich')+(waiting?' · '+waiting.label:''),ratio:tasks.length?ready/tasks.length:1});
    if(ready===tasks.length)break;
    // Continue after a bounded grace period once the actual world is safe.
    // Slow avatars keep their existing distance bodies and retry on demand.
