@@ -45,7 +45,7 @@ const manifests=new Map([
  [prefix+'service-models/manifest.json',{files:[record(fuel),record(workshop)]}],
  [prefix+'vehicles/manifest.json',{files:[record(taxi)]}],
 ]);
-const manifestHits=new Map(),normalAssets=[fuel,workshop,taxi,grass];
+const missingManifests=[],manifestHits=new Map(),normalAssets=[fuel,workshop,taxi,grass];
 // The built-in bus must not request the absent premium manifest, even when closest.
 const snapshot={spawn:[0,0,0],serviceStation:{origin:[4,0,0]},vehicles:[
  {id:'bus-1',kind:'suv',assetModel:'city-shuttle',publicBus:true,position:[2,0,0]},
@@ -84,6 +84,7 @@ const server=createServer((req,res)=>{
   if(name==='/index.html')res.setHeader('Set-Cookie','session=preload-browser-fixture; Path=/; HttpOnly; SameSite=Strict');
   res.end(body);return;
  }
+ if(pathname.endsWith('/manifest.json'))missingManifests.push(pathname);
  res.writeHead(404);res.end();
 });
 await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
@@ -150,13 +151,23 @@ try{
  manifests.set('/engine/rocketbox_manifest.json',{models:[{file:'ryan_smart.glb',size:avatar.body.length}]});
  manifests.set('/engine/player_avatar_manifest.json',{models:[]});
  manifests.set('/assets/avatars/data/npc-overrides.json',{models:[]});
- const whole={...snapshot,scenery:[{kind:'house',modelKey:'residence-concept',bounds:[[900,0,900],[20,10,20]]},{kind:'park',modelKey:'football-field',bounds:[[1200,0,1200],[100,1,70]]}]};
+ // Match current Docker/Debian layout: only pinned bus/TITAN GLBs are
+ // installed under vehicles/, and all regular cars use premium-vehicles/.
+ const premiumCars=['luxury-suv','grand-tourer'].flatMap(model=>[0,1].map(lod=>
+  asset(prefix+'premium-vehicles/'+model+'-lod'+lod+'-png.glb',modelBytes(model+'-'+lod))));
+ manifests.set(prefix+'premium-vehicles/manifest.json',{files:premiumCars.map(record)});
+ const oldManifest=manifests.get(prefix+'vehicles/manifest.json');
+ manifests.delete(prefix+'vehicles/manifest.json');
+ const whole={...snapshot,vehicles:[snapshot.vehicles[0],{kind:'taxi',assetModel:'luxury-suv',position:[5,0,0]},
+  {kind:'sedan',assetModel:'grand-tourer',position:[900,0,800]}],scenery:[{kind:'house',modelKey:'residence-concept',bounds:[[900,0,900],[20,10,20]]},{kind:'park',modelKey:'football-field',bounds:[[1200,0,1200],[100,1,70]]}]};
  const prepared=await page.evaluate(async snapshot=>{
   const h=globalThis.preloadTest,p=new h.module.WorldPreloader(),options=h.module.foregroundPreloadOptions();
   const plan=await p.plan(snapshot,options);await p.download(plan,options);await p.download(plan,options);
   return {urls:plan.map(x=>x.url),count:p.completed.size};
  },whole);
- for(const file of [distantVilla,pitch,avatar,bus]){
+ assert.ok(!missingManifests.includes(prefix+'vehicles/manifest.json'),'Complete load must not attempt the removed vehicle manifest');
+ manifests.set(prefix+'vehicles/manifest.json',oldManifest);
+ for(const file of [distantVilla,pitch,avatar,bus,...premiumCars]){
   assert.ok(prepared.urls.some(url=>url.startsWith(file.path+'?')),file.path);
   assert.equal(file.requests,1,'Full-world source must be in the browser cache');
  }

@@ -133,6 +133,33 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   assert.ok(assets.some(a=>a.url.includes(path)),path);
  assert.equal(assets.length,new Set(assets.map(a=>a.url)).size);
 }
+// Production images no longer generate a legacy vehicles manifest. The
+// standalone bus and TITAN files remain in that directory and the civilian
+// fleet (including taxis) uses the separate premium manifest.
+{
+ const position=[0,0,146],vehicles=[shuttle,{kind:'tank',assetModel:'titan-x01',position},
+  {kind:'taxi',assetModel:'luxury-suv',position},{kind:'sedan',assetModel:'grand-tourer',position:[900,0,800]}];
+ const production={spawn:position,vehicles,scenery:[]},opts=foregroundPreloadOptions(),prefix='/assets/polyhaven/';
+ const premium={files:records(['luxury-suv-lod0','luxury-suv-lod1','grand-tourer-lod0','grand-tourer-lod1'])};
+ const byURL=new Map([[prefix+'nature/manifest.json',manifests.nature],[prefix+'premium-vehicles/manifest.json',premium],
+  [prefix+'world-models/manifest.json',{files:[]}],[prefix+'residential/manifest.json',{files:[]}],
+  [prefix+'vegetation/manifest.json',{models:{}}],['/engine/rocketbox_manifest.json',{models:[]}],['/engine/player_avatar_manifest.json',{models:[]}]]);
+ const calls=[],loader=new WorldPreloader({fetcher:async url=>{
+  calls.push(url);return byURL.has(url)?new Response(JSON.stringify(byURL.get(url))):new Response('Not found',{status:404});
+ }});
+ const assets=await loader.plan(production,opts);
+ assert.ok(!calls.includes(prefix+'vehicles/manifest.json'),'Do not require the removed legacy manifest');
+ for(const record of premium.files)assert.ok(assets.some(a=>a.url.includes('/premium-vehicles/'+record.file)),record.file);
+ for(const file of ['school-bus.glb','titan-lod0.glb','titan-lod1.glb'])assert.ok(assets.some(a=>a.url.includes('/vehicles/'+file+'?')),file);
+ byURL.delete(prefix+'premium-vehicles/manifest.json');
+ await assert.rejects(loader.plan(production,opts),/Asset-Verzeichnis nicht erreichbar: premium \(HTTP 404\)/);
+ byURL.set(prefix+'premium-vehicles/manifest.json',premium);
+ // For a genuinely legacy vehicle a missing manifest remains a real error.
+ const legacy={...production,vehicles:[...vehicles,{kind:'taxi',position}]};
+ await assert.rejects(loader.plan(legacy,opts),/Asset-Verzeichnis nicht erreichbar: vehicles \(HTTP 404\)/);
+ byURL.set(prefix+'vehicles/manifest.json',manifests.vehicles);
+ assert.ok((await loader.plan(legacy,opts)).some(a=>a.url.includes('/vehicles/taxi-lod0-png.glb')));
+}
 const outer={...snapshot,hospital:{origin:[0,0,45]},ambulance:{position:[0,0,44]}};
 for(const plan of [
  foregroundPreloadOptions(false,{deviceMemory:4}),

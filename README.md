@@ -1,8 +1,13 @@
 # Second Live – World Genesis
 
-**V0.17.11 · Vollständige Weltvorbereitung**
+**V0.17.12 · Free-World-Ladehotfix**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.12 – Free-World-Ladehotfix
+
+- Die vollständige Weltvorbereitung fordert das entfernte Fahrzeugmanifest nur dann an, wenn tatsächlich ein älteres Fahrzeug verwendet wird. Aktuelle Pkw und Taxis werden über das Premium-Manifest geladen; Schulbus und TITAN behalten ihre Originaldateien.
+- Regressionstests mit fehlendem Altmanifest und aktuellem Fahrzeugkatalog. Fehlende benötigte Originaldateien bleiben echte Ladefehler; keine Abstriche an Originalmodellen oder Vorladeumfang.
 
 ## Neu in 0.17.11 – Vollständige Weltvorbereitung
 

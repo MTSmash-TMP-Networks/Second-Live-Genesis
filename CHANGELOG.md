@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.12
+
+- Behebt HTTP 404 für das nicht mehr ausgelieferte Alt-Fahrzeugmanifest beim vollständigen Free-World-Vorladen. Premium-Flotte sowie separat bereitgestellte Bus- und TITAN-Originale bleiben Bestandteil der Vorbereitung.
+- Testet die aktuelle Installationsstruktur einschließlich fehlender Altdatei und weiterhin strikter Prüfung tatsächlich benötigter Manifeste.
+
 ## 0.17.11
 
 - Vollständige öffentliche Free-World-Dateivorbereitung vor dem Beitritt: entfernte Originalgebäude, LODs, Personen, Sportplatz, Hafen, Baustelle und Möbel.

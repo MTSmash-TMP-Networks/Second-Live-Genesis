@@ -227,7 +227,9 @@ export class WorldPreloader{
   const needs=worldAssetNeeds(snapshot,selection),kinds=['nature'];
   if(needs.service.length)kinds.push('service');if(needs.world.length)kinds.push('world');
   if(needs.cars.some(c=>c.premium))kinds.push('premium');if(needs.cars.some(c=>!c.premium))kinds.push('vehicles');
-  if(completeWorld)for(const kind of ['world','residential','vehicles','vegetation','avatars','playerAvatars','npcOverrides'])if(!kinds.includes(kind))kinds.push(kind);
+  // The retired vehicle catalog is absent in current builds. School bus and
+  // TITAN have pinned standalone URLs; only actual legacy cars need its manifest.
+  if(completeWorld)for(const kind of ['world','residential','vegetation','avatars','playerAvatars','npcOverrides'])if(!kinds.includes(kind))kinds.push(kind);
   const manifests={};
   // Small manifests are revalidated for every preparation. Cache warming
   // uses exactly the URL later requested by the existing model loaders.
