@@ -6,7 +6,7 @@ window.runResidential=async(rows)=>{
  const view=new VillageView(scene,{deferModels:true});
  view.set(rows,[]);
  const houses=rows.filter(r=>r.kind==='house');
- const result=[];
+ const result=[];window.residentialScreens={};
  check(view.estateRoot.children.length===1,'Residential paving not batched');
  const pavement=view.estateRoot.children[0].geometry;
  check(pavement.attributes.position.count>100&&pavement.attributes.normal.getY(0)>.9,'Missing walkable pavement');
@@ -18,7 +18,7 @@ window.runResidential=async(rows)=>{
  check(houses.every(r=>view.modelRetries.has(r.modelKey)&&!view.buildings.get(r.id).imported),'Failed model stuck without retry');
  for(const item of view.modelRetries.values())item.at=0;
  await view.loadModels(houses.map(r=>r.modelKey));
- const renderer=new THREE.WebGLRenderer({antialias:false});renderer.setSize(480,270);renderer.setPixelRatio(1);
+ const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});renderer.setSize(480,270);renderer.setPixelRatio(1);
  scene.add(new THREE.HemisphereLight(0xfff5e5,0x646e79,3));
  const sun=new THREE.DirectionalLight(0xffffff,3);sun.position.set(-80,50,-40);scene.add(sun);
  const camera=new THREE.PerspectiveCamera(54,480/270,.1,220);
@@ -44,15 +44,39 @@ window.runResidential=async(rows)=>{
   check(!hits.length,'Open entrance is visually blocked '+row.modelKey);
   for(const [id,p] of entry.roomDoorRigs){row.roomDoors[id].open=true;view.syncDoors(rows,[row.id]);view.step(1);check(Math.abs(p.rotation.y)>.9,'Interior door stays closed');}
   const stair=row.fit.nativeWalk;
-  if(stair?.generated){
+  if(stair){
    const [min,size]=row.bounds,cx=min[0]+size[0]/2,cz=min[2]+size[2]/2,side=row.door.side;
    entry.imported.updateMatrixWorld(true);
-   for(const [x0,z0,x1,z1,top] of stair.steps){
-    const x=cx+side*(z0+z1)/2,z=cz-side*(x0+x1)/2;
+   const point=(x,z)=>[cx+side*z,cz-side*x];
+   const floorHit=(lx,lz,height)=>{
+    const [x,z]=point(lx,lz);
+    const ray=new THREE.Raycaster(new THREE.Vector3(x,height+.075,z),new THREE.Vector3(0,-1,0),0,.15);
+    check(ray.intersectObject(entry.imported,true).some(h=>h.object.visible&&Math.abs(h.point.y-height)<.075),'Invisible physical floor '+row.modelKey+' '+[lx,lz,height]);
+   };
+   for(let i=1;i<stair.approach.length;i++){
+    const [x,z]=point(...stair.approach[i-1]),[tx,tz]=point(...stair.approach[i]);
+    const d=new THREE.Vector3(tx-x,0,tz-z),length=d.length();
+    for(const h of [.72,1.25]){
+     const ray=new THREE.Raycaster(new THREE.Vector3(x,stair.base+h,z),d.clone().normalize(),.01,length-.015);
+     const hit=ray.intersectObject(entry.imported,true).find(h=>h.object.visible);
+     check(!hit,'Entrance-to-stair path blocked '+row.modelKey+' '+i+' '+hit?.object.name+' '+hit?.distance);
+    }
+   }
+   for(const [x0,z0,x1,z1] of stair.patches){
+    for(const u of [.15,.50,.85])for(const v of [.15,.50,.85])floorHit(x0+(x1-x0)*u,z0+(z1-z0)*v,stair.upper);
+   }
+   for(const [x0,z0,x1,z1] of stair.basePatches)floorHit((x0+x1)/2,(z0+z1)/2,stair.base);
+   for(let i=0;i<stair.steps.length;i++){
+    const [x0,z0,x1,z1,top]=stair.steps[i], [lx,lz]=stair.route[i+1];
+    floorHit(lx,lz,top);
+    const [x,z]=point(lx,lz);
     const above=new THREE.Raycaster(new THREE.Vector3(x,top+.035,z),new THREE.Vector3(0,1,0),0,1.58);
     const obstruction=above.intersectObject(entry.imported,true).filter(h=>h.object.visible);
     check(!obstruction.length,'Stair headroom blocked '+row.modelKey+' '+top+' '+obstruction[0]?.object.name);
    }
+   const [x,z]=point(...stair.route.at(-1)),[tx,tz]=point(...stair.route[Math.max(1,stair.route.length-5)]);
+   camera.position.set(x,stair.upper+1.55,z);camera.lookAt(tx,stair.upper+.35,tz);renderer.render(scene,camera);
+   window.residentialScreens[row.modelKey]=renderer.domElement.toDataURL();
   }
   result.push({key:row.modelKey,finishes,drawCalls:renderer.info.render.calls,triangles:renderer.info.render.triangles,doorAngle:pivot.rotation.y,entryHit:hits[0]?.distance??null});
  }
@@ -65,6 +89,9 @@ window.runResidential=async(rows)=>{
  await view.parks.footballAsset;
  await new Promise(r=>setTimeout(r,50));
  const entry=view.parks.footballGroup;check(entry.installed,'Pitch not installed');
+ check(entry.group.children.length>1,'No signed field site');
+ camera.position.set(field.position[0]+20,18,field.position[2]+26);camera.lookAt(field.position[0],0,field.position[2]);renderer.render(scene,camera);
+ window.residentialScreens.football=renderer.domElement.toDataURL();
  const fixture=field.colliders.find(p=>view.parks.fixtures.get(p.id)?.labels.length);
  check(fixture,'No damage-bound fixture');
  const mesh=view.parks.fixtures.get(fixture.id).labels[0];

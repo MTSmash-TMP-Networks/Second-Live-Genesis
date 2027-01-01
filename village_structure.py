@@ -758,14 +758,17 @@ def native_walk_colliders(row):
         high=[max(p['bounds'][0][i]+p['bounds'][1][i] for p in pieces) for i in range(3)]
         return [low,[h-l for l,h in zip(low,high)]]
     pieces=[];previous=profile['base']
-    for x0,z0,x1,z1,top in profile['steps']:
+    for i,(x0,z0,x1,z1,top) in enumerate(profile['steps']):
         a=point(x0,z0);c=point(x1,z1)
         low=[min(a[0],c[0]),b[1]+previous,min(a[1],c[1])]
         size=[abs(a[0]-c[0]),top-previous,abs(a[1]-c[1])]
-        pieces.append({'bounds':[low,size]});previous=top
+        piece={'bounds':[low,size]}
+        if profile.get('stepPolygons'):
+            piece.update(axes=[0,2,1],poly=[point(*p) for p in profile['stepPolygons'][i]])
+        pieces.append(piece);previous=top
     common={'kind':'building-solid','hp':100,'building':row['id']}
     yield {**common,'id':row['id']+':native-stairs','bounds':extent(pieces),'pieces':pieces,
-           'stairAxis':2 if profile['axis']==0 else 0,'stairBase':b[1]+profile['base']}
+           'stairAxis':2 if profile['axis']==0 else 0,'stairBase':b[1]+profile['base'],**({'turningStair':True} if profile.get('stepPolygons') else {})}
     landing=pieces[-1]['bounds']
     pieces=[]
     for tri in profile['triangles']:
@@ -774,6 +777,10 @@ def native_walk_colliders(row):
         pieces.append({'bounds':[[x0,b[1]+profile['bottom'],z0],[x1-x0,profile['upper']-profile['bottom'],z1-z0]],
                        'axes':[0,2,1],'poly':poly})
     yield {**common,'id':row['id']+':native-upper-floor','bounds':extent(pieces),'pieces':pieces,'nativeFloor':True,'stairLanding':landing}
+    if profile.get('basePatches'):
+        pieces=[{'bounds':interior_box(row,[[x0,0,z0],[x1-x0,profile['base'],z1-z0]])}
+                for x0,z0,x1,z1 in profile['basePatches']]
+        yield {**common,'id':row['id']+':native-ground-floor','bounds':extent(pieces),'pieces':pieces,'nativeFloor':True}
 
 
 def stair_surface(part,x,z,limit=math.inf):
@@ -781,7 +788,7 @@ def stair_surface(part,x,z,limit=math.inf):
     for p in part['pieces']:
         b,s=p['bounds'];h=b[1]+s[1]
         if h<=limit+.025 and b[0]-.008<=x<=b[0]+s[0]+.008 and b[2]-.008<=z<=b[2]+s[2]+.008:
-            top=max(top,h)
+            if not p.get('poly') or prism_overlap([x-.005,h-.01,z-.005],[.01,.02,.01],p):top=max(top,h)
     # The upper slab starts 25 mm beyond the final tread. Support the
     # centre of the foot across that seam only, keeping side edges exact.
     if not math.isfinite(top) and 'stairAxis' in part:
@@ -832,6 +839,10 @@ def walker_overlap(a,s,part):
                 if dx*dx+dz*dz<radius*radius-1e-8 and (not q.get('poly') or prism_overlap(a,s,q)):return True
             elif prism_overlap(a,s,q):return True
         return False
+    if part.get('turningStair'):
+        foot=a[1]-.015
+        return any(p['bounds'][0][1]+p['bounds'][1][1]>foot+.301 and
+                   prism_overlap(a,s,p) for p in part['pieces'])
     if 'stairAxis' not in part:
         if part.get('nativeFloor') and part.get('stairLanding'):
             x,y,z=a[0]+s[0]/2,a[1]-.015,a[2]+s[2]/2
@@ -870,6 +881,7 @@ def colliders_for(row):
     damage=row.get('damage',{})
     if damage.get(str(BURNED_OUT))==REMOVED:return
     for face,(bounds,parts) in enumerate(physical_faces(row)):
+        if row.get('fit',{}).get('expansion') and face==0:continue
         if not any(damage.get(str(p['index']),0)>=REMOVED for p in parts):
             yield cut_building_openings({'id':row['id']+':solid:'+str(face),'kind':'building-solid','hp':100,'bounds':bounds},row,face)
         else:

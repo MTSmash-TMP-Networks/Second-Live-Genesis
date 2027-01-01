@@ -349,7 +349,7 @@ export function applyNativeAperture(root,spec){
   for(const {a} of offsets)for(let k=0;k<a.itemSize;k++)data.push(k===0?a.getX(i):k===1?a.getY(i):k===2?a.getZ(i):a.getW(i));
   const pos=g.attributes.position;coord.set(pos.getX(i),pos.getY(i),pos.getZ(i));
   world.copy(coord).applyMatrix4(mesh.matrixWorld);
-  return {data,p:world.toArray()};
+  return {data,p:world.toArray(),index:i};
  };
  const lerp=(a,b,t)=>({data:a.data.map((v,k)=>v+(b.data[k]-v)*t),p:a.p.map((v,k)=>v+(b.p[k]-v)*t)});
  const planes=[];
@@ -363,7 +363,7 @@ export function applyNativeAperture(root,spec){
   }
   return [inside,outside];
  }
- const output=offsets.map(()=>[]),groups=[];let vertices=0,affected=0;
+ const output=offsets.map(()=>[]),groups=[],indices=spec.keepIndexed?[]:null,originalIndices=indices?new Map():null;let vertices=0,affected=0,uniqueVertices=0;
  function emit(poly,materialIndex){
   if(poly.length<3)return;
   for(let j=1;j<poly.length-1;j++){
@@ -371,7 +371,11 @@ export function applyNativeAperture(root,spec){
    const a=tri[0].p,b=tri[1].p,c=tri[2].p;
    const ab=b.map((v,i)=>v-a[i]),ac=c.map((v,i)=>v-a[i]);
    if(Math.hypot(ab[1]*ac[2]-ab[2]*ac[1],ab[2]*ac[0]-ab[0]*ac[2],ab[0]*ac[1]-ab[1]*ac[0])<1e-10)continue;
-   for(const v of tri)offsets.forEach(({a,start},i)=>{for(let k=0;k<a.itemSize;k++)output[i].push(v.data[start+k]);});
+   for(const v of tri){
+    if(indices&&v.index!==undefined&&originalIndices.has(v.index)){indices.push(originalIndices.get(v.index));continue;}
+    if(indices){indices.push(uniqueVertices);if(v.index!==undefined)originalIndices.set(v.index,uniqueVertices);uniqueVertices++;}
+    offsets.forEach(({a,start},i)=>{for(let k=0;k<a.itemSize;k++)output[i].push(v.data[start+k]);});
+   }
    const last=groups.at(-1);
    if(last&&last.materialIndex===materialIndex)last.count+=3;else groups.push({start:vertices,count:3,materialIndex});
    vertices+=3;
@@ -398,6 +402,7 @@ export function applyNativeAperture(root,spec){
  if(!affected)return [];
  const next=new THREE.BufferGeometry();
  for(const [{name,a},i] of offsets.map((v,i)=>[v,i]))next.setAttribute(name,new THREE.Float32BufferAttribute(output[i],a.itemSize));
+ if(indices)next.setIndex(indices);
  if(g.groups.length)for(const v of groups)next.addGroup(v.start,v.count,v.materialIndex);
  next.computeBoundingBox();next.computeBoundingSphere();
  next.userData={...g.userData,nativeAperture:true,affectedTriangles:affected};

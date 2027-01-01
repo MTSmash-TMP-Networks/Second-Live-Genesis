@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {createServer} from 'node:http';
-import {readFile} from 'node:fs/promises';
+import {readFile,writeFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 const rows=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`import json
 from tempfile import TemporaryDirectory
@@ -33,4 +33,8 @@ try{
  await page.waitForFunction(()=>window.runResidential);
  console.log('Residential real-model WebGL:',JSON.stringify(await page.evaluate(rows=>window.runResidential(rows),rows)));
  assert.deepEqual(errors,[]);
+ if(process.env.RESIDENTIAL_SCREEN_DIR){
+  const screens=await page.evaluate(()=>window.residentialScreens);
+  for(const [name,value] of Object.entries(screens))await writeFile(process.env.RESIDENTIAL_SCREEN_DIR+'/'+name+'.png',Buffer.from(value.split(',')[1],'base64'));
+ }
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

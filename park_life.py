@@ -113,7 +113,32 @@ class ParkLife:
                 # alternate placement for an existing occupied world.
                 parcel=padded(pitch['bounds'],2.0)
                 pitch['estateClearance']=[parcel]
-                for key in [k for k,r in v.rows.items() if r['kind']=='tree' and intersects(r['bounds'],parcel)]:
+                # Provide a safe and signed pedestrian connection if the
+                # field borders a reachable roadway. Treat the path as part
+                # of the reserved parcel so it remains clear of vegetation.
+                b,s=pitch['bounds'];x,y,z=pitch['position']
+                from residential_expansion import closest_point
+                options=[]
+                for road in world.terrain.doc['roads']:
+                    for edge in ((x,b[2]),(x,b[2]+s[2]),(b[0],z),(b[0]+s[0],z)):
+                        q=closest_point(edge,road['points']);distance=math.dist(edge,q)
+                        shoulder=road['width']/2+.45
+                        if not shoulder<distance<30:continue
+                        end=[q[j]+(edge[j]-q[j])*shoulder/distance for j in range(2)]
+                        path=box(min(edge[0],end[0])-.8,min(edge[1],end[1])-.8,
+                                 max(edge[0],end[0])+.8,max(edge[1],end[1])+.8,.04)
+                        if any(intersects(path,o,.05) for o in fixed+swept):continue
+                        if world.terrain.max_height(*path)>.08:continue
+                        if any(world.terrain.height(path[0][0]+path[1][0]*i/4,path[0][2]+path[1][2]*j/4)<-.06 for i in range(5) for j in range(5)):continue
+                        options.append((distance,edge,end,path))
+                if options:
+                    _,edge,end,path=min(options,key=lambda o:o[0])
+                    pitch['paths']=[path];pitch['estateClearance'].append(padded(path,.5))
+                    pitch['sign']=[end[0],0.,end[1],math.atan2(edge[0]-end[0],edge[1]-end[1])]
+                else:
+                    pitch['sign']=[x,0.,b[2]+s[2]+.3,0.]
+
+                for key in [k for k,r in v.rows.items() if r['kind']=='tree' and any(intersects(r['bounds'],area) for area in pitch['estateClearance'])]:
                     v.rows.pop(key,None)
                 with closing(sqlite3.connect(v.path)) as db,db:
                     db.execute('INSERT OR REPLACE INTO residential_sites VALUES(?,?,?)',('football-field',*center))
