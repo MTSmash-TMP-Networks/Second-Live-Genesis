@@ -15,7 +15,7 @@ const server=createServer((req,res)=>{
  const m=path.match(/^\/assets\/polyhaven\/vehicles\/titan-lod([01])\.glb$/);
  if(m){
   const lod=+m[1],retry=url.searchParams.has('sl_retry');
-  requests.push({lod,retry,boot:url.searchParams.has('sl_boot')});
+  requests.push({lod,retry,boot:url.searchParams.has('sl_boot')||req.headers['x-secondlive-boot-asset']==='1',canonical:!url.searchParams.has('sl_boot')});
   if(mode==='missing'||(mode==='lod0missing'&&lod===0)){res.writeHead(404);res.end();return;}
   let bytes=assets[lod];
   if(mode==='corrupt'&&!retry){bytes=Buffer.from(bytes);bytes[bytes.length-1]^=1;}
@@ -43,7 +43,7 @@ try{
  console.log(JSON.stringify(results));assert.ok(results.every(r=>r.actual===r.lod&&r.meshes>25&&r.tracks.length===5&&r.tracks.every(t=>t.moved)));
  mode='corrupt';requests=[];
  assert.equal(await page.evaluate(async()=>{const {createTitan}=await import('/titan.js');const t=await createTitan(1);const lod=t.lod;t.dispose();return lod;}),1);
- assert.deepEqual(requests,[{lod:1,retry:false,boot:true},{lod:1,retry:true,boot:true}]);
+ assert.deepEqual(requests,[{lod:1,retry:false,boot:true,canonical:true},{lod:1,retry:true,boot:true,canonical:false}]);
  console.log('Same-size corrupt GLB rejected; direct retry verified.');
  mode='lod0missing';requests=[];
  const fallback=await page.evaluate(async()=>{
