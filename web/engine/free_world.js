@@ -6,6 +6,7 @@ import {TownStreets,withTownStreets} from './town_streets.js';
 import {CoastView} from './flight.js';
 import {buildHarbor,HARBOR_HOTEL} from './harbor.js';
 import {WorldOcclusion} from './world_occlusion.js';
+import {hiddenCabinRigs} from './world_render_pass.js';
 import {AircraftReceivers} from './aircraft_receivers.js';
 import * as THREE from 'three';
 import layout from './free_world_layout.json';
@@ -754,7 +755,7 @@ export class FreeWorldView{
   this.scene=new THREE.Scene();this.worldOcclusion=new WorldOcclusion();
   this.scene.userData.cullStaticWorld=camera=>this.worldOcclusion.apply(camera,this.harbor?.userData.occlusionWalls,this.village?.forest,this.harbor?.userData.occlusionMeshes);
   this.scene.userData.restoreStaticWorld=()=>this.worldOcclusion.restore();
-  this.scene.userData.worldMatrixCullRoots=()=>[this.village?.buildingRoot,this.village?.interiorRoot];
+  this.scene.userData.worldMatrixCullRoots=()=>[this.village?.buildingRoot,this.village?.interiorRoot,hiddenCabinRigs(this.traffic)];
   this.scene.userData.prepareTreeImpostor=()=>{for(const tile of this.village?.forest.tiles.values()||[])if(tile.impostor)return tile.impostor;return null;};
   this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,WORLD_PERFORMANCE_PROFILES[1].fogNear,WORLD_PERFORMANCE_PROFILES[1].fogFar);
   // This world root is permanently at the identity transform. Three.js
@@ -885,10 +886,6 @@ export class FreeWorldView{
     for(const root of [...(view?.interiorModules?.values()||[]),...[...(view?.partMeshes?.values()||[])].map(p=>p.mesh)]){
      const job=interiorReady(root);if(job)promise(root.name,job.then(()=>{if(root.userData.modelError)throw Error(root.userData.modelError);}));
     }
-   }
-   if(parks.footballGroup){
-    parks.updateFootballRange(player,this.viewRange?.radius||radius,true);
-    observe('Fußballplatz',()=>parks.footballGroup?.installed?'ready':parks.footballGroup?.error?'error':'loading',()=>parks.footballGroup?.error);
    }
    promise('Strandausstattung',parks.beachReady.then(()=>{
     for(const [name,asset] of parks.beachModels)if(!asset.model)throw Error('Strandmodell fehlt: '+name);
@@ -1189,7 +1186,6 @@ export class FreeWorldView{
   // Stumps keep the same planting clearance as live trees. Do not start
   // a new vegetation pass over the entire map for a fallen trunk.
   const boxes=rows.filter(r=>r.kind==='tree'||(r.hp??100)>0).map(freeBox);
-  for(const row of rows)for(const bounds of row.estateClearance||[])boxes.push(bounds);
   for(const lot of rows)if(lot.roads&&lot.side&&lot.bounds){
    const [[x,y,z],[w,h,d]]=lot.bounds;
    boxes.push([[lot.side>0?x+w:x-5.4,y,z],[5.4,h,d]]);

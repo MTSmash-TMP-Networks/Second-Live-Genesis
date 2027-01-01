@@ -214,7 +214,6 @@ def stage_runtime() -> Path:
         shutil.copy2(ROOT / source, dest)
     step("bundle_medical.py", ROOT / "optional-vehicles" / "medical", assets / "polyhaven" / "service-models")
     step("bundle_harbor_props.py", ROOT / "optional-harbor", assets / "polyhaven" / "harbor")
-    shutil.copytree(ROOT / "optional-residential", assets / "polyhaven" / "residential", dirs_exist_ok=True)
     shutil.copy2(ROOT / "docs" / "AVATAR-LICENSE.txt",
                  assets / "avatars" / "LICENSE.txt")
     step("bundle_npc_assets.py", ROOT / "optional-npcs",

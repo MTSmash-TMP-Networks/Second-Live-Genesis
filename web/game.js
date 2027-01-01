@@ -1,12 +1,12 @@
-import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.19';
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.19';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.19';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.19';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.20';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.20';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.20';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.20';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.19';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.20';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -175,7 +175,7 @@ function updatePerformanceHud(now,jsMs){
   'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | komplex übernommen '+(freeView.npcGait?.complexApplied||0)+' | Fehler '+(freeView.npcGait?.poseErrors||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
-  'Unsichtbare Gebäude/Interior: '+(stats.hiddenMatrixRoots||0)+' Matrix-Teilbäume übersprungen',
+  'Ausgeblendete Gebäude, Einrichtung und Insassen · '+(stats.hiddenMatrixRoots||0)+' Matrix-Teilbäume übersprungen',
   (()=>{const t=assetTransferMonitor.snapshot();return 'Asset-Transfers im Spiel: '+t.active+' offen | '+t.receiving+' im Empfang'+(t.files.length?' | '+t.files.join(', '):'');})(),
   'GPU (asynchron): '+(stats.gpu?.lastMs!=null?stats.gpu.lastMs.toFixed(1)+' ms | Spitze '+stats.gpu.peakMs.toFixed(1)+' ms | ≥50 ms '+stats.gpu.over50+' / '+stats.gpu.samples+' | Alter '+Math.round(stats.gpu.ageMs)+' ms':(stats.gpu?.status==='unsupported'?'Browser unterstützt keine GPU-Zeitabfrage':stats.gpu?.status||'Messung startet'))+
    ' | Messlücken '+(stats.gpu?.dropped||0),
@@ -1567,10 +1567,6 @@ function freeDoorTarget(s){
  const cabinGone=s.streetDamage?.cabin===0||s.buildingRuins?.some(r=>r.id==='cabin');
  const rows=[...(s.scenery||[]),...hospital].filter(r=>!cabinGone||r.kind!=='construction-site').flatMap(r=>r.doors?Object.entries(r.doors).map(([key,door])=>({...r,id:key==='lower'?r.id:r.id+':'+key,door})): [r]).filter(r=>r.door&&r.damage?.[-1]!==4&&r.door.enabled!==false&&(r.damage?.[448]||0)<4&&(!r.parts?.some(p=>p.doorLeaf)||r.parts.some(p=>p.doorLeaf&&(p.hp??100)>0)));
  const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
- // Open overhead leaves remain reachable at the original doorway.
- for(const r of s.scenery||[])if(r.damage?.[-1]!==4&&r.fit?.garageAdaptation)
-  for(const [id,door] of Object.entries(r.roomDoors||{}))if(door.garage)
-   for(const bounds of door.triggers||[])triggers.push({id,bounds,hp:100});
  const hit=freeRay(playerEye(),dir(),freeNearbyObstacles(freeObstacles(s),player.x,player.z,3.2).concat(triggers),3.2,false,s.terrain);
  if(typeof hit?.id==='string'&&hit.id.includes(':native-interior:')){
   const door=(s.scenery||[]).find(r=>r.damage?.[-1]!==4&&r.roomDoors?.[hit.id])?.roomDoors[hit.id];
@@ -1736,7 +1732,6 @@ function rebuildFreeObstacles(s,damageOnly=false){
   });
   s.structureCache=cache;s.structureParts=s.structureGroups.flatMap(group=>group.parts);
   s.parkMapKey=JSON.stringify(parks.map(r=>[r.id,r.bounds,r.paths]));s.parkRows=parks;
-  s.estateRows=buildings.filter(r=>r.fit?.expansion);s.estateMapKey=JSON.stringify(s.estateRows.map(r=>[r.id,r.visualBounds,r.estatePaths]));
   s.furnitureById=new Map(s.structureParts.concat(parkParts).filter(p=>p.furniture).map(p=>[p.id,p]));
  }
  // Missing geometry is selectable only at the ground-level debris. Keep
@@ -3681,7 +3676,7 @@ function minimapRoomShapes(walls,objects,layout,bodies,held){
 let lastMinimap=-Infinity;
 function freeMinimapLayer(s,dpr){
  const cached=s.minimapLayer;
- if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parking===s.residentialParking&&cached.parks===s.parkMapKey&&cached.estates===s.estateMapKey&&cached.dpr===dpr)return cached;
+ if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parking===s.residentialParking&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
  // Cache a square map around the extended world's midpoint. Limit the
  // backing canvas to 16 MiB even at high pixel ratios.
  const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,south=s.terrain?.south??half;
@@ -3735,10 +3730,6 @@ function freeMinimapLayer(s,dpr){
    for(const r of s.townRoads||s.villageRoads||[])if(r.kind==='street')box([r.x,0,r.z],[r.w,0,r.d],'#5e6162');
    for(const r of s.townRoads||[])if(r.kind==='parking')box([r.x,0,r.z],[r.w,0,r.d],'#549ad6');
   }
-  for(const row of s.estateRows||[]){
-   for(const path of row.estatePaths||[]){ctx.beginPath();path.points.forEach(([x,z],i)=>i?ctx.lineTo(x,z):ctx.moveTo(x,z));ctx.strokeStyle='#c9c4b8';ctx.lineWidth=path.width;ctx.stroke();}
-   const {p,s:size}=freeBounds({bounds:row.visualBounds||row.bounds});box(p,size,'#e1d5bc');
-  }
   for(const park of s.parkRows||[]){
    const {p,s}=freeBounds(park);box(p,s,park.kind==='beach'?'#efd291':park.kind==='transit-stop'?'#16969a':'#8ab35e');
    for(const bounds of park.paths||[]){const {p,s}=freeBounds({bounds});box(p,s,'#c9b894');}
@@ -3747,24 +3738,7 @@ function freeMinimapLayer(s,dpr){
   for(const x of [-half,east])box([x,0,cz],[.2,0,south+half],'#abb8bf');
   for(const z of [-half,south])box([cx,0,z],[east+half,0,.2],'#abb8bf');
   box([HARBOR_HOTEL.x,0,HARBOR_HOTEL.doorZ],[HARBOR_HOTEL.doorWidth,0,.5],'#ffc779');
- return s.minimapLayer={canvas,half:margin,cx,cz,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey,estates:s.estateMapKey};
-}
-// Prefer the actual installed pitch coordinates, independent of streamed
-// park meshes and scenery revisions. Legacy servers still provide the row.
-function footballMapSite(state){
- return state?.terrain?.footballField||state?.parkRows?.find(r=>r.modelKey==='football-field')||null;
-}
-function footballMarker(ctx,x,y,r=8){
- ctx.save();ctx.translate(x,y);
- ctx.fillStyle='#17532e';ctx.strokeStyle='#fff7d1';ctx.lineWidth=1.6;
- ctx.fillRect(-r,-r,r*2,r*2);ctx.strokeRect(-r,-r,r*2,r*2);
- ctx.fillStyle='#fff';ctx.font='bold '+Math.round(r*1.6)+'px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('F',0,.5);ctx.restore();
-}
-function footballMinimapPoint(site,project){
- const [x,,z]=site.position;
- const p=minimapEdge(project(x,z),59);
- // Keep the label visible even when the player is exactly at midfield.
- return Math.hypot(p[0]-96,p[1]-96)<19?[96,74]:p;
+ return s.minimapLayer={canvas,half:margin,cx,cz,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey};
 }
 function hotelMarker(ctx,x,y){
  // A bed distinguishes the hotel from the clinic's red H.
@@ -3811,8 +3785,6 @@ function drawTaxiMap(){
   const [x,,z]=station.origin;
   fireMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,13);
  }
- const football=footballMapSite(s);
- if(football){const [x,,z]=football.position;footballMarker(ctx,(x-layer.cx+half)/(2*half)*map.width,(z-layer.cz+half)/(2*half)*map.height,10);}
  dot(player.x,player.z,'#75e4c4');
  const dest=s.vehicles.find(v=>v.id===s.vehicle)?.taxiDestination;
  if(dest)dot(dest[0],dest[1],'#f6c94e');
@@ -3898,17 +3870,9 @@ function updateMinimap(now,vr=false){
    }
   if(freeState.towTruck){const p=freeView.traffic.service.renderPose?.position||freeState.towTruck.position;dot(project(p[0],p[2]),'#efa447',4);}
   if(freeState.ambulance){const p=freeView.traffic.medical.renderPose?.position||freeState.ambulance.position;dot(project(p[0],p[2]),'#55b8ff',4);}
-  for(const park of freeState.parkRows||[]){const {p}=freeBounds(park),q=project(p[0],p[2]);if(park.modelKey==='football-field'||Math.hypot(q[0]-96,q[1]-96)>73)continue;
+  for(const park of freeState.parkRows||[]){const {p}=freeBounds(park),q=project(p[0],p[2]);if(Math.hypot(q[0]-96,q[1]-96)>73)continue;
    ctx.fillStyle='#edf6d7';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.fillStyle='#3c733c';ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(park.kind==='beach'?'S':park.kind==='transit-stop'?'B':'P',...q);
   }
-  // Edge markers remain visible even before the original GLB is streamed.
-  const expansionHouses=freeState.estateRows||[];
-  const marker=(row,glyph,tint,radius)=>{const [b,s]=row.bounds,q=minimapEdge(project(b[0]+s[0]/2,b[2]+s[2]/2),radius);ctx.fillStyle=tint;ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#fff';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(glyph,...q);};
-  if(expansionHouses.length){const near=expansionHouses.filter(r=>{const [b,s]=r.bounds,q=project(b[0]+s[0]/2,b[2]+s[2]/2);return Math.hypot(q[0]-96,q[1]-96)<80;});
-   const d=r=>Math.hypot(r.bounds[0][0]+r.bounds[1][0]/2-player.x,r.bounds[0][2]+r.bounds[1][2]/2-player.z);
-   for(const row of near.length?near:[expansionHouses.reduce((a,b)=>d(a)<d(b)?a:b)])marker(row,'W','#98643d',82);
-  }
-
   if(freeState.hospital){const p=freeState.hospital.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#f8f8f3';ctx.fillRect(q[0]-6,q[1]-6,12,12);ctx.fillStyle='#c52932';ctx.font='bold 10px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('H',...q);}
   if(freeState.serviceStation){const p=freeState.serviceStation.origin,q=minimapEdge(project(p[0],p[2]),75);ctx.fillStyle='#e14339';ctx.fillRect(q[0]-5,q[1]-5,10,10);ctx.font='bold 8px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#fff';ctx.fillText('T',...q);}
   if(freeState.vehicle&&freeState.vehicles.some(v=>v.id===freeState.vehicle&&v.fireEngine)){
@@ -3939,8 +3903,6 @@ function updateMinimap(now,vr=false){
   const taxiGoal=freeState.vehicles.find(v=>v.id===freeState.vehicle)?.taxiDestination;if(taxiGoal)dot(minimapEdge(project(...taxiGoal),78),'#f6c94e',5);
   const hotel=minimapEdge(project(HARBOR_HOTEL.x,HARBOR_HOTEL.doorZ),80);
   if(freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0&&Math.hypot(hotel[0]-96,hotel[1]-96)>17)hotelMarker(ctx,...hotel);
-  const football=footballMapSite(freeState);
-  if(football)footballMarker(ctx,...footballMinimapPoint(football,project));
   // The station marker comes from terrain metadata and survives unloaded
   // meshes. Keep it separate from overlapping edge markers and the arrow.
   const fireStation=freeState.terrain?.fireStation;
@@ -3953,7 +3915,6 @@ function updateMinimap(now,vr=false){
    if(coast?.sites.airport)other.push(minimapEdge(project(0,-110),82));
    if(coast?.sites.base)other.push(minimapEdge(project(36,122),67));
    if(freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0)other.push(hotel);
-   if(football)other.push(footballMinimapPoint(football,project));
    const candidates=[79,58,43,27].map(r=>minimapEdge(q,r));
    candidates.push([96,73],[119,96],[73,96],[96,119]);
    const p=candidates.find(p=>Math.hypot(p[0]-96,p[1]-96)>=19&&other.every(a=>Math.hypot(p[0]-a[0],p[1]-a[1])>=17))||
@@ -3978,11 +3939,7 @@ function updateMinimap(now,vr=false){
   player.x>124?(terrainWater(freeState.terrain,player.x,player.z)?'Küste · Meer':'Küste'):
   player.z< -40&&terrainWater(freeState.terrain,player.x,player.z)?(player.x< -138?'Wasserfall':'Fluss'):null);
  const atHotel=freeState&&freeState.streetDamage?.[HARBOR_HOTEL.damageId]!==0&&Math.hypot(player.x-HARBOR_HOTEL.x,player.z-HARBOR_HOTEL.doorZ)<9;
- const namedSite=(freeState?.scenery||[]).find(r=>(r.fit?.expansion||r.modelKey==='football-field')&&inside(r.bounds));
- const label=atHotel?'Hotel Hafenblick':namedSite?.label||(inside(footballMapSite(freeState)?.bounds)?'Fußballplatz':null)||region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
- const football=footballMapSite(freeState);
- const footballDistance=football?Math.round(Math.hypot(player.x-football.position[0],player.z-football.position[2])):0;
- const mapLabel=label==='Free World'&&football?'Fußballplatz (F) · '+footballDistance+' m':label;
+ const mapLabel=atHotel?'Hotel Hafenblick':region|| (inside(freeState?.terrain?.fireStation?.bounds)?'Feuerwache':inside(freeState?.terrain?.policeStation?.bounds)?'Polizeiwache':freeState?'Free World':lobbyState?'Hotelflur · '+(own?'Zimmer '+own:'Hotel'):own?'Zimmer '+own:'Hotelzimmer');
  if($('minimap-location').textContent!==mapLabel)$('minimap-location').textContent=mapLabel;
  if(freeState)freePhasePeak('map',mapStart);
 }

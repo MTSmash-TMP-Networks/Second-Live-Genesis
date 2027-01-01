@@ -130,21 +130,9 @@ class HeightField:
         self.heights=heights
         self.rows=len(heights)//N
 
-    def estate_height(self,x,z,base):
-        g=getattr(self,'doc',{}).get('estateGrade')
-        if g is None:return base
-        cx,cz=g['center'];ox,oz=g['origin'];d=g['step'];nx,nz=g['size']
-        u=(z-cz-ox)/d;v=(cx-x-oz)/d
-        if not (0<=u<=nx-1 and 0<=v<=nz-1):return base
-        i=min(nx-2,int(u));j=min(nz-2,int(v));f=u-i;t=v-j;k=j*nx+i
-        a=g['heights'];A,B,C,D=a[k],a[k+1],a[k+nx],a[k+nx+1]
-        height=(A+(B-A)*f+(C-A)*t if f+t<=1 else D+(C-D)*(1-f)+(B-D)*(1-t))/100
-        return max(base,height)
-
     def height(self,x,z):
         if _kernels is not None and type(self.heights) in (list,bytearray) and math.isfinite(x) and math.isfinite(z):
-            base=_kernels.height_sample(self.heights,self.rows,N,x,z,'frontier' in getattr(self,'doc',{}),H,STEP)
-            return self.estate_height(x,z,base) if getattr(self,'doc',{}).get('estateGrade') else base
+            return _kernels.height_sample(self.heights,self.rows,N,x,z,'frontier' in getattr(self,'doc',{}),H,STEP)
         if x>H and 'frontier' in getattr(self,'doc',{}):return -5.
         # Most wheel probes lie inside the grid. Clamp only boundary
         # samples, keeping the final row/column on the last triangle.
@@ -155,8 +143,7 @@ class HeightField:
         j=int(v) if v<self.rows-1 else self.rows-2
         a=u-i;b=v-j;k=j*N+i
         h00,h10,h01,h11=(self.heights[k],self.heights[k+1],self.heights[k+N],self.heights[k+N+1])
-        base=((h00+(h10-h00)*a+(h01-h00)*b) if a+b<=1 else (h11+(h01-h11)*(1-a)+(h10-h11)*(1-b)))/100
-        return self.estate_height(x,z,base) if getattr(self,'doc',{}).get('estateGrade') else base
+        return ((h00+(h10-h00)*a+(h01-h00)*b) if a+b<=1 else (h11+(h01-h11)*(1-a)+(h10-h11)*(1-b)))/100
 
 class Terrain(HeightField):
     def __init__(self,doc):
@@ -164,6 +151,10 @@ class Terrain(HeightField):
         self.doc=doc;self._visual_packet=None;self.craters=None
         if doc.get('version')!=CONFIG['version'] or len(self.heights)!=N*((doc.get('south',H)+H)//STEP+1):
             raise ValueError('Invalid persisted terrain')
+        # Older snapshots can contain transient site overlays. Only the
+        # original heightfield and permanent world features are authoritative.
+        doc.pop('estateGrade',None)
+        doc.pop('footballField',None)
 
     def set_blast_vertices(self,vertices):
         # Depth alone follows exactly the same triangles as the road. A

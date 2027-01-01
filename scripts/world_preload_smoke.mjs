@@ -156,21 +156,29 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   /Fahrzeugmodell fehlt im Build: luxury-suv/);
 }
 // Production plan includes remote static models, original NPC source bytes,
- // every vehicle LOD and the exact bus/football URLs but doesn't force a
- // global GPU visibility pass.
+// every vehicle LOD and the pinned bus and beach URLs.
 {
- const whole={...snapshot,scenery:[...snapshot.scenery,{kind:'house',modelKey:'residence-concept',bounds:[[900,0,800],[12,8,12]]},{kind:'park',modelKey:'football-field',bounds:[[900,0,900],[100,1,70]]},{kind:'beach',bounds:[[1200,0,1200],[30,1,50]]}]};
+ const whole={...snapshot,scenery:[...snapshot.scenery,{kind:'house',modelKey:'house-b',bounds:[[900,0,800],[12,8,12]]},{kind:'beach',bounds:[[1200,0,1200],[30,1,50]]}]};
  const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},
-  world:{files:[...manifests.world.files,...records(['shop-b','construction-frame','prop-shelf'])]},
-  residential:{files:records(['residence-concept','football-field'])},
+  world:{files:[...manifests.world.files,...records(['house-b','shop-b','construction-frame','prop-shelf'])]},
   vehicles:{files:[...manifests.vehicles.files,{file:'suv-lod1-png.glb',bytes:18},{file:'taxi-lod1-png.glb',bytes:19},{file:'taxi-lod2-png.glb',bytes:20}]},
   avatars:{models:[{file:'ryan_smart.glb',size:13017120,sha:'a'.repeat(40)}]},playerAvatars:{models:[{file:'player-jason.glb',size:99,sha256:'a'.repeat(64)}]},
   npcOverrides:{models:[{file:'npc-01-aaaaaaaaaaaa.glb',size:77,sha256:'b'.repeat(64)}]}};
  const opts=foregroundPreloadOptions(),all=worldAssetNeeds(whole,opts),assets=buildWorldAssetPlan(whole,full,opts);
- assert.ok(all.world.includes('residence-concept'));
- for(const path of ['residence-concept-png.glb','football-field-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','taxi-lod1-png.glb','taxi-lod2-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=aaaaaaaaaaaaaaaa','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
+ assert.ok(all.world.includes('house-b'));
+ for(const path of ['house-b-png.glb','construction-frame-png.glb','prop-shelf-png.glb','taxi-lod0-png.glb','taxi-lod1-png.glb','taxi-lod2-png.glb','school-bus.glb?v=59f9c1f65806','tiki-bar.glb?v=bae1973c678a','ryan_smart.glb?v=aaaaaaaaaaaaaaaa','player-jason.glb?v=aaaaaaaaaaaaaaaa','npc-01-aaaaaaaaaaaa.glb?v=bbbbbbbbbbbbbbbb'])
   assert.ok(assets.some(a=>a.url.includes(path)),path);
  assert.equal(assets.length,new Set(assets.map(a=>a.url)).size);
+ // Stale scenery from a previous server must leave every plan unchanged,
+ // even when an old manifest remains in a browser cache.
+ const retired=['residence-deck','residence-terrace','residence-concept','football-field'];
+ const stale={...whole,scenery:[...whole.scenery,...retired.map(modelKey=>({
+  modelKey,kind:modelKey==='football-field'?'park':'house',bounds:[[0,0,146],[12,8,12]]}))]};
+ for(const options of [{},{fullWorld:true},opts,foregroundGraphicsOptions()]){
+  assert.deepEqual(worldAssetNeeds(stale,options),worldAssetNeeds(whole,options));
+  assert.deepEqual(buildWorldAssetPlan(stale,{...full,residential:{files:records(retired)}},options),
+   buildWorldAssetPlan(whole,full,options));
+ }
 }
 // Production images no longer generate a legacy vehicles manifest. The
 // standalone bus and TITAN files remain in that directory and the civilian
@@ -181,12 +189,13 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
  const production={spawn:position,vehicles,scenery:[]},opts=foregroundPreloadOptions(),prefix='/assets/polyhaven/';
  const premium={files:records(['luxury-suv-lod0','luxury-suv-lod1','grand-tourer-lod0','grand-tourer-lod1'])};
  const byURL=new Map([[prefix+'nature/manifest.json',manifests.nature],[prefix+'premium-vehicles/manifest.json',premium],
-  [prefix+'world-models/manifest.json',{files:[]}],[prefix+'residential/manifest.json',{files:[]}],
+  [prefix+'world-models/manifest.json',{files:[]}],
   [prefix+'vegetation/manifest.json',{models:{}}],['/engine/rocketbox_manifest.json',{models:[]}],['/engine/player_avatar_manifest.json',{models:[]}]]);
  const calls=[],loader=new WorldPreloader({fetcher:async url=>{
   calls.push(url);return byURL.has(url)?new Response(JSON.stringify(byURL.get(url))):new Response('Not found',{status:404});
  }});
  const assets=await loader.plan(production,opts);
+ assert.ok(!calls.some(url=>url.startsWith(prefix+'residential/')));
  assert.ok(!calls.includes(prefix+'vehicles/manifest.json'),'Do not require the removed legacy manifest');
  for(const record of premium.files)assert.ok(assets.some(a=>a.url.includes('/premium-vehicles/'+record.file)),record.file);
  for(const file of ['school-bus.glb','titan-lod0.glb','titan-lod1.glb'])assert.ok(assets.some(a=>a.url.includes('/vehicles/'+file+'?')),file);
@@ -217,12 +226,12 @@ assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan 
 {
  const distant={...snapshot,spawn:[0,0,146],scenery:[
   {bounds:[[-6,0,100],[12,8,12]],modelKey:'house-a'},
-  {bounds:[[350,0,100],[12,8,12]],modelKey:'residence-concept'}
+  {bounds:[[350,0,100],[12,8,12]],modelKey:'house-b'}
  ],hospital:{origin:[350,0,146]},vehicles:[]};
  const bytes=worldAssetNeeds(distant,foregroundPreloadOptions()),graphics=worldAssetNeeds(distant,foregroundGraphicsOptions());
  assert.equal(bytes.publicRadius,Infinity);assert.equal(graphics.publicRadius,160);
- assert.ok(bytes.world.includes('residence-concept')&&bytes.service.includes('hospital'));
- assert.ok(graphics.world.includes('house-a')&&!graphics.world.includes('residence-concept')&&graphics.service.includes('hospital'));
+ assert.ok(bytes.world.includes('house-b')&&bytes.service.includes('hospital'));
+ assert.ok(graphics.world.includes('house-a')&&!graphics.world.includes('house-b')&&graphics.service.includes('hospital'));
  assert.equal(graphics.completeWorld,true,'Strict local original readiness retained');
 }
 assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
@@ -519,13 +528,13 @@ const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="f
 }
 {
  const actor={target:{slot:-1},g:{position:{x:1,z:0},userData:{realisticStatus:'loading'}}};
- const football={installed:false},beach=deferred(),progress=[];
+ const beach=deferred(),progress=[];
  const view={performance:{carRadius:120},nature:{assetReady:Promise.resolve(),vegetation:{assetReady:Promise.resolve()}},
-  traffic:{cars:new Map(),step(){}},village:{updateRange(){},parks:{footballGroup:football,updateFootballRange(_p,_r,force){assert.equal(force,true);},beachReady:beach.promise,beachModels:new Map()}},
+  traffic:{cars:new Map(),step(){}},village:{updateRange(){},parks:{beachReady:beach.promise,beachModels:new Map()}},
   peers:new Map([[1,actor]]),models:{entries:new Map()},modelRefs:new Map(),textureJobs:new Map(),updateSky(){},step(){}};
  const prepare=new Function('selectDetailedActors','return ('+prepareSource+');')(a=>a);
  let done=false;const loading=prepare.call(view,{position:[0,0,0],needs:{completeWorld:true},onProgress:p=>progress.push(p)}).then(()=>done=true);
- await pause(5);beach.resolve();football.installed=true;await pause(100);assert.equal(done,false,'An actual pending NPC cannot pass the entry gate');
+ await pause(5);beach.resolve();await pause(100);assert.equal(done,false,'An actual pending NPC cannot pass the entry gate');
  actor.g.userData.realisticStatus='ready';await loading;assert.equal(done,true);assert.equal(progress.at(-1).ratio,1);
  // Scale the clock so a progressing original crosses the former absolute
  // five-minute preparation limit, while a post-join lease still expires.

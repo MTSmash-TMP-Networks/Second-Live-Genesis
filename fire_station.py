@@ -68,14 +68,11 @@ def save_reservation(db, station):
 
 
 def reserved_boxes(world, occupied):
-    from residential_expansion import path_segments
     from town_growth import reserved_lots
     boxes = list(occupied)
     for row in world.village.rows.values():
         boxes.append(row['bounds'])
-        boxes.extend(row.get('estateClearance', ()))
         if row.get('visualBounds'):boxes.append(row['visualBounds'])
-        boxes.extend(box for path in row.get('estatePaths', ()) for box in path_segments(path))
     boxes.extend(r['bounds'] for r in world.street_furniture.values())
     boxes.extend(r['bounds'] for r in world.terrain.doc.get('frontier', {}).get('sites', {}).values())
     boxes.extend(p['bounds'] for p in getattr(world, 'frontier_parts', ()))

@@ -222,7 +222,7 @@ export function walkerPrismOverlap(a,s,part){
 }
 export function villageColliders(row){
  if(burnedOut(row))return [];
- const parts=villageFaces(row).flatMap((f,i)=>row.fit?.expansion&&i===0?[]:f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
+ const parts=villageFaces(row).flatMap((f,i)=>f.parts.some(p=>(row.damage?.[p.index]||0)>=4)?
   f.parts.filter(p=>(row.damage?.[p.index]||0)<4).map(p=>cutBuildingOpenings({...p,id:row.id+':'+p.index,kind:'building-solid',hp:100},row,i)):
   [cutBuildingOpenings({id:row.id+':solid:'+i,kind:'building-solid',hp:100,bounds:f.bounds},row,i)]);
  const door=villageDoorPart(row);if(door&&door.hp>0&&!row.door.open)parts.push(door);

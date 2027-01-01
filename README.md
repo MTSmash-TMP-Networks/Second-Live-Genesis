@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.19 · Weltvorbereitung bei langsamen Downloads**
+**V0.17.20 · Free World und flüssigere Darstellung im Verkehr**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.20 – Freie Grundstücke und weniger Arbeit beim Fahren
+
+- Die Villa, das Holzdeckhaus, das Terrassenhaus und der Fußballplatz entfallen. Die vier Grundstücke verwenden wieder das ursprüngliche Gelände. Die W- und F-Markierungen, die Zufahrt, die beiden Garagenplätze und die zugehörigen Kollisionen entfallen ebenfalls.
+- Beim Aktualisieren bleiben eigene Bauten und bestehende Spielstände erhalten. Die vier entfernten Modelle gehörten zusammen mit 27,4 MB zum bisherigen Downloadplan.
+- Der Renderer überspringt unnötige Berechnungen für ausgeblendete Fahrzeuginsassen und Figuren außerhalb des Kamerabilds. Vor der nächsten sichtbaren Darstellung und bei Bedarf für Schatten aktualisiert er die Positionen wieder.
 
 ## Neu in 0.17.19 – Weltvorbereitung bei langsamen Downloads
 
@@ -113,9 +119,7 @@ Drei neue lizenzierte Wohnmodelle an der westlichen Landstraße, ein Fußballpla
 nördlich des Dorfes. Die Modelle werden bei Annäherung geladen. Türen,
 Lichtschalter, interaktive Einrichtung, Gebäudezellen, Brände und Wiederaufbau
 verwenden dieselben Systeme wie der Bestand. Das Spielfeld hat separate
-beschädigbare Einbauten. Die Original-Uploads werden offline zu einem
-kompakteren Modellpaket verarbeitet; die Quellen und Lizenzhinweise stehen
-unter `optional-residential/README.md`.
+beschädigbare Einbauten. Das damalige Modellpaket wurde mit Version 0.17.20 entfernt.
 
 ## Neu in 0.17.1 – Tactical Ops Multiplayer
 

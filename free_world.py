@@ -363,7 +363,13 @@ class FreeWorld:
             db.execute('CREATE TABLE IF NOT EXISTS free_impacts(id INTEGER PRIMARY KEY AUTOINCREMENT,target TEXT NOT NULL,mark TEXT NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS free_impacts_target ON free_impacts(target,id)')
             # Loaded once on startup; snapshots use RAM instead of a DB query.
-            self._impact_marks=[{'id':i,**json.loads(mark)} for i,mark in db.execute('SELECT id,mark FROM free_impacts ORDER BY id')]
+            # Keep retired plot decals in old saves, but never project them
+            # into empty space or onto new player constructions.
+            self._impact_marks=[{'id':i,**json.loads(mark)} for i,mark in db.execute("""
+                SELECT id,mark FROM free_impacts
+                WHERE target NOT GLOB 'building-extension-[012]:*'
+                  AND target NOT GLOB 'football:*'
+                ORDER BY id""")]
             # Keep monotonic cosmetic IDs even when older marks were pruned.
             used=db.execute("SELECT seq FROM sqlite_sequence WHERE name='free_impacts'").fetchone()
             self._impact_next_id=max((m['id'] for m in self._impact_marks),default=0)
@@ -1201,8 +1207,6 @@ class FreeWorld:
             return math.hypot(x-a[0]-t*dx,z-a[1]-t*dz)
         # Entire reserved lots and yards, including unfinished future houses.
         reserved=[p['bounds'] for p in self.village.rows.values() if 'bounds' in p]
-        from residential_expansion import path_segments
-        reserved.extend(box for row in self.village.rows.values() for path in row.get('estatePaths',[]) for box in path_segments(path))
         reserved.extend(block_bounds(b) for b in self.blocks.values())
         reserved.extend(p['bounds'] for p in self.harbor_parts)
         reserved.extend(p['bounds'] for p in self.street_furniture.values())

@@ -3,7 +3,6 @@ import tempfile
 import sqlite3
 import json
 import math
-from pathlib import Path
 import unittest
 
 from fire_station import choose_fire_station, fire_solids, station_at
@@ -93,15 +92,12 @@ class FireStationTests(unittest.TestCase):
         self.assertIsNone(choose_fire_station(w,[west,[[0.,0.,60.],[30.,8.,90.]]]))
 
 class FireStationMigrationTests(unittest.TestCase):
-    def test_existing_world_with_villa_and_blocked_west_verge(self):
-        from residential_expansion import load_profiles
+    def test_existing_world_with_blocked_west_verge(self):
         from free_world import block_bounds
-        profiles={'village':load_profiles(Path(__file__).resolve().parents[1]/'optional-residential')}
-        self.assertIn('residence-concept',profiles['village'])
         now=[100.]
         with tempfile.TemporaryDirectory() as tmp:
             def start():
-                w=FreeWorld(tmp,lambda:now[0],wall=lambda:0.,native_buildings=profiles)
+                w=FreeWorld(tmp,lambda:now[0],wall=lambda:0.)
                 self.addCleanup(w.stop_simulation)
                 return w
             old=start()

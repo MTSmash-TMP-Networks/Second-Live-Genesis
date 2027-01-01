@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.20
+
+- Die drei nachträglich installierten Wohnhäuser und der Fußballplatz wurden aus dem Server, dem Renderer, der Karte, dem Downloadplan und den Docker- und Debian-Paketen entfernt. Auch Altinstallationen mit vorhandenem Modellordner laden diese Erweiterung nicht mehr.
+- Auf den bisherigen Grundstücken gilt wieder das gespeicherte Grundgelände. Alte Standortdaten bleiben in SQLite erhalten. Schussspuren an entfernten Objekten werden ausgeblendet.
+- Beim Fahren entfallen wiederholte Skelettberechnungen für unsichtbare Insassen und bereits ausgeblendete NPCs. Der Schattenpass aktualisiert benötigte Posen auch bei kurzfristigen Lichtänderungen.
+
 ## 0.17.19
 
 - Der Server hält das SQLite-Schreibprotokoll der Welt zwischen den Speicherungen offen. Dadurch muss SQLite bei Baumkollisionen, Schäden an Straßenobjekten und Stadtentwicklung seltener das Protokoll zurückschreiben und neu anlegen. Transaktionen und Synchronisierung bleiben unverändert.
