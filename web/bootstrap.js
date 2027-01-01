@@ -1,6 +1,6 @@
 import {prepareAssetCache} from './asset-cache.js';
 
-prepareAssetCache().then(()=>import('./game.js?v=0.17.23')).catch(error=>{
+prepareAssetCache().then(()=>import('./game.js?v=0.17.24')).catch(error=>{
   console.error(error);
   const boot=document.getElementById('phone-boot');boot.setAttribute('aria-busy','false');boot.hidden=true;
   const detail=typeof error?.message==='string'?error.message:'Grafikmodul konnte nicht geladen werden';

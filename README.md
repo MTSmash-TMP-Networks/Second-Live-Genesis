@@ -1,8 +1,20 @@
 # Second Live – World Genesis
 
-**V0.17.23 · Originalmodelle für Gebäude, Bäume und Weltobjekte**
+**V0.17.24 · Realistic Grass für Wiesen und Parks**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.24 – Realistic Grass für Wiesen und Parks
+
+Das optionale Graspaket bringt die Bodentextur und dreidimensionale Grasbüschel auf freie Flächen und in Parks. Die Büschel bewegen sich im Wind, folgen dem Gelände und versinken im Schnee. Das Spiel hält die Bodenfläche durchgehend sichtbar. Die Halme blenden zwischen 10 und 15 Metern weich aus. Beim Fahren verwendet der Renderer die vorhandenen Grafikpuffer weiter.
+
+### Installation für Betreiber
+
+1. Server auf Version 0.17.24 oder neuer aktualisieren. Das private Installationspaket separat auf dem Docker-Host entpacken.
+2. Im Verzeichnis mit der aktiven `compose.yaml` den Befehl `sh /pfad/zum/entpackten/Paket/install-grass.sh` ausführen. Der Installer verwendet den laufenden Dienst `second-live` und sein bestehendes Datenvolume. Bei nativer Installation die Option `--data-dir /pfad/zum/datenordner` verwenden.
+3. Spielseite neu laden und die Free World betreten. Die Zeile „Grasflächen“ in F3 zeigt „Realistic Grass aktiv“ und die Anzahl vorbereiteter Büschel.
+
+Der Server erkennt die Datei `world-grass/grass-field.bin` unterhalb von `SECOND_LIVE_DATA_DIR` ohne Neustart. Fehlt sie, bleibt der Standardboden aktiv. Für einen eigenen Build aus dem passenden, lizenzierten Original dient `python3 scripts/bundle_grass.py realistic_grass.glb /privater/pfad/grass-field.bin`. Das Original und das Paket gehören außerhalb des Repositories. Der Browser erhält die aufbereiteten Grafikdaten über die Asset-Route des Spiels.
 
 ## Neu in 0.17.23 – Gleichbleibende Modelle in der Free World
 

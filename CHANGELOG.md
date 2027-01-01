@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.24
+
+- Optionales Realistic-Grass-Paket für Grünflächen und Parkrasen. Eine gemeinsam genutzte Büschelgeometrie folgt dem Gelände, Wind und Schnee. Wege, Gebäude, Wasser und Strand bleiben frei.
+- Die Weltvorbereitung lädt das Paket mit der Bodentextur vor dem Spielbeitritt. Beim Bewegen werden nur neu erreichte Flächen vorbereitet. F3 zeigt die aktive Variante an.
+- Server erkennen das separat installierte Paket im persistenten Datenverzeichnis. Die Quelldatei bleibt beim Betreiber.
+
 ## 0.17.23
 
 - Die Free World zeigt durchgehend vollständige Bäume. Die Umschaltung auf vereinfachte Kronen und flache Baumbilder entfällt in allen Grafikprofilen.

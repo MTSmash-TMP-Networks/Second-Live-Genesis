@@ -267,6 +267,12 @@ assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.
 assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/vehicles/taxi-lod0-png.glb'));
 assert.ok(plan.some(a=>a.url==='/assets/polyhaven/nature/grass.jpg'&&a.bytes===17));
+{
+ const grassField={file:'grass-field.bin',bytes:12345,sha256:'6'.repeat(64)};
+ const lawn=buildWorldAssetPlan(snapshot,{...manifests,nature:{...manifests.nature,grassField}});
+ assert.equal(lawn.filter(a=>a.url==='/assets/polyhaven/nature/grass-field.bin?v=666666666666'&&a.bytes===12345).length,1);
+ assert.ok(!lawn.some(a=>a.url.endsWith('nature/grass.jpg')),'Installed grass already includes its own ground texture');
+}
 assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away world assets must not block spawn');
 {
  const full={...manifests,service:{files:[...manifests.service.files,...records(['hospital','ambulance'])]},

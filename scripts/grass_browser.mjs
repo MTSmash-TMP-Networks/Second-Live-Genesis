@@ -1,0 +1,81 @@
+import * as THREE from 'three';
+import {GrassField,grassLawn,loadGrassField,grassPayload} from '../web/engine/grass_field.js';
+
+const check=(condition,message)=>{if(!condition)throw Error(message);};
+
+// Build a synthetic clump and two tiny textures locally. The private
+// installation file and the creator's artwork never enter CI or the repo.
+async function fixture(){
+ const canvas=document.createElement('canvas');canvas.width=canvas.height=16;
+ const ctx=canvas.getContext('2d'),image=type=>new Promise(resolve=>canvas.toBlob(resolve,type));
+ ctx.fillStyle='#59482a';ctx.fillRect(0,0,16,16);
+ const ground=await image('image/jpeg');
+ ctx.clearRect(0,0,16,16);ctx.fillStyle='#50b83b';ctx.fillRect(0,0,16,9);ctx.fillRect(3,9,3,7);
+ const blades=await image('image/png'),data=new ArrayBuffer(256),v=new DataView(data);
+ new Uint8Array(data).set(new TextEncoder().encode('SLGRASS1'));
+ v.setUint32(8,ground.size,true);v.setUint32(12,blades.size,true);
+ let at=16;
+ for(let i=0;i<3;i++){
+  const a=i*Math.PI/3;
+  for(const [x,y] of [[-.5,1],[.5,0],[.5,1],[-.5,0]]){
+   for(const f of [x*Math.cos(a),y,x*Math.sin(a),x+.5,y]){v.setFloat32(at,f,true);at+=4;}
+  }
+ }
+ return new Blob([data,ground,blades]).arrayBuffer();
+}
+
+export async function grassBrowser(renderer){
+ const raw=await fixture(),bad=raw.slice(0);new DataView(bad).setFloat32(16,NaN,true);
+ let invalid=false;try{grassPayload(bad);}catch{invalid=true;}
+ check(invalid,'invalid grass geometry');
+ const hash=await crypto.subtle.digest('SHA-256',raw);
+ const sha256=[...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,'0')).join('');
+ const original=globalThis.fetch;let pack,requests=0;
+ try{
+  globalThis.fetch=async url=>{
+   check(url==='/assets/polyhaven/nature/grass-field.bin?v='+sha256.slice(0,12),'grass version mismatch');
+   requests++;return new Response(raw);
+  };
+  pack=await loadGrassField({file:'grass-field.bin',bytes:raw.byteLength,sha256});
+ }finally{globalThis.fetch=original;}
+ check(requests===1&&pack.geometry.index.count===18&&!pack.map.flipY,'one original tuft, single texture decode');
+ const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(60,240/135,.02,60);
+ camera.position.set(1,1,1);camera.lookAt(1,0,-1);
+ scene.add(new THREE.HemisphereLight(0xffffff,0x69716a,2));
+ const lawn=new THREE.MeshStandardMaterial();grassLawn(lawn,pack.ground);
+ const floor=new THREE.InstancedMesh(new THREE.BoxGeometry(),lawn,1);
+ floor.setMatrixAt(0,new THREE.Matrix4().makeScale(65,.1,65).setPosition(0,-.05,0));
+ scene.add(floor);
+ const wind={plantTime:{value:0},plantWind:{value:1}},snow={value:0};
+ const field=new GrassField(scene,pack,wind,snow),player={x:1,z:1};
+ const doc={half:32,step:2,heights:new Array(33**2).fill(0)};
+ field.reset(doc,()=>false);
+ await field.prepare(player);
+ const gl=renderer.getContext(),pixels=new Uint8Array(240*135*4);
+ const read=()=>{
+  renderer.render(scene,camera);gl.readPixels(0,0,240,135,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+  check(gl.getError()===gl.NO_ERROR,'Grass rendering generated WebGL errors');
+ };
+ read();
+ let green=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+1]>pixels[i]*1.3)green++;
+ const {calls,triangles}=renderer.info.render;
+ check(green>120&&triangles>100&&triangles<190000&&calls<=82,'Visible original grass and bounded draw count');
+ const resident=field.tiles.get(0).mesh,version=resident.instanceMatrix.version,slots=field.root.children.length;
+ for(let i=0;i<25;i++){
+  field.update({x:i/8,z:1});wind.plantTime.value+=.17;
+  check(resident.instanceMatrix.version===version,'Wind and motion reuploaded a tile');
+ }
+ snow.value=1;read();
+ for(const x of [6,14,-9,1]){
+  await field.prepare({x,z:1});
+  check(field.root.children.length===slots&&field.root.children.every(m=>m.geometry===pack.geometry),'Tile pool or original geometry changed');
+ }
+ const kept=field.tiles.get(-4096).mesh,keptVersion=kept.instanceMatrix.version;
+ const index=16*33+16;doc.heights[index]=20;field.invalidate([index],doc);
+ await field.prepare(player);
+ check(kept.instanceMatrix.version===keptVersion&&field.tiles.get(0).mesh.instanceMatrix.array[13]>.1,'Only edited ground should move');
+ field.clear();
+ check(!field.root.children.length&&!field.tiles.size,'Stale grass after leaving world');
+ floor.dispose();floor.geometry.dispose();lawn.dispose();pack.map.dispose();pack.ground.dispose();pack.geometry.dispose();field.material.dispose();
+ return {green,triangles,calls,slots};
+}

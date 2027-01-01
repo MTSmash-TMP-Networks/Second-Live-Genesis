@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import {grassSampler} from '../web/engine/grass_sites.js';
+import {terrainHeight} from '../web/engine/world_collision_math.js';
+
+const open=()=>false;
+function terrain(height=()=>0){
+ const heights=[];
+ for(let z=-16;z<=32;z+=2)for(let x=-16;x<=16;x+=2)heights.push(height(x,z));
+ return {half:16,south:32,step:2,heights};
+}
+function read(sample,tx=0,tz=0){
+ const m=new Float32Array(400*16).fill(NaN),rgb=new Float32Array(400*3).fill(NaN);
+ const n=sample(tx,tz,m,rgb),out=[];
+ assert.ok(Number.isInteger(n)&&n>=0&&n<=400);
+ for(let i=0;i<n;i++){
+  const matrix=m.slice(i*16,i*16+16),color=rgb.slice(i*3,i*3+3);
+  const [x,y,z]=matrix.subarray(12);
+  assert.ok(matrix.every(Number.isFinite)&&matrix[15]===1);
+  assert.ok(x>=tx*4&&x<(tx+1)*4&&z>=tz*4&&z<(tz+1)*4);
+  const width=Math.hypot(matrix[0],matrix[2]);
+  assert.ok(width>=.26999&&width<=.47001&&matrix[5]>=.07999&&matrix[5]<=.19001);
+  assert.ok(color.every(v=>v>.62&&v<1.1));
+  out.push({x,y,z,matrix,color});
+ }
+ return out;
+}
+
+const doc=terrain(),sample=grassSampler(doc,open);
+const first=read(sample,-1,0);
+assert.ok(first.length>220&&first.length<400);
+assert.ok(new Set(first.map(r=>r.color[1])).size>100);
+assert.ok(read(sample,1,7).length>200,'include the southern extension');
+assert.equal(read(sample,0,8).length,0);
+assert.equal(read(sample,-5,0).length,0);
+assert.deepEqual(read(sample,-1,0),first,'revisiting a tile recreates identical roots and colors');
+const path=(x,z)=>x< -2||z>3;
+assert.deepEqual(read(grassSampler(doc,path),-1,0),first.filter(r=>!path(r.x,r.z)),'a new path only removes obstructed tufts');
+assert.equal(read(grassSampler(doc,()=>true)).length,0);
+
+const lawn=read(grassSampler(doc,(x,z)=>z<1,[[[0,0,0],[2,.02,4]]]));
+assert.ok(lawn.some(r=>r.x<2)&&lawn.some(r=>r.x>2));
+for(const r of lawn)assert.ok(r.z>=1&&Math.abs(r.y-(r.x<2?.0375:0))<1e-6);
+const lake={x:2,z:2,level:.72,rx:1,rz:1};
+const bank=read(grassSampler({...doc,lakes:[lake]},open));
+assert.ok(bank.length>100&&bank.every(r=>Math.hypot(r.x-2,r.z-2)>=1.3));
+const frontier={level:.12,shore:[[-16,14],[32,14]],river:[[-16,2,1],[16,2,1]]};
+const coast=grassSampler({...doc,frontier},open);
+assert.equal(read(coast,0,0).length,0,'river');
+assert.equal(read(coast,2,3).length,0,'beach');
+assert.ok(read(coast,0,3).length>200,'dry inland');
+
+const hill=terrain((x,z)=>100+15*x-20*z),hillSampler=grassSampler(hill,open);
+const slopes=read(hillSampler);
+assert.ok(slopes.length>200);
+for(const {x,y,z,matrix:m} of slopes){
+ assert.ok(Math.abs(y-terrainHeight(hill,x,z))<1e-6);
+ for(const i of [0,8])assert.ok(Math.abs(m[i+1]-(.15*m[i]-.20*m[i+2]))<1e-6,'both horizontal axes follow the grade');
+}
+hill.heights.fill(70);
+assert.ok(read(hillSampler).every(r=>Math.abs(r.y-.7)<1e-6),'terrain edits are sampled on rebuild');
+const uneven=terrain((x,z)=>(x*z)%14);
+for(const r of read(grassSampler(uneven,open)))assert.ok(Math.abs(r.y-terrainHeight(uneven,r.x,r.z))<1e-6,'both terrain triangles');
+assert.equal(read(grassSampler(terrain(x=>90*x),open)).length,0,'steep rock');
+console.log('Grass placement, clearance, terrain alignment and stable tiles passed');
