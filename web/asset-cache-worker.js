@@ -6,7 +6,7 @@ const ASSET_KEY='/.__second_live_asset__/';
 const ASSET_CACHE_LIMITS=Object.freeze({name:'second-live-assets-v1',bytes:2*GiB,files:4096,fileBytes:64*MiB,writers:2,manifestMs:2000,manifestBackoffMs:30000,cacheWaitMs:1500});
 const POLY='/assets/polyhaven/',AVATARS='/assets/avatars/data/',AUDIO='/assets/vehicle-audio/';
 const AVATAR_MANIFEST='/engine/rocketbox_manifest.json',PLAYER_MANIFEST='/engine/player_avatar_manifest.json';
-const POLY_FOLDERS=new Set(['vehicles','premium-vehicles','nature','vegetation','service-models','world-models']);
+const POLY_FOLDERS=new Set(['vehicles','premium-vehicles','nature','vegetation','service-models','world-models','residential']);
 const EXT=/\.(?:glb|gltf|bin|obj|hdr|jpg|jpeg|png|webp|wav)$/i;
 const hex=bytes=>Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
 // Cache Storage can be slow or unavailable immediately after a browser restart.

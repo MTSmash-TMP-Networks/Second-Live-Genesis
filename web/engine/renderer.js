@@ -1,3 +1,4 @@
+import {waitModelShaders} from './model_texture_loader.js';
 export {TacticalArena,TACTICAL_WEAPONS} from './tactical_ops.js';
 export {splitSolids} from './structure_fracture.js';
 export {frontierSolids,aircraftBlocks} from './flight.js';
@@ -325,7 +326,9 @@ export class RoomRenderer {
       // world lighting before the caller attaches them to the live scene.
       await paint();
       if(!alive()||this.renderer.getContext().isContextLost())return;
-      await this.renderer.compileAsync(model,this.camera,scene);
+      if(this.worldShaderWaitDisabled)this.renderer.compile(model,this.camera,scene);
+      else try{await waitModelShaders(this.renderer,model,this.camera,scene,alive);}
+      catch(error){this.worldShaderWaitDisabled=true;console.warn('Modell-Shader: weitere asynchrone Wartezeiten werden übersprungen',error.message||error);}
       let batch=[],bytes=0;
       const flush=async()=>{
         if(!batch.length)return;

@@ -6,7 +6,7 @@ import {KTX2Loader} from 'three/addons/loaders/KTX2Loader.js';
 import {startupFetch} from './startup_assets.js';
 
 let decoder=null,rendererRef=null,disabled=false,decodeQueue=Promise.resolve();
-const failures=new Map(),loaded=new Map();
+const failures=new Map(),loaded=new Map(),pendingModels=new Set();
 export function configureModelTextureCompression(renderer){
  if(typeof window==='undefined'||rendererRef===renderer)return;
  decoder?.dispose();decoder=null;rendererRef=renderer;disabled=false;decodeQueue=Promise.resolve();failures.clear();loaded.clear();
@@ -40,13 +40,25 @@ function deadline(job,ms,message,worker=false){
  });
  return Promise.race([job,timeout]).finally(()=>clearTimeout(timer));
 }
-async function verifiedBytes(base,record,fetcher,signal){
+// A stalled cache body or partial HTTP transfer must release the model slot.
+// Keep the content-addressed first request and bypass the optional worker
+// on retry. Only a genuinely idle transfer is interrupted.
+async function verifiedBytes(base,record,fetcher,timeout,verifyHash=false,progress=null){
  if(typeof record.file!=='string'||!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.glb$/.test(record.file)||!Number.isSafeInteger(record.bytes)||record.bytes<20)throw Error('Invalid model manifest record');
- const response=await fetcher(base+record.file+'?v='+encodeURIComponent(String(record.sha256||'').slice(0,12)),{signal});
- if(!response.ok)throw Error('GLB HTTP '+response.status);
- const raw=await response.arrayBuffer();
- if(raw.byteLength!==record.bytes||new DataView(raw).getUint32(0,true)!==0x46546c67)throw Error('Invalid model GLB length or header');
- return raw;
+ const url=base+record.file+'?v='+encodeURIComponent(String(record.sha256||'').slice(0,12));
+ if(progress)Object.assign(progress,{file:record.file,stage:'Download',loaded:0,total:record.bytes,attempt:1});
+ const inactivityMs=timeout===12000?30000:timeout;
+ const totalMs=timeout===12000?Math.max(120000,Math.min(900000,30000+Math.ceil(record.bytes/(24*1024))*1000)):timeout*3;
+ return startupFetch(url,async response=>{
+  const raw=await response.arrayBuffer();
+  if(raw.byteLength!==record.bytes||new DataView(raw).getUint32(0,true)!==0x46546c67)throw Error('Invalid model GLB length or header');
+  if(verifyHash&&globalThis.crypto?.subtle){
+   const hash=await crypto.subtle.digest('SHA-256',raw);
+   const hex=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+   if(hex!==record.sha256)throw Error('GLB-Prüfsumme stimmt nicht überein');
+  }
+  return raw;
+ },{label:record.file,bootAsset:base.startsWith('/assets/polyhaven/'),fetcher,firstCache:'default',inactivityMs,totalMs,maxBytes:record.bytes,onProgress:({loaded})=>{if(progress)progress.loaded=loaded;},onRetry:()=>{if(progress){progress.loaded=0;progress.attempt++;}}});
 }
 function disposeLateModel(gltf){
  const resources=new Set();
@@ -73,40 +85,33 @@ function prepareStreetGlass(scene){
   }
  });
 }
-// Opt-in for the standalone original tank, which is not part of the
-// manifest-backed vehicle cache. Verify the complete download before parsing
-// and use the same service-worker bypass as mandatory startup assets.
-async function reliableOriginal(base,record,fetcher,loader){
- const url=base+record.file+'?v='+encodeURIComponent(record.sha256.slice(0,12));
- return startupFetch(url,async response=>{
-  const bytes=await response.arrayBuffer();
-  if(bytes.byteLength!==record.bytes||new DataView(bytes).getUint32(0,true)!==0x46546c67)throw Error('Ungültige GLB-Dateigröße oder Dateikennung');
-  if(globalThis.crypto?.subtle){
-   const hash=await crypto.subtle.digest('SHA-256',bytes);
-   const hex=Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
-   if(hex!==record.sha256)throw Error('GLB-Prüfsumme stimmt nicht überein');
-  }
-  let expired=false;
-  const job=(loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'').then(parsed=>{
-   if(expired){disposeLateModel(parsed);throw Error('Verspätetes GLB-Modell');}
-   return parsed;
-  });
-  try{return await deadline(job,30000,'Zeitlimit beim GLB-Dekodieren erreicht',true);}
-  catch(error){expired=true;throw error;}
- },{label:record.file,bootAsset:true,fetcher,firstCache:'default',inactivityMs:30000,totalMs:120000,maxBytes:record.bytes});
+// The network deadline ends at the last byte; the decoder has its own
+// responsive-time deadline. Release a late result without attaching it.
+async function parseOriginal(bytes,loader,timeout){
+ let expired=false;
+ const job=Promise.resolve().then(()=> (loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'')).then(parsed=>{
+  if(expired){disposeLateModel(parsed);throw Error('Verspätetes GLB-Modell');}
+  return parsed;
+ });
+ try{return await deadline(job,timeout===12000?45000:timeout,'Zeitlimit beim GLB-Dekodieren erreicht',true);}
+ catch(error){expired=true;throw error;}
 }
 export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalThis.fetch,loader=null,compressedLoader=null,timeout=12000,reliable=false}={}){
  const variant=compressedModelVariant(record,variants),key=base+record.file;
+ const progress={file:record.file,stage:'Vorbereitung',loaded:0,total:record.bytes,attempt:1};pendingModels.add(progress);
+ try{
  let gltf=null,textureMode='PNG';
  const active=compressedLoader||(!disabled&&decoder);
  if(variant&&active&&!failures.has(base+variant.file)){
-  const controller=new AbortController();let expired=false;
+  let expired=false;
   try{
    // Fetch in parallel. There is only one Basis worker, so time each
    // decode from the moment it starts, not from the start of the entire
    // hospital download. A network timeout must not disable the decoder.
-   const bytes=await deadline(verifiedBytes(base,variant,fetcher,controller.signal),timeout,'KTX2 download timeout');
+   const bytes=await verifiedBytes(base,variant,fetcher,timeout,false,progress);
+   progress.stage='KTX2-Warteschlange';
    const decode=async()=>{
+    progress.stage='KTX2-Dekodierung';
     if(!compressedLoader&&(active!==decoder||disabled))throw Error('KTX2 worker unavailable');
     const parser=compressedLoader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(active);
     const job=parser.parseAsync(bytes,'').then(parsed=>{
@@ -124,20 +129,38 @@ export async function loadVerifiedModel(base,record,variants=[],{fetcher=globalT
    decodeQueue=pending.then(()=>{},()=>{});
    gltf=await pending;textureMode='KTX2';
   }catch(error){
-   expired=true;controller.abort();failures.set(base+variant.file,String(error?.message||error));
+   expired=true;failures.set(base+variant.file,String(error?.message||error));
    console.warn('Model KTX2 fallback:',variant.file,error.message||error);
   }
  }
  if(!gltf){
-  if(reliable)gltf=await reliableOriginal(base,record,fetcher,loader);
-  else{
-   const bytes=await verifiedBytes(base,record,fetcher);
-   gltf=await (loader||new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)).parseAsync(bytes,'');
-  }
+  const bytes=await verifiedBytes(base,record,fetcher,timeout,reliable,progress);
+  progress.stage='GLB-Dekodierung';
+  gltf=await parseOriginal(bytes,loader,timeout);
  }
  if(/^\/assets\/polyhaven\/(?:premium-vehicles|vehicles|service-models|world-models)\/$/.test(base))prepareStreetGlass(gltf.scene);
  if(gltf.scene)gltf.scene.userData.textureMode=textureMode;
  loaded.set(key,textureMode);return gltf;
+ }finally{pendingModels.delete(progress);}
+}
+// Three 0.170 compileAsync polls material.currentProgram from a timer.
+// A concurrently rendered/disposed material can lose that property and
+// throw inside the timer without ever settling its promise. Capture the
+// actual programs synchronously and make our own polling cancellable.
+export async function waitModelShaders(renderer,model,camera,scene,alive,{timeoutMs=12000,pollMs=20}={}){
+ if(!alive()||renderer.getContext().isContextLost())return;
+ const materials=renderer.compile(model,camera,scene),programs=new Set();
+ for(const material of materials){
+  const program=renderer.properties.get(material).currentProgram;
+  if(program)programs.add(program);
+ }
+ const started=performance.now();
+ while(programs.size&&alive()&&!renderer.getContext().isContextLost()){
+  for(const program of programs)if(program.isReady())programs.delete(program);
+  if(!programs.size)return;
+  if(performance.now()-started>=timeoutMs)throw Error('Zeitlimit bei Modell-Shadern erreicht');
+  await new Promise(resolve=>setTimeout(resolve,pollMs));
+ }
 }
 // Models that arrive during gameplay must not upload every new texture
 // in the first visible frame. Initial world preparation uses its existing
@@ -156,5 +179,5 @@ export async function prepareImportedWorldModel(model,owner,alive=()=>true){
 export function modelTextureStats(){
  let compressed=0,png=0;
  for(const mode of loaded.values())if(mode==='KTX2')compressed++;else png++;
- return {compressed,png,failures:failures.size,enabled:!!decoder&&!disabled};
+ return {compressed,png,failures:failures.size,enabled:!!decoder&&!disabled,pending:[...pendingModels].slice(0,5).map(p=>({...p}))};
 }

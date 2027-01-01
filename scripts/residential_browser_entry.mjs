@@ -13,7 +13,7 @@ window.runResidential=async(rows)=>{
 
  // Cold download failure must not permanently hide the three houses.
  const fetchOriginal=window.fetch;let manifestFailures=0;
- window.fetch=(url,...args)=>String(url).endsWith('/residential/manifest.json')&&manifestFailures++===0?Promise.reject(Error('simulated restart')):fetchOriginal(url,...args);
+ window.fetch=(url,...args)=>String(url).endsWith('/residential/manifest.json')&&manifestFailures++<2?Promise.reject(Error('simulated restart')):fetchOriginal(url,...args);
  try{await view.loadModels(houses.map(r=>r.modelKey));}finally{window.fetch=fetchOriginal;}
  check(houses.every(r=>view.modelRetries.has(r.modelKey)&&!view.buildings.get(r.id).imported),'Failed model stuck without retry');
  for(const item of view.modelRetries.values())item.at=0;

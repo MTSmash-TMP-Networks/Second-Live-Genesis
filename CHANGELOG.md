@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.7
+
+- Originalmodelle: Fortschritts- und Zeitlimits für GLB-Transfers und Dekodierung; direkte Wiederholung nach blockiertem Browsercache.
+- Auch normale Wohnhäuser und Geschäfte werden nach Ladefehlern erneut angefordert; keine neuen Ersatzmodelle.
+- Abbrechbare Shader-Warteschlange für nachgeladene Personen und Fahrzeuge; F3 zeigt Ladeschritt und empfangene Bytes.
+- Verifizierter Browsercache auch für die Wohnanlagen.
+
 ## 0.17.6
 
 - Villa: beide Original-Garagentore unabhängig beweglich; serverautorisierte Öffnungszustände, Kollisionsschutz und Bedienung von beiden Seiten.

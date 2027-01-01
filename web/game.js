@@ -153,7 +153,7 @@ function updatePerformanceHud(now,jsMs){
  if(!visible||now-performanceHudAt<500)return;
  performanceHudAt=now;
  const stats=renderer.worldStats||{},peers=[...freeView.peers.values()],cars=[...freeView.traffic.cars.values()];
- const activePeers=peers.filter(a=>a.g.visible).length,activeCars=cars.filter(a=>a.root.visible).length;
+ const activePeers=peers.filter(a=>a.g.visible).length,activeCars=cars.filter(a=>a.root.visible).length,assetStats=modelTextureStats();
  const visiblePeers=peers.filter(a=>a.g.visible),failed=peers.filter(a=>a.g.userData.realisticStatus==='fallback');
  const countStatus=(status)=>visiblePeers.filter(a=>a.g.userData.realisticStatus===status).length;
  hud.textContent=[
@@ -193,9 +193,14 @@ function updatePerformanceHud(now,jsMs){
   'Draw Calls: '+(stats.calls??0).toLocaleString('de-DE')+' | Dreiecke: '+(stats.triangles??0).toLocaleString('de-DE'),
   'NPC/Spieler: '+activePeers+'/'+peers.length+' | Echtmodell: '+countStatus('ready')+' | Lädt: '+countStatus('loading'),
   'Distanz/Wartend: '+visiblePeers.filter(a=>!a.g.userData.realisticStatus).length+' | Ladefehler (alle): '+failed.length,
+  ...visiblePeers.filter(a=>a.g.userData.realisticStatus==='loading').slice(0,3).map(a=>{
+   const u=a.g.userData,load=u.realisticLoad,p=load?.transfer?.realisticProgress||u.realisticProgress;
+   return 'Avatar lädt: '+(load?.file||u.character?.model||'Original')+' · '+(load?.stage||u.realisticStage||'Vorbereitung')+(p&&p.total?' · '+Math.round(p.loaded/1024)+'/'+Math.round(p.total/1024)+' KiB (Versuch '+p.attempt+')':'');
+  }),
   ...(failed.length?['Avatarfehler: '+(failed[0].g.userData.realisticError||'Unbekannt')]:[]),
   'Fahrzeuge: '+activeCars+'/'+cars.length+' | Originalmodelle: '+cars.filter(a=>a.root.visible&&a.model.premium).length+' | Import: '+cars.filter(a=>a.root.visible&&a.model.nativeLights&&!a.model.premium).length+' | LOD0: '+cars.filter(a=>a.root.visible&&a.lod===0).length+' | LOD1: '+cars.filter(a=>a.root.visible&&a.lod===1).length,
-  'GPU-Texturen (Modellvorlagen): KTX2 '+modelTextureStats().compressed+' | PNG '+modelTextureStats().png+' | Fallbacks '+modelTextureStats().failures,
+  'GPU-Texturen (Modellvorlagen): KTX2 '+assetStats.compressed+' | PNG '+assetStats.png+' | Fallbacks '+assetStats.failures,
+  ...assetStats.pending.map(p=>'GLB lädt: '+p.file+' · '+p.stage+' · '+Math.round(p.loaded/1024)+'/'+Math.round(p.total/1024)+' KiB (Versuch '+p.attempt+')'),
   'Auto-GLB lädt: '+cars.filter(a=>a.loadStatus==='loading').length+' | Distanzproxy: '+cars.filter(a=>a.loadStatus==='distance').length+' | Fehler: '+cars.filter(a=>a.loadStatus==='fallback').length,
   ...cars.filter(a=>a.root.visible&&a.loadError).map(a=>a.row.id+' '+a.row.assetModel+': '+a.loadError),
   'NPC-Quellen: Lizenzmodelle '+visiblePeers.filter(a=>a.g.userData.realisticSource==='licensed-custom').length+' | Rocketbox '+visiblePeers.filter(a=>a.g.userData.realisticSource==='Rocketbox').length,

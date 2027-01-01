@@ -12,6 +12,7 @@ import {VehicleBursts} from './shotfx.js';
 import {createOriginalInterior,createHospitalModule,updateHospitalModule,stepHospitalModule,disposeHospitalModule} from './village_interior.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {configureModelTextureCompression,loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
+import {startupFetch} from './startup_assets.js';
 export {configureModelTextureCompression as configureVehicleTextureCompression} from './model_texture_loader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
 import {streetModel,applyTrafficSignal} from './street_models.js';
@@ -1808,9 +1809,7 @@ let serviceManifest,serviceManifestAt=-Infinity;
 async function serviceFiles(){
  if(!serviceManifest||performance.now()-serviceManifestAt>=30000){
   serviceManifestAt=performance.now();
-  serviceManifest=fetch('/assets/polyhaven/service-models/manifest.json',{cache:'no-store'}).then(async r=>{
-   if(!r.ok)throw Error('Modellmanifest HTTP '+r.status);
-   const m=await r.json();
+  serviceManifest=startupFetch('/assets/polyhaven/service-models/manifest.json',r=>r.json(),{timeoutMs:8000,maxBytes:2*1024*1024}).then(m=>{
    if(m?.format!=='service-models-v1'||!Array.isArray(m.files))throw Error('Ungueltiges Modellmanifest');
    const files=new Map(m.files.filter(f=>/^(fuel|workshop|hospital|ambulance|tow-truck)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
    const errors=new Map((m.errors||[]).map(e=>[e.model,e.stage+': '+e.error]));

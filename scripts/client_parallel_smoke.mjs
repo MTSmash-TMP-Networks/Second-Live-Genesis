@@ -355,7 +355,7 @@ console.log('Exact NPC repair, conversation, hit/limp, seat, weapon palm/finger 
  assert.equal(compressedModelVariant(record,[variant]),variant);
  assert.equal(compressedModelVariant(record,[{...variant,sha256:'c'.repeat(64)}]),null);
  const raw=new ArrayBuffer(24);new DataView(raw).setUint32(0,0x46546c67,true);
- const urls=[],fetcher=async url=>{urls.push(url);return {ok:true,arrayBuffer:async()=>raw};};
+ const urls=[],fetcher=async url=>{urls.push(url);return new Response(raw);};
  const parse=async()=>({scene:new THREE.Group()});
  const compressed=await loadVerifiedModel('/assets/polyhaven/world-models/',record,[variant],{fetcher,loader:{parseAsync:parse},compressedLoader:{parseAsync:parse}});
  assert.equal(compressed.scene.userData.textureMode,'KTX2');
