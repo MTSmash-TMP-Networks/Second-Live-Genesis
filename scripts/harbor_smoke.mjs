@@ -113,16 +113,26 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   view(0,0);
   check(!close.userData.details.ready,'no downloads from village');
   camera.position.set(23,1.7,248);camera.lookAt(23,1.8,260);
+  const ray=new THREE.Raycaster(new THREE.Vector3(21,6,244),new THREE.Vector3(0,0,1));
+  function depth(){
+   renderer.render(scene,camera);
+   const visible=[];
+   close.traverseVisible(mesh=>{if(mesh.isMesh)visible.push(mesh);});
+   return ray.intersectObjects(visible,false)[0]?.distance;
+  }
   view(23,248);
+  check((depth()??Infinity)>10,'substitute storefront during GLB load');
   close.userData.setDamage(ruined);
   await close.userData.details.ready;
   view(23,248);
   const groups=models.map(k=>close.getObjectByName('Hafen · '+k));
   const trunk=groups[1].children[0].instanceMatrix;
+  const unchanged=()=>groups.every(g=>close.getObjectByName(g.name)===g&&g.visible&&g.parent.visible);
   check(!groups[0].visible&&trunk.array[13]===-1000&&trunk.array[29]>-1,'damage during asset load');
   if(localProps)check(groups[2].getObjectByName(layout.furniture[0].kind).instanceMatrix.array[13]===-1000,'damaged prop');
+  const damagedVersion=trunk.version;
   view(23,130);view(23,248);
-  check(!groups[0].visible&&trunk.array[13]===-1000,'damage survives detail transitions');
+  check(!groups[0].visible&&trunk.array[13]===-1000&&trunk.version===damagedVersion,'damage changed with distance');
   close.userData.setDamage({});
   view(23,248);
   check(groups.every(g=>g?.visible)&&trunk.array[13]>-1,'all installed models restored');
@@ -130,9 +140,15 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   check(interior.visible&&groups[1].children.every(t=>t.isInstancedMesh&&t.count===5),'interior and shared trees');
   renderer.render(scene,camera);
   check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls<55,'detail budget');
+  const batches=groups.slice(1).flatMap(g=>g.children.map(m=>[m,m.instanceMatrix.version,m.instanceColor.version]));
   view(23,210);check(!interior.visible,'hide the dining room beyond the block');
-  view(23,130);check(groups.every(g=>!g.visible),'restore distant geometry');
-  view(23,248);check(interior.visible&&groups.every(g=>g.visible),'return to harbor');
+  view(0,0);check(!close.visible,'culled harbor still visible');
+  for(const z of [190,130,220,130,248]){
+   view(23,z);
+   check(unchanged()&&batches.every(([m,a,b])=>groups.includes(m.parent)&&m.instanceMatrix.version===a&&
+    m.instanceColor.version===b),'distance swapped a harbor model or uploaded its instances');
+  }
+  check(interior.visible,'return to harbor');
   // Client-side movement between server packets must use the exact same
   // disjoint boxes and stable piece IDs as the Python simulation.
   for(const {key,cuts,point,parts} of stages){
@@ -142,13 +158,6 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   }
   const key='harbor:'+pizza,section=stages.filter(s=>s.key===key)[0];
   const shell=groups[0].getObjectByName('shell'),source=shell.geometry.index.array.slice();
-  const ray=new THREE.Raycaster(new THREE.Vector3(21,6,244),new THREE.Vector3(0,0,1));
-  function depth(){
-   renderer.render(scene,camera);
-   const visible=[];
-   close.traverseVisible(mesh=>{if(mesh.isMesh)visible.push(mesh);});
-   return ray.intersectObjects(visible,false)[0]?.distance;
-  }
   // The storefront is recessed from the collision envelope. Test the
   // exposed back surface against the actual cut, including aggregate relief.
   const back=section.cuts[0][2]+section.cuts[0][5]-ray.ray.origin.z;
@@ -164,7 +173,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   for(let n=1;n<=8;n++)close.userData.setDamage({[key]:59-n},{[key]:structuredClone(section)});
   check(edge&&core===close.getObjectByName(core.name)&&edge===shell.getObjectByName(edge.name),'re-cut on small arms fire');
   view(23,130);
-  check(!groups[0].visible&&open(),'proxy sealed the opening');
+  check(unchanged()&&edge===shell.getObjectByName(edge.name)&&open(),'distance changed the breached original');
   view(23,248);
   check(groups[0].visible&&edge===shell.getObjectByName(edge.name)&&open(),'GLB reloaded uncut');
   close.userData.setDamage({});

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.23
+
+- Die Free World zeigt durchgehend vollständige Bäume. Die Umschaltung auf vereinfachte Kronen und flache Baumbilder entfällt in allen Grafikprofilen.
+- Auch entfernte Häuser, Läden, Einrichtung, Baustelle und Ampeln werden beim Weltbeitritt vorbereitet. Die Ausstattung der Feuerwache bleibt bei sichtbarem Gebäude erhalten.
+- Im Hafen entfallen die Distanzkopien der Pizzeria, der detaillierten Bäume und der Straßenmöbel. Die Strandausstattung erscheint ohne provisorische Geometrie. Gemeinsame Geometrien werden beim Laden für die Grafikkarte vorbereitet.
+- Tests prüfen wiederholte Annäherung, Sichtweite, Zerstörung, Reparatur und den Abschluss der Grafikvorbereitung vor dem Beitritt.
+
 ## 0.17.22
 
 - Die Free World lädt bei Pkw und TITAN nur das jeweilige Original in LOD0. Der Schulbus zeigt keine vorläufige Karosserie. Feuerwehr- und Straßenbaufahrzeuge behalten ihre Details.

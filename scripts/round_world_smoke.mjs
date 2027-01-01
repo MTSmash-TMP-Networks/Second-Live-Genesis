@@ -97,14 +97,14 @@ window.run=async fixture=>{
  const id='beach-east:umbrella-0',part={id,type:'umbrella',bounds:[[-.06,0,-.06],[.12,2.38,.12]],hp:100,color:0};
  parks.set([{kind:'beach',paths:[],colliders:[part]}]);
  parks.setDamage({[id]:58},{[id]:{point:[.79,2.04,0],cuts:[]}});
- // Both native and fallback create only a local, real surface patch. Late
- // model load replaces that patch instead of duplicating it or dropping it.
+ // A hit received before the model arrives waits for its real surface.
+ check(!root.children[0].children.length&&!root.getObjectByName('Oberflächentreffer'),'temporary umbrella or impact');
  await parks.beachReady;
  scar=root.getObjectByName('Oberflächentreffer');check(scar,'native canvas impact');
  const native=root.getObjectByName('beach-umbrella');check(native,'GLB missing');
  draw(0,2,-4);
  const count=()=>{let n=0;root.traverse(o=>{if(o.name==='Oberflächentreffer')n++;});return n;};
- check(count()===1,'duplicate native/fallback impact');
+ check(count()===1,'duplicate umbrella impact');
  parks.setDamage({[id]:0},{});check(count()===0,'destroyed umbrella ghost patch');
  parks.setDamage({},{});check(count()===0,'repaired umbrella ghost patch');
  parks.set([]);

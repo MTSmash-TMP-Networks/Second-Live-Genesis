@@ -331,7 +331,9 @@ export class RoomRenderer {
       if(!alive()||this.renderer.getContext().isContextLost())return;
       const textures=new Set(),geometries=new Set();
       model.traverseVisible(object=>{
-        if(object.isMesh&&object.geometry?.isBufferGeometry&&!object.isInstancedMesh)
+        // Harbor props, beach furniture and fences are InstancedMesh batches.
+        // Warm their shared base geometry once, leaving instance data intact.
+        if(object.isMesh&&object.geometry?.isBufferGeometry)
           geometries.add(object.geometry);
         collectWorldTextures(object,textures);
       });
@@ -417,10 +419,6 @@ export class RoomRenderer {
     for(const object of scene.children)if(!object.visible&&object.userData.prepareWeather)visible.push(object);
     if(scene.prepareShots)visible.push(...scene.prepareShots);
     if(scene.prepareBlastMarks)visible.push(...scene.prepareBlastMarks);
-    // Prime the one shared distant-tree shader/atlas during the loading
-    // screen even when the starting position only sees close forest tiles.
-    const treeImpostor=scene.userData.prepareTreeImpostor?.();
-    if(treeImpostor&&!visible.includes(treeImpostor))visible.push(treeImpostor);
     // Include only resident public exteriors missed by the spawn views.
     // Walk the actual, damage-aware models without making any parent visible,
     // widening the camera or requesting a single additional asset.
@@ -428,7 +426,7 @@ export class RoomRenderer {
     if(roots?.length){
       const selected=new Set(visible);
       for(const root of roots)root.traverseVisible(object=>{
-        if(!object.isMesh||object.isInstancedMesh||!object.geometry?.isBufferGeometry||
+        if(!object.isMesh||!object.geometry?.isBufferGeometry||
            object.material?.visible===false||selected.has(object))return;
         selected.add(object);visible.push(object);distantGeometry.add(object.geometry);
       });

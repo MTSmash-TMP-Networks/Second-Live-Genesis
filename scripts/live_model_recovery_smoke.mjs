@@ -72,14 +72,23 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
  Object.assign(f,{modelRequested:new Set(),assetBank:new Map(),modelRetries:new Map(),modelStatus:{},modelErrors:{},modelQueue:Promise.resolve(),originalOnly:true});
  const fetchBefore=globalThis.fetch,windowBefore=globalThis.window;
  try{
-  globalThis.window={};globalThis.fetch=async()=>Response.json({format:'world-models-v1',files:[]});
+  const requested=[];
+  globalThis.window={};globalThis.fetch=async url=>{
+   requested.push(url);
+   return Response.json({format:'world-models-v1',files:[]});
+  };
   await f.loadModels(['house-a','house-a','house-b']);
-  assert.equal(f.modelStatus['house-a'],'fallback');assert.equal(f.modelStatus['house-b'],'fallback');
+  for(const key of ['house-a','house-b']){
+   assert.equal(f.modelStatus[key],'error');
+   assert.match(f.modelErrors[key],/Kein Stadtmodell/);
+  }
+  assert.equal(f.assetBank.size,0,'Missing originals must not install substitute buildings');
   assert.equal(f.modelRequested.size,0);
   assert.equal(f.modelRetries.get('house-a').n,1);
   f.modelRetries.get('house-a').at=0;
   const retry=f.loadModels(['house-a']);assert.equal(f.modelStatus['house-a'],'queued');await retry;
   assert.equal(f.modelRetries.get('house-a').n,2);assert.equal(f.modelRequested.size,0);
+  assert.deepEqual(requested,[base+'manifest.json',base+'manifest.json'],'Retry must only consult the original model bank');
  }finally{globalThis.fetch=fetchBefore;if(windowBefore===undefined)delete globalThis.window;else globalThis.window=windowBefore;}
 }
 console.log('Live GLB cache/HTTP stall, late parse, shader timeout/cancellation, and standard house retry verified.');

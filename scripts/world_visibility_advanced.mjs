@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {VillageForest} from '../web/engine/village_landscape.js';
-import {foliageCluster} from '../web/engine/free_nature.js';
-import {treeAtlas,quantizeFoliage} from '../web/engine/tree_impostors.js';
+import {foliageCluster,quantizeFoliage} from '../web/engine/free_nature.js';
+import {treeAtlas} from '../web/engine/tree_impostors.js';
 import {bakedTrimSheet,trimCube,bakeFurnitureAmbient} from '../web/engine/baked_trim.js';
 import {facadeOccluders,WorldOcclusion} from '../web/engine/world_occlusion.js';
 import {buildHarbor} from '../web/engine/harbor.js';
@@ -29,17 +29,18 @@ export function advancedVisibility(renderer){
  }
  const n=new THREE.Group(),forest=new VillageForest(n);
  const tree={id:'test-tree',kind:'tree',hp:100,variant:0,height:10,bounds:[[-.5,0,-.5],[1,10,1]]};
- const profile={shadowActorRadius:24,treeDetailRadius:60,treeImpostorRadius:85,carRadius:120};
+ const profile={shadowActorRadius:24,carRadius:120};
  forest.set([tree]);let tile=[...forest.tiles.values()][0];
- const nearMesh=tile.meshes.find(m=>m.userData.treePartType==='leafA');
- forest.update({x:0,y:1.6,z:0},profile,1000,176);
- check(!tile.impostor.visible&&nearMesh.visible,'near geometry unchanged');
- forest.update({x:0,y:1.6,z:110},profile,1300,176);
- check(tile.impostor.visible&&!tile.meshes.some(m=>m.visible),'one distant batch, no duplicate trees');
- forest.update({x:0,y:35,z:110},profile,1600,176);
- check(!tile.impostor.visible&&nearMesh.visible,'aircraft retains volumetric trees');
- forest.update({x:0,y:1.6,z:110},profile,1900,176);
- check(tile.impostor.visible,'ground view restores far proxy');
+ const originals=tile.meshes.map(m=>({mesh:m,geometry:m.geometry,index:m.geometry.index,material:m.material,matrix:m.instanceMatrix,count:m.count}));
+ check(originals.length===3&&n.children.length===3,'one original trunk, branch and crown batch');
+ let time=0;
+ for(const [z,y,scoped,visible] of [[0,1.6,false,true],[76,1.6,false,true],[110,1.6,false,true],[110,35,false,true],[255,1.6,false,false],[255,1.6,true,true],[0,1.6,false,true]]){
+  forest.update({x:0,y,z},profile,time+=300,scoped?345:176,scoped);
+  for(const {mesh,geometry,index,material,matrix,count} of originals){
+   check(n.children.length===3&&mesh.parent===n&&mesh.visible===visible,'whole tree enters and leaves range together');
+   check(mesh.geometry===geometry&&mesh.geometry.index===index&&mesh.material===material&&mesh.instanceMatrix===matrix&&mesh.count===count,'unchanged original tree batches across ground, flight and scope views');
+  }
+ }
  const silhouette=[];
  if(renderer){
   const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(45,240/135,.1,180);
@@ -52,18 +53,20 @@ export function advancedVisibility(renderer){
    return {count,calls:renderer.info.render.calls};
   }
   for(let variant=0;variant<3;variant++){
-   forest.set([{...tree,variant}]);forest.update({x:0,y:1.6,z:110},profile,2200+variant*700,176,Infinity);
-   const original=sample();
-   forest.update({x:0,y:1.6,z:110},profile,2500+variant*700,176);
-   const proxy=sample();silhouette.push({variant,original,proxy});
-   check(proxy.calls===1&&original.calls>1&&proxy.count>original.count*.35&&proxy.count<original.count*2.5,'visible baked tree silhouette '+JSON.stringify(silhouette.at(-1)));
+   forest.set([{...tree,variant}]);forest.update({x:0,y:1.6,z:0},profile,time+=300,176);
+   // Keep the camera fixed. Vary only the distance used by the forest
+   // so even subtle changes to the crown or branches alter the image.
+   const near=sample(),reference=pixels.slice();
+   forest.update({x:0,y:1.6,z:110},profile,time+=300,176);
+   const far=sample();silhouette.push({variant,near,far});
+   check(near.calls===3&&near.count>0&&far.calls===near.calls&&pixels.every((v,i)=>v===reference[i]),'stable tree silhouette '+JSON.stringify(silhouette.at(-1)));
   }
-  forest.snowCover.value=1;sample();check(gl.getError()===gl.NO_ERROR,'impostor snow shader');
+  forest.snowCover.value=1;sample();check(gl.getError()===gl.NO_ERROR,'original foliage snow shader');
  }
  forest.patch([{...tree,variant:2,hp:0}]);tile=[...forest.tiles.values()][0];
- check(!tile.impostor&&tile.meshes.length===1&&tile.meshes[0].userData.treePartType==='stump','destroyed tree not rendered in proxy');
+ check(tile.meshes.length===1&&tile.meshes[0].userData.treePartType==='stump','destroyed tree leaves just the stump');
  forest.patch([{...tree,variant:2,hp:0,clearStump:true}]);check(![...forest.tiles.values()][0].meshes.length,'stump removal');
- forest.patch([tree]);check([...forest.tiles.values()][0].impostor?.count===1,'repaired tree restores one proxy');
+ forest.patch([tree]);check(n.children.length===3&&n.children.every(m=>m.geometry===forest.geometry[m.userData.treePartType]),'repair restores original tree');
 
  const sheet=bakedTrimSheet(),cube=trimCube(),s=sheet.image;
  check(s.data[0]<s.data[(16*128+64)*4],'baked relief edges darker than face interior');

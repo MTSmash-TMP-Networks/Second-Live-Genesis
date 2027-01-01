@@ -93,7 +93,6 @@ export class WorldOcclusion{
    for(const tile of forest?.tiles.values()||[]){
     if(this.checked>=192)break;
     for(const mesh of tile.meshes)this.hide(mesh);
-    this.hide(tile.impostor);
    }
   }
   return this.hidden.length;

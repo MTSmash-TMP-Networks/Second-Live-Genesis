@@ -1,8 +1,15 @@
 # Second Live – World Genesis
 
-**V0.17.22 · Originalmodelle für Fahrzeuge und Figuren**
+**V0.17.23 · Originalmodelle für Gebäude, Bäume und Weltobjekte**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.23 – Gleichbleibende Modelle in der Free World
+
+- Bäume behalten ihre Äste und vollständigen Kronen beim Annähern, im Flug und beim Zoomen. Außerhalb der Sichtweite blendet das Spiel ganze Baumgruppen aus.
+- Die Weltvorbereitung baut auch entfernte Häuser, Läden und die Baustelle vor dem Beitritt auf. Sie berücksichtigt die Einrichtung und bereitet die Grafikdaten vor. Beim Vorbeifahren bleiben die Modelle erhalten.
+- Hafenpizzeria, Hafenbäume und Straßenmöbel behalten das geladene Original. Am Strand erscheinen Liegen, Sonnenschirme und Bar direkt mit ihrem Originalmodell. Schäden und Reparaturen bleiben sichtbar.
+- Die Vorbereitung kann etwas länger dauern. In dichtem Wald zeichnet die Grafikkarte mehr Dreiecke. Gleichartige Objekte teilen sich weiterhin Geometrie und Texturen.
 
 ## Neu in 0.17.22 – Stabile Originalmodelle in der Free World
 

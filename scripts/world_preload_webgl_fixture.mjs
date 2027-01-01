@@ -293,6 +293,40 @@ async function verifyVillageApproach(room){
   require(placed.visible&&r.info.render.calls===2&&r.info.render.triangles===432,'36 source parts keep all 432 triangles in two camera draws');
   require(programs===r.info.programs.length&&r.getContext().getError()===0,'Revealing the facade must reuse its prepared programs');
   console.log('Prepared village approach',JSON.stringify({draws:r.info.render.calls,triangles:r.info.render.triangles,merged:placed.userData.villageBatchedDraws}));
+
+  // The actual complete-world path also prepares every distant instance,
+  // even when a nearer plot already uses the same cached GLB.
+  const remote={...row,id:'remote',bounds:[[-3,0,-353],[6,2,6]],interior:[...row.interior,{index:10}]};
+  const distant={row:remote,key,mask:new VillageDamageMask(remote,{nativeOnly:true})};
+  const furniture=new THREE.Group(),shelf=new THREE.BoxGeometry(),broken=new THREE.BoxGeometry(),site=new THREE.PlaneGeometry();
+  try{
+   furniture.add(new THREE.Mesh(shelf,material),new THREE.Mesh(broken,material));
+   furniture.visible=furniture.children[1].visible=false;
+   village.interiorRoot=new THREE.Group();village.interiorRoot.add(furniture);
+   village.interior.entries=new Map([['remote:10',{root:furniture,intact:true}]]);
+   village.constructionRow={bounds:remote.bounds};
+   village.constructionSurface=new THREE.InstancedMesh(site,material,2);
+   village.constructionSurface.setMatrixAt(1,new THREE.Matrix4().makeTranslation(3,0,0));
+   village.constructionRoot.add(village.constructionSurface);
+   root.add(village.interiorRoot,village.constructionRoot);
+   village.modelStatus.construction='ready';
+   village.buildings.set(remote.id,distant);
+   village.setModelPreparationRange([0,0,0],80,true);
+   village.updateRange({x:0,z:0},80);
+   const original=distant.imported;
+   require(original&&!original.visible&&village.pendingBuildingInstances().includes(distant),'Distant original must wait for GPU preparation behind the range gate');
+   await room.worldAssetQueue;await Promise.resolve();
+   require(!village.pendingBuildingInstances().length&&village.modelStatus.construction==='ready','All plots must complete before entry');
+   require(room.worldWarmGeometries.has(shelf)&&room.worldWarmGeometries.has(site)&&!room.worldWarmGeometries.has(broken),'Prepare intact furnishings and construction, never hidden damage fragments');
+   require(village.constructionSurface.count===2&&village.constructionSurface.instanceMatrix.array[28]===3,'Shared buffer preparation must preserve instance placement');
+   const done=room.worldAssetQueue;
+   for(const z of [-350,0,-350,0]){
+    village.updateRange({x:0,z},80);
+    require(distant.imported===original&&original.visible===(z===-350)&&room.worldAssetQueue===done,'Range crossings only cull the resident original');
+   }
+  }finally{
+   distant.release?.();distant.mask.dispose();shelf.dispose();broken.dispose();village.constructionSurface.dispose();site.dispose();
+  }
  }finally{
   r.setRenderTarget(previous);entry.release?.();entry.mask.dispose();receivers.dispose();
   for(const g of asset.renderBatches?.values()||[])g.dispose();

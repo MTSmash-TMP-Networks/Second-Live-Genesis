@@ -89,29 +89,28 @@ export async function run(offline=false){
  parks.set([structuredClone(fixture)]);assert(parkRoot.children[0]===group,'Unchanged park was rebuilt');
  const beach={id:'beach-test',label:'Sonnenstrand',kind:'beach',side:1,bounds:[[2,.5,2],[5,.02,8]],paths:[],colliders:[]};
  for(let i=0;i<8;i++){beach.colliders.push({id:'beach-east:lounger-'+i,type:'bed',side:1,bounds:[[3,.5,2+i*2],[2.15,.84,.86]]},{id:'beach-east:umbrella-'+i,type:'umbrella',color:i%2,bounds:[[2,.5,3+i*2],[.12,2.38,.12]]});}
- parks.set([fixture,beach]);const beachGroup=parkRoot.children[1],canopies=beachGroup.children.filter(o=>o.isInstancedMesh&&o.geometry.type==='ConeGeometry');
- assert(canopies.reduce((n,m)=>n+m.count,0)===8,'Missing the eight beach umbrellas');
- assert(beachGroup.children.filter(o=>o.isInstancedMesh).length<=10,'Beach fixtures lost instancing');
+ parks.set([fixture,beach]);const beachGroup=parkRoot.children[1];
+ assert(beachGroup.children.length===0,'Beach exposed substitutes during load');
  renderer.render(scene,camera);
  const busRow={id:'bus-1',publicBus:true,kind:'suv',assetModel:'city-shuttle',color:'#ffb519',collisionShape:{size:[2.04,2.38,5.25],base:.12}};
  const bus=publicShuttleModel(busRow);scene.add(bus.root);renderer.render(scene,camera);
  assert(!bus.root.visible&&!bus.wheels.some(w=>w.spin.children.length),'Bus exposed a placeholder during load');
  assert(bus.wheels.length===4&&bus.driver&&bus.nativeLights&&importedVehicleSatisfied({row:busRow,model:bus,lod:0},0),'Bus has no complete model or blocks import preload');
  assert(new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3()).z<5.4,'Bus exceeds physical length');
- // A late optional model must respect breaks received while it was loading.
+ // A late model must respect breaks received while it was loading.
  parks.setDamage({'beach-east:lounger-2':0});
  const [loaded]=await Promise.all([bus.ready,parks.beachReady]);
  assert(!new THREE.Raycaster(new THREE.Vector3(4,1.8,6.43),new THREE.Vector3(0,-1,0)).intersectObject(beachGroup,true).length,'Late GLB revived a broken lounger');
  parks.setDamage({});
- // Measure the loaded furniture itself, including the offline fallbacks.
+ const originals=beachGroup.children.slice();
+ parks.set(structuredClone([fixture,beach]));
+ assert(parkRoot.children[1]===beachGroup&&originals.every(m=>m.parent===beachGroup),'Rebuilt unchanged beach');
  // The hip joint needs clearance above the seat, as do the heels on the deck.
  parkRoot.updateMatrixWorld(true);
  const topAt=(group,x,z)=>new THREE.Raycaster(new THREE.Vector3(x,1.8,z),new THREE.Vector3(0,-1,0))
   .intersectObject(group,true)[0]?.point.y;
  const bench=topAt(group,2.32,2.08),edge=topAt(group,2.064,2.08);
  assert(bench>.49&&bench<.55&&edge<bench&&edge>.45,'Bench cuts through seated thighs');
- const head=topAt(beachGroup,4.075-.602,2.43)-.5,deck=topAt(beachGroup,4.075+.74,2.43)-.5;
- assert(head>.67&&head<.75&&deck>.58&&deck<.64,'Lounger and reclining pose have different supports');
  assert(loaded===!offline&&bus.root.visible===loaded,'Only the loaded school bus may be displayed');
  const size=new THREE.Box3().setFromObject(bus.root).getSize(new THREE.Vector3());
  if(loaded)assert(size.z>5&&size.z<5.4&&size.x<2.32&&size.y<2.52,'School bus does not fit its stops');
@@ -121,8 +120,10 @@ export async function run(offline=false){
  const view=new THREE.Raycaster(eye,new THREE.Vector3(0,0,-1),0,3);
  assert(!view.intersectObject(bus.root).some(hit=>!hit.object.material.transparent),'Opaque bus windscreen');
  if(offline){
-  assert(canopies.every(m=>m.parent===beachGroup),'Offline beach lost fallback geometry');
+  assert(!beachGroup.children.length,'Missing assets exposed substitute beach furniture');
  }else{
+  const head=topAt(beachGroup,4.075-.602,2.43)-.5,deck=topAt(beachGroup,4.075+.74,2.43)-.5;
+  assert(head>.67&&head<.75&&deck>.58&&deck<.64,'Lounger and reclining pose have different supports');
   const body=bus.root.getObjectByName('School bus body');
   assert(body?.material.map&&bus.wheels.every(w=>w.spin.children.length===1&&w.spin.children[0].name==='wheel'),'Missing textured body or wheel');
   assert(beachGroup.children.length===2,'Beach fallback still visible alongside GLBs');
@@ -135,11 +136,14 @@ export async function run(offline=false){
  }
  const kiosk={...beach,colliders:[...beach.colliders,{id:'beach-east:bar',type:'beach-bar',bounds:[[3.92,.5,20.72],[.6,1.08,2.56]]},
   {id:'beach-east:volley-net',type:'volley-net',bounds:[[1.2,1.25,29.96],[5.6,1,.08]],width:5.6,length:12}]};
- parks.set([fixture,kiosk]);await parks.beachReady;parkRoot.updateMatrixWorld(true);
+ parks.set([fixture,kiosk]);
+ const barState=parks.fixtures.get('beach-east:bar');
+ assert(!barState.labels.length&&!parkRoot.getObjectByName('beach-bar'),'Exposed bar or sign before load');
+ await parks.beachReady;parkRoot.updateMatrixWorld(true);
  const barGroup=parkRoot.children[1],bar=barGroup.getObjectByName('beach-bar');
- assert(offline?!bar:bar?.isInstancedMesh&&bar.count===1&&bar.geometry.index.count<30000&&bar.material.map&&bar.castShadow,'Beach bar model or fallback failed');
+ assert(offline?!bar:bar?.isInstancedMesh&&bar.count===1&&bar.geometry.index.count<30000&&bar.material.map&&bar.castShadow,'Unexpected beach bar model');
  const counter=topAt(barGroup,4.2,22);
- assert(counter>1.55&&counter<1.61,'Counter outside interaction bounds '+counter);
+ assert(offline?counter===undefined:counter>1.55&&counter<1.61,'Counter outside interaction bounds '+counter);
  assert(parks.lines?.parent===barGroup&&parks.lines.geometry.index.count>300,'Missing court boundaries');
  const after=parkRoot.children[0],benchKey='park-test:bench-0',fallen={
   [benchKey]:0,'park-test:sign':0,'beach-east:lounger-0':0,
@@ -152,17 +156,21 @@ export async function run(offline=false){
  assert(boards.count>0&&boards.instanceColor.getX(0)<.65,'Damaged bench did not darken');
  const stable=boards.instanceMatrix.version;parks.setDamage({[benchKey]:40});
  assert(boards.instanceMatrix.version===stable,'Identical damage reuploaded the batch');
- const label=barGroup.children.find(m=>!m.isInstancedMesh&&m.material.map);
+ const label=barState.labels[0];
+ assert(offline?!label:label?.visible,'Bar sign missing or floating');
  const shade=barGroup.getObjectByName('beach-umbrella'),secondColor=shade?.instanceColor.getX(1);
  parks.setDamage(fallen);read();
  assert(boards.count===0&&topAt(after,2.32,2.08)<.2,'Broken bench still solid');
- assert(!label.visible&&!topAt(barGroup,4.2,22),'Destroyed bar or sign still present');
- assert(!topAt(barGroup,4.075+.74,2.43)&&topAt(barGroup,4.075+.74,4.43)>1,'Wrong lounger removed');
+ assert(!label?.visible&&!topAt(barGroup,4.2,22),'Destroyed bar or sign still present');
+ assert(!topAt(barGroup,4.075+.74,2.43)&&(offline?!topAt(barGroup,4.075+.74,4.43):topAt(barGroup,4.075+.74,4.43)>1),'Wrong lounger removed');
  assert(parks.debris?.visible&&parks.debris.count>10,'No park debris');
  if(shade)assert(shade.count===7&&shade.instanceColor.getX(0)===secondColor,'Parasol lost fabric after compaction');
  parks.setDamage({});read();
- assert(!parks.debris.visible&&label.visible&&boards.instanceColor.getX(0)===1,'Repair left debris or darkening');
- assert(topAt(after,2.32,2.08)>.49&&topAt(barGroup,4.2,22)>1.55&&topAt(barGroup,4.815,2.43)>1,'Repair did not restore fixtures');
+ assert(!parks.debris.visible&&(offline?!label:label?.visible)&&boards.instanceColor.getX(0)===1,'Repair left debris or darkening');
+ assert(topAt(after,2.32,2.08)>.49,'Repair did not restore bench');
+ if(offline)assert(!topAt(barGroup,4.2,22)&&!topAt(barGroup,4.815,2.43),'Repair exposed missing models');
+ else assert(topAt(barGroup,4.2,22)>1.55&&topAt(barGroup,4.815,2.43)>1&&
+  bar.parent===barGroup&&shade.parent===barGroup,'Repair did not restore original fixtures');
  const ball=new BeachBall(parkRoot);
  ball.sync({start:10,from:[4,1.14,27.36],to:[4,1.14,32.64],duration:1.6,rise:3.1392},10,0);
  ball.step(800,10.8,null,{x:4,z:28},40);

@@ -2,6 +2,7 @@ import {CurvedImpacts} from './curved_impact.js';
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {prepareImportedWorldModel} from './model_texture_loader.js';
 import {terrainHeight} from './world_collision_math.js';
 import {courtLines} from './beach_volley.js';
 import {snowSurface} from './street_finish.js';
@@ -68,7 +69,7 @@ function releaseBeach(model){
 // number of slats or flowers. The same authoritative boxes drive collisions.
 export class PublicParks {
  constructor(root,snowCover){
-  this.root=root;this.key='';this.cube=new THREE.BoxGeometry(1,1,1);this.canopy=new THREE.ConeGeometry(1,1,20,1,true);this.pole=new THREE.CylinderGeometry(.5,.5,1,12);
+  this.root=root;this.key='';this.cube=new THREE.BoxGeometry(1,1,1);
   this.impacts=new CurvedImpacts();this.fractures={};this.materials={};this.batches=new Map();this.fixtures=new Map();
   for(const [name,color,metalness] of [
    ['rubble',0xffffff,0],['lawn',0x71924e,0],['path',0xb7a58b,0],['wood',0x976438,0],
@@ -223,14 +224,12 @@ export class PublicParks {
     this.fixtures.set(part.id,{part,hp,labels:[]});
    }
    const group=new THREE.Group();group.name=row.label;this.root.add(group);
-   if(row.kind==='beach'&&typeof window!=='undefined'){
-    for(const type of Object.keys(beachFiles)){
+   if(row.kind==='beach'){
+    if(typeof window!=='undefined')for(const type of Object.keys(beachFiles)){
      const parts=row.colliders.filter(part=>part.type===type);
      if(parts.length)pending.push(this.beach(group,type,parts));
     }
     this.build(group,{...row,colliders:row.colliders.filter(part=>!beachFiles[part.type])});
-    const bar=row.colliders.find(p=>p.type==='beach-bar');
-    if(bar)this.barSign(group,bar);
    }else this.build(group,row);
   }
   this.scatter();
@@ -265,21 +264,21 @@ export class PublicParks {
     snowSurface(model.material,this.snowCover);
     asset.model=model;
     return model;
-   }).catch(error=>console.warn('Optional beach model',type,error));
+   }).catch(error=>console.warn('Strandmodell',type,error));
   }
-  // Render the lightweight fixtures immediately, even on offline or older
-  // installations. A late response can only replace its own current batch.
-  if(!asset.model){
-   const start=group.children.length;
-   this.build(group,{paths:[],colliders:parts});
-   const temporary=group.children.slice(start);
-   await asset.ready;
-   if(group.parent!==this.root||!asset.model)return;
-   if(type==='beach-bar')restoreCuts(this.root);
-   for(const mesh of temporary){this.batches.delete(mesh);group.remove(mesh);mesh.dispose();}
-  }
+  // Only install the original batch. The layout and its damage can change
+  // during either the download or GPU preparation.
+  const alive=()=>group.parent===this.root;
+  if(!asset.model)await asset.ready;
+  if(!alive()||!asset.model)return;
   const mesh=beachBatch(type,asset.model,parts);
+  // Compile the instance-colour variant used by damage and parasol fabric.
+  if(!mesh.instanceColor){mesh.setColorAt(0,new THREE.Color());mesh.instanceColor.array.fill(1);}
+  await prepareImportedWorldModel(mesh,group,alive);
+  if(!alive()){mesh.dispose();return;}
+  if(type==='beach-bar')restoreCuts(this.root);
   this.batch(mesh,parts);group.add(mesh);
+  if(type==='beach-bar')this.barSign(group,parts[0]);
   this.applyImpacts();
   if(type==='beach-bar'&&this.barFracture)this.applyBarCuts();
  }
@@ -290,7 +289,6 @@ export class PublicParks {
    const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);
   };
   if(row.kind==='park')surface(row.bounds,'lawn',.025);
-  const shades=new Map(),posts=[];
   if(row.kind==='transit-stop'&&row.platform){
    const {position,board,yaw}=row.platform;
    const slab=(mat,p,w,d,y)=>{
@@ -324,14 +322,6 @@ export class PublicParks {
     add('metal',x,by+h/2,z,w*.68,h,d*.68);
     add('blue',x,by+.61,z,w+.04,1.22,d+.04);
     for(const dy of [.12,.22,1.12,h])add('canvas',x,by+dy,z,w+.05,.045,d+.05);
-   }else if(part.type==='beach-bar'){
-    const cx=x-.22;
-    add('wood',x,by+.5,z,w,1,d);
-    add('sign',x,by+1.04,z,w+.04,.08,d);
-    add('wood',cx-.73,by+.9,z,.16,1.8,d);
-    for(const dx of [-.75,.62])for(const dz of [-1.3,1.3])
-     add('wood',cx+dx,by+1.25,z+dz,.14,2.5,.14);
-    for(let i=0;i<6;i++)add('wood',cx-.06,by+2.21+i*.192,z,2.54-i*.38,.22,3.5-i*.45);
    }else if(part.type==='sofa'){
     // Front is aligned with the server's chair_pose convention (world X).
     const back=x-part.side*(w/2-.055);
@@ -347,22 +337,6 @@ export class PublicParks {
      add('wood',bx+(i+.5)*w/5,by+(front===4?.447:.485),z,w/5-.013,.075,d);
     }
     for(let i=0;i<4;i++)add('wood',back,by+.60+i*.096,z,.08,.066,d);
-   }else if(part.type==='bed'){
-    // Match the GLB deck (0.615 m) and the rising head cushion during
-    // streaming, so the hips and heels never sink through the fallback.
-    for(const xx of [x-w*.37,x+w*.37])for(const zz of [z-d*.36,z+d*.36])
-     add('metal',xx,by+.23,zz,.07,.50,.07);
-    add('wood',x,by+.477,z,w,.09,d);
-    add('canvas',x,by+.57,z,w-.08,.09,d-.08);
-    for(let i=0;i<4;i++)add('blue',x-.15+i*.36,by+.615,z,.095,.012,d-.12);
-    for(let i=0;i<4;i++){
-     const rise=.04+i*.047;
-     add('canvas',x-part.side*(.415+i*.177),by+.61+rise*.5,z,.177,rise,d-.08);
-    }
-   }else if(part.type==='umbrella'){
-    posts.push(['metal',[x,by+1.075,z,.067,1.69,.067,part]],['stone',[x,by+.115,z,.44,.23,.44,part]]);
-    const key=part.color?'coral':'blue';if(!shades.has(key))shades.set(key,[]);
-    shades.get(key).push([x,by+2.145,z,1.0,.47,1.0,part]);
    }else if(part.type==='planter'){
     add('stone',x,by+.16,z,w,.32,d);
     add('soil',x,by+.327,z,w-.12,.015,d-.12);
@@ -397,8 +371,8 @@ export class PublicParks {
    }
   }
   const matrix=new THREE.Matrix4(),q=new THREE.Quaternion(),pos=new THREE.Vector3(),scale=new THREE.Vector3();
-  for(const [name,boxes,geometry] of [...Array.from(items,([m,b])=>[m,b,this.cube]),...Array.from(shades,([m,b])=>[m,b,this.canopy]),...['metal','stone'].map(m=>[m,posts.filter(p=>p[0]===m).map(p=>p[1]),this.pole]).filter(([,p])=>p.length)]){
-   const mesh=new THREE.InstancedMesh(geometry,this.materials[name],boxes.length);
+  for(const [name,boxes] of items){
+   const mesh=new THREE.InstancedMesh(this.cube,this.materials[name],boxes.length);
    for(let i=0;i<boxes.length;i++){
     const [x,y,z,w,h,d]=boxes[i];matrix.compose(pos.set(x,y,z),q,scale.set(w,h,d));mesh.setMatrixAt(i,matrix);
    }

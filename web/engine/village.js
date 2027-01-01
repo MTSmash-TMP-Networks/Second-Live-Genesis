@@ -225,6 +225,16 @@ function prepareWindowLights(entry,placed){
  entry.windowLights=lights;
  return ()=>{for(const m of owned)m.dispose();entry.windowLights=[];};
 }
+// Traverse below the range gates without exposing distant buildings to the
+// live camera. Respect hidden damage parts and use the real scene's lights.
+function prepareVillageGroups(groups,owner,alive){
+ const selection=new THREE.Group();
+ selection.traverse=selection.traverseVisible=visit=>{
+  const mesh=node=>{if(node.isMesh)visit(node);};
+  for(const group of groups)for(const child of group.children)child.traverseVisible(mesh);
+ };
+ return prepareImportedWorldModel(selection,owner,alive);
+}
 export class VillageView{
  constructor(scene,{stableLighting=false,originalOnly=false,deferModels=false}={}){
   this.originalOnly=typeof window!=='undefined'||originalOnly;
@@ -400,20 +410,70 @@ export class VillageView{
    if(e.material.envMap)e.material.envMapIntensity=reflection;
   }
  }
- setModelPreparationRange(position,radius){
-  this.modelPreparation={player:{x:position[0],y:position[1],z:position[2]},radius:radius+35};
+ setModelPreparationRange(position,radius,completeWorld=false){
+  this.modelPreparation={player:{x:position[0],y:position[1],z:position[2]},radius:radius+35,completeWorld};
+  if(completeWorld){
+   for(const entry of this.buildings.values())if(entry.imported&&!entry.ruin)this.prepareBuildingGraphics(entry);
+   if(this.constructionRow&&this.modelStatus.construction==='ready')this.prepareConstructionGraphics();
+  }
  }
  modelInPreparationRange(entry){
-  return !this.modelPreparation||villageBoundsDistance(entry.row.bounds,this.modelPreparation.player)<=this.modelPreparation.radius;
+  return !this.modelPreparation||this.modelPreparation.completeWorld||villageBoundsDistance(entry.row.bounds,this.modelPreparation.player)<=this.modelPreparation.radius;
  }
  pendingBuildingInstances(){
-  return [...this.buildings.values()].filter(e=>!e.imported&&!e.ruin&&this.modelInPreparationRange(e)&&VILLAGE_MODEL_KEYS.includes(e.key));
+  return [...this.buildings.values()].filter(e=>(!e.imported||e.preparingGraphics||e.installationError)&&!e.ruin&&this.modelInPreparationRange(e)&&VILLAGE_MODEL_KEYS.includes(e.key));
+ }
+ async prepareBuildingGraphics(entry){
+  const placed=entry.imported;
+  if(entry.graphicsModel===placed&&!entry.installationError)return;
+  entry.graphicsModel=placed;entry.preparingGraphics=true;delete entry.installationError;
+  const alive=()=>!entry.ruin&&entry.imported===placed&&placed.parent===this.buildingRoot;
+  try{
+   // Original, separately furnished items finish cloning asynchronously.
+   // Native furniture is already part of the unmodified building scene.
+   const props=[];
+   for(const item of entry.row.interior||[]){
+    if(item.nativeNode)continue;
+    const prop=this.interior.entries.get(entry.row.id+':'+item.index);
+    if(prop?.intact)props.push(prop);
+   }
+   const pending=props.map(p=>p.root.userData.interiorReady).filter(Boolean);
+   if(pending.length)await Promise.all(pending);
+   if(!alive())return;
+   const groups=[placed];
+   for(const prop of props)if(prop.intact&&prop.root.parent===this.interiorRoot)groups.push(prop.root);
+   for(const room of entry.row.rooms||[]){
+    const fixture=this.interior.roomEntries.get(room.id);
+    if(fixture)groups.push(fixture.root);
+   }
+   await prepareVillageGroups(groups,this.root,alive);
+  }catch(error){
+   if(alive())entry.installationError=String(error.message||error);
+  }finally{
+   if(entry.graphicsModel===placed)entry.preparingGraphics=false;
+  }
+ }
+ async prepareConstructionGraphics(){
+  const surface=this.constructionSurface;
+  if(this.preparedSurface===surface)return;
+  this.preparedSurface=surface;
+  this.modelStatus.construction='loading';
+  const alive=()=>this.constructionSurface===surface;
+  try{
+   await prepareVillageGroups([this.constructionRoot],this.root,alive);
+   if(alive())this.modelStatus.construction='ready';
+  }catch(error){
+   if(alive()){
+    this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error);
+    this.preparedSurface=null;
+   }
+  }
  }
  updateRange(player,radius){
   let installed;
   if(this.modelPreparation){
    this.modelPreparation.player=player;this.modelPreparation.radius=radius+35;
-   const pending=this.pendingBuildingInstances().filter(e=>!e.installationError&&this.assetBank.has(e.key)&&this.modelStatus[e.key]!=='profile-mismatch');
+   const pending=this.pendingBuildingInstances().filter(e=>!e.imported&&!e.installationError&&this.assetBank.has(e.key)&&this.modelStatus[e.key]!=='profile-mismatch');
    pending.sort((a,b)=>villageBoundsDistance(a.row.bounds,player)-villageBoundsDistance(b.row.bounds,player));
    // Cached templates can serve many plots. Install only one instance per
    // turn through the range scheduler, never a village-wide clone burst.
@@ -428,9 +488,9 @@ export class VillageView{
    }
   }
   this.constructionRoot.visible=!!this.constructionRow&&villageBoundsDistance(this.constructionRow.bounds,player)<radius;
-  // The new real buildings are streamed only on approach, never loaded
-  // with the initial hotel scene or duplicated per NPC.
-  const local=[...this.buildings.values()].filter(e=>VILLAGE_MODEL_KEYS.includes(e.key)&&!this.assetBank.has(e.key)&&!this.modelRequested.has(e.key)&&(this.modelRetries.get(e.key)?.at||0)<=performance.now()&&villageBoundsDistance(e.row.bounds,player)<(this.modelPreparation?this.modelPreparation.radius:Math.min(90,radius+20)))
+  // Preload every plot in the full world. Only a partial preview streams
+  // originals by proximity. Each distinct template is requested once.
+  const local=[...this.buildings.values()].filter(e=>VILLAGE_MODEL_KEYS.includes(e.key)&&!this.assetBank.has(e.key)&&!this.modelRequested.has(e.key)&&(this.modelRetries.get(e.key)?.at||0)<=performance.now()&&(this.modelPreparation?this.modelInPreparationRange(e):villageBoundsDistance(e.row.bounds,player)<Math.min(90,radius+20)))
    .sort((a,b)=>villageBoundsDistance(a.row.bounds,player)-villageBoundsDistance(b.row.bounds,player));
   if(local.length)this.loadModels(local.map(e=>e.key));
   // Cull entire distant buildings, including hidden damage fragments and
@@ -444,15 +504,10 @@ export class VillageView{
    if(e.mask?.cuts)e.mask.cuts.visible=visible&&(e.mask.nativeOnly?!!e.mask.rim:
      (e.mask.cuts.geometry.attributes.position?.count||0)>0);
   }
-  // Use the existing 35 m lead for GPU work as well as cloning. Traverse
-  // below just the distance gate. Broken windows and hidden parts stay out.
   const placed=installed?.imported;
-  if(placed&&!placed.visible){
-   const selection=new THREE.Group();
-   selection.traverse=selection.traverseVisible=visit=>{
-    for(const child of placed.children)child.traverseVisible(visit);
-   };
-   void prepareImportedWorldModel(selection,this.root,()=>!placed.visible&&!installed.ruin&&
+  if(placed&&this.modelPreparation.completeWorld)this.prepareBuildingGraphics(installed);
+  else if(placed&&!placed.visible){
+   void prepareVillageGroups([placed],this.root,()=>!placed.visible&&!installed.ruin&&
     installed.imported===placed&&placed.parent===this.buildingRoot&&this.modelInPreparationRange(installed));
   }
  }
@@ -485,32 +540,24 @@ export class VillageView{
   const keys=[...new Set(requested)].filter(key=>VILLAGE_MODEL_KEYS.includes(key)&&!this.modelRequested.has(key)&&!this.assetBank.has(key)&&(this.modelRetries.get(key)?.at||0)<=performance.now());
   for(const key of keys){this.modelRequested.add(key);this.modelStatus[key]='queued';}
   if(!keys.length)return this.modelQueue;
-  // One decoder queue per existing model bank. Foreground preparation can
-  // request the entry-area identities before the normal world stream.
+  // One decoder queue per shared bank, including retries of original assets.
   this.modelQueue=this.modelQueue.catch(()=>{}).then(()=>this.loadModelKeys(keys));
   return this.modelQueue;
  }
  async loadModelKeys(keys){
   if(typeof window==='undefined')return;
   const json=async url=>{try{return await startupFetch(url,r=>r.json(),{timeoutMs:8000,maxBytes:2*1024*1024});}catch(error){console.warn('Village manifest:',error.message);return null;}};
-  const [city,legacy]=await Promise.all([json('/assets/polyhaven/world-models/manifest.json'),!this.originalOnly?json('/assets/village/manifest.json'):null]);
+  const city=await json('/assets/polyhaven/world-models/manifest.json');
   const files=new Map((city?.format==='world-models-v1'&&Array.isArray(city.files)?city.files:[]).filter(f=>/^(house-a|house-b|shop-a|shop-b)-png\.glb$/.test(f.file||'')).map(f=>[f.file,f]));
   const loader=new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  // Sequential decoding caps texture memory and avoids four simultaneous
-  // expensive browser loads. Existing facades stay visible until ready.
+  // Decode one verified original at a time. A missing file stays retryable.
   for(const key of keys){
    this.modelStatus[key]='loading';
    const file=key+'-png.glb',record=files.get(file);
-   const attempts=this.originalOnly?(record?[true]:[]):record?[true,false]:[false];
-   let error='';
-   for(const isCity of attempts){
-    if(!isCity&&(!Array.isArray(legacy)||!legacy.includes(key)))continue;
-    try{
-     let gltf;
-     if(isCity){
-      gltf=await loadVerifiedModel('/assets/polyhaven/world-models/',record,city.compressed_files,{loader});
-     }else gltf=await loader.loadAsync('/assets/village/'+key+'.glb');
-     const model=isCity?orientCityModel(prepareModernVillageKit(gltf.scene,record)):gltf.scene;
+   try{
+     if(!record)throw Error('Kein Stadtmodell im Build');
+     const gltf=await loadVerifiedModel('/assets/polyhaven/world-models/',record,city.compressed_files,{loader});
+     const model=orientCityModel(prepareModernVillageKit(gltf.scene,record));
      const box=new THREE.Box3().setFromObject(model),size=box.getSize(new THREE.Vector3());
      if(![size.x,size.y,size.z].every(v=>Number.isFinite(v)&&v>.001))throw Error('Invalid bounds');
      // Only native architectural glazing shares the vehicle probe.
@@ -522,16 +569,16 @@ export class VillageView{
       this.windowGlass.add(m);
      });
      const measured=measureBuildingEnvelope(model);
-     this.assetBank.set(key,{model,box,size,city:isCity,measured,hash:isCity?record.sha256:null});this.modelStatus[key]=isCity?'ready'+(record.provider==='local-licensed'?' (lokal)':''):'legacy';
-     if(isCity)delete this.modelErrors[key];else if(error)this.modelErrors[key]=error;
+     this.assetBank.set(key,{model,box,size,city:true,measured,hash:record.sha256});
+     this.modelStatus[key]='ready'+(record.provider==='local-licensed'?' (lokal)':'');
+     delete this.modelErrors[key];
      // In Free World the range scheduler installs the matching plots in
      // bounded batches. Other scenes keep their original eager behavior.
      if(!this.modelPreparation)for(const entry of this.buildings.values())if(entry.key===key)this.installModel(entry);
      this.modelRetries.delete(key);
-     break;
-    }catch(e){error=String(e.message||e).slice(0,160);console.warn('Optional village model',key,error);}
-   }
-   if(!this.assetBank.has(key)){this.modelStatus[key]='fallback';this.modelErrors[key]=error||'Kein Stadtmodell im Build';
+   }catch(e){
+    this.modelStatus[key]='error';this.modelErrors[key]=String(e.message||e).slice(0,160);
+    console.warn('Original village model',key,this.modelErrors[key]);
     const n=(this.modelRetries.get(key)?.n||0)+1;this.modelRetries.set(key,{n,at:performance.now()+Math.min(60000,3000*2**Math.min(n-1,5))});this.modelRequested.delete(key);
    }
   }
@@ -667,7 +714,7 @@ export class VillageView{
   const key=row?JSON.stringify([row.bounds,row.parts]):'';
   const previous=new Map((this.constructionRow?.parts||[]).map(p=>[p.id,p]));
   this.constructionRow=row;
-  if(key===this.constructionKey){
+  if(key===this.constructionKey&&!(row&&this.modelStatus.construction==='error')){
    for(const [name,rig] of Object.entries(this.constructionCabinDoors||{}))poseNativeDoors(rig,(row?.doors?.[name]||(name==='lower'?row?.door:null))?.open);
    return;
   }
@@ -683,7 +730,7 @@ export class VillageView{
    restoreCuts(child);tintNativeStructure(child);
   }
   for(const item of this.constructionOwned)item.dispose?.();
-  this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;
+  this.constructionOwned=[];this.constructionRoot.clear();this.constructionSurface=null;this.preparedSurface=null;
   if(!row)return;
   const [b,s]=row.bounds,g=new THREE.PlaneGeometry(s[0],s[2],Math.ceil(s[0]/.5),Math.ceil(s[2]/.5));
   g.rotateX(-Math.PI/2);const uv=g.attributes.uv;
@@ -703,7 +750,7 @@ export class VillageView{
    }
    for(const parts of groups.values()){
     const raw=await this.constructionAsset(parts[0]);
-    if(this.constructionKey!==key)return;
+    if(this.constructionSurface!==surface)return;
     const standing=[];
     for(const p of parts){
      if(p.fallSign&&previous.has(p.id)&&!previous.get(p.id).fallSign){
@@ -746,8 +793,10 @@ export class VillageView{
     }
    }
    if(this.siteDamage)this.setDamage(this.siteDamage,this.siteFractures);
-   this.modelStatus.construction='ready';delete this.modelErrors.construction;
-  })().catch(error=>{if(this.constructionKey===key){this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error).slice(0,180);console.warn('Original construction site:',error);}});
+   delete this.modelErrors.construction;
+   if(this.modelPreparation?.completeWorld)await this.prepareConstructionGraphics();
+   else this.modelStatus.construction='ready';
+  })().catch(error=>{if(this.constructionSurface===surface){this.modelStatus.construction='error';this.modelErrors.construction=String(error.message||error).slice(0,180);console.warn('Original construction site:',error);}});
  }
  // Apply a single server-confirmed Voronoi damage cell without rebuilding
  // every building, road, tree and imported GLB in the world.
