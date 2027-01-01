@@ -346,6 +346,38 @@ console.log('Unified phone navigation and heading-up minimap projection passed')
   assert.ok(ticks.length>100&&ticks.slice(1).every((n,i)=>n-ticks[i]===divisor),'rAF jitter at '+hz+' Hz');
   assert.ok(sync.allow(last+100,'play',-1),'render immediately after a dropped frame');
  }
+ // A correct average FPS can hide 8/25 ms intervals at a 60 FPS cap.
+ // Exercise coarse browser clocks and check the actual presented ticks.
+ for(const hz of [59.94,60,90,119.88,120,125,144,165,240,280,300])for(const precision of [1,2]){
+  for(const cap of [-1,60,120]){
+   const pacer=new FramePacer(),ticks=[];
+   const divisor=cap===-1?Math.max(1,Math.round(hz/75)):Math.max(1,Math.round(hz/cap));
+   const aligned=cap===-1||hz<=cap||Math.abs(hz-divisor*cap)<1;
+   for(let i=0;i<1200;i++){
+    const now=precision*Math.floor((i*1000/hz+Math.sin(i*1.1)*.84)/precision);
+    if(pacer.allow(now,'play',cap)&&i>=96)ticks.push(i);
+   }
+   const expected=(1200-96)*(cap===-1?1/divisor:Math.min(1,cap/hz));
+   assert.ok(Math.abs(ticks.length-expected)<=2,'rounded clock rate '+[hz,precision,cap]);
+   if(aligned)assert.ok(ticks.slice(1).every((n,i)=>n-ticks[i]===divisor),
+    'uneven ticks on rounded clock '+[hz,precision,cap]);
+  }
+ }
+ // At 120 Hz a busy renderer can miss more than half of the callbacks.
+ // Keep the correct refresh estimate and present on the first eligible tick.
+ for(const cap of [-1,60]){
+  const pacer=new FramePacer();let tick=0,last=0,now=0;
+  for(let i=0;i<600;i++){
+   tick+=i<120||i%3===0?1:2;
+   now=2*Math.floor(tick*500/120);
+   const render=pacer.allow(now,'play',cap);
+   if(i>=120)assert.equal(render,tick-last>=2,'120 Hz under load '+[i,cap]);
+   if(render)last=tick;
+  }
+  assert.ok(Math.abs(pacer.displayHz-120)<1);
+  assert.ok(pacer.allow(now+825.7,'play',cap));
+  assert.equal(pacer.allow(now+834,'play',cap),false,'no catch-up after a stall');
+ }
  const p=new FramePacer();
  assert.ok(p.allow(0,'play',60));assert.equal(p.allow(5,'play',60),false);
  assert.ok(p.allow(5000,'play',60));assert.equal(p.allow(5001,'play',60),false,'no catch-up burst');

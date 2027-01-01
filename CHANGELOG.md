@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.21
+
+- Free World verwendet das bereits vorbereitete Gelände beim Eintritt und bei einer Neuverbindung weiter, sofern Gelände, Oberflächen, Grabungen und Krater unverändert sind. Physik und Darstellung verwenden dieselben Höhen.
+- Die Grafikvorbereitung erfasst auch bereits geladene Außenmodelle von Krankenhaus, Werkstatt und Flugplatz. Bei der Anfahrt werden die Grafikdaten regulärer Häuser im vorhandenen 35-Meter-Vorlauf schrittweise vorbereitet. Statische Fassadenteile werden vor der Registrierung der Flugzeugschatten gebündelt.
+- Gleichmäßigere Bildabstände bei gerundeten Browser-Zeitstempeln und ausgelassenen Bildschirmaktualisierungen. Ein Wechsel der Renderauflösung setzt den Zeichenpuffer nur einmal neu.
+- F3 zeigt die Renderdaten des langsamsten Bildaufbaus seit Eintritt, einschließlich Schattenpass und Zuwachs an Shaderprogrammen, Texturen und Geometrien.
+
 ## 0.17.20
 
 - Die drei nachträglich installierten Wohnhäuser und der Fußballplatz wurden aus dem Server, dem Renderer, der Karte, dem Downloadplan und den Docker- und Debian-Paketen entfernt. Auch Altinstallationen mit vorhandenem Modellordner laden diese Erweiterung nicht mehr.

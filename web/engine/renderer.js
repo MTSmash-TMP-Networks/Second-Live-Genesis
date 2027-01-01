@@ -64,6 +64,17 @@ const BASE='/assets/polyhaven/';
 const MATERIAL_SIZE={wooden_floor_01:2.1,white_plaster_02:2.5,oak_veneer_01:.95,rough_linen:.42};
 const HOTEL_MODELS=['sofa','table','chair','coffee_table','crate','tv_stand'];
 
+function collectWorldTextures(object,textures){
+  // Depth atlases and other render targets belong to their render passes.
+  const add=texture=>{
+    if(texture?.isTexture&&!texture.isRenderTargetTexture&&!texture.isDepthTexture&&!texture.isFramebufferTexture)textures.add(texture);
+  };
+  for(const material of object.material?(Array.isArray(object.material)?object.material:[object.material]):[]){
+    for(const value of Object.values(material))add(value);
+    for(const uniform of Object.values(material.uniforms||{}))add(uniform?.value);
+  }
+}
+
 export class RoomRenderer {
   constructor(canvas, quality, lighting, status){
     this.quality=quality; this.lighting=lighting; this.status=status;
@@ -243,6 +254,20 @@ export class RoomRenderer {
     return true;
   }
 
+  *worldGeometryBatches(geometries){
+    let batch=[],bytes=0;
+    for(const geometry of geometries){
+      if(this.worldWarmGeometries?.has(geometry)||geometry.isInstancedBufferGeometry)continue;
+      const size=[geometry.index,...Object.values(geometry.attributes)].reduce((n,a)=>
+        n+(a?.array?.byteLength||a?.data?.array?.byteLength||0),0);
+      if(batch.length&&(batch.length>=4||bytes+size>2*1024*1024)){
+        yield batch;batch=[];bytes=0;
+      }
+      batch.push(geometry);bytes+=size;
+    }
+    if(batch.length)yield batch;
+  }
+
   warmWorldGeometryBatch(geometries){
     // compileAsync prepares shader programs, not vertex/index buffer
     // uploads. Render a tiny private target using the actual geometries.
@@ -308,10 +333,7 @@ export class RoomRenderer {
       model.traverseVisible(object=>{
         if(object.isMesh&&object.geometry?.isBufferGeometry&&!object.isInstancedMesh)
           geometries.add(object.geometry);
-        for(const m of object.material?(Array.isArray(object.material)?object.material:[object.material]):[]){
-          for(const value of Object.values(m))if(value?.isTexture)textures.add(value);
-          for(const uniform of Object.values(m.uniforms||{}))if(uniform?.value?.isTexture)textures.add(uniform.value);
-        }
+        collectWorldTextures(object,textures);
       });
       // One previously unseen texture per display interval, rather than a
       // burst of 18+ uploads inside renderer.render(). Keep texture versions
@@ -327,25 +349,32 @@ export class RoomRenderer {
       // world lighting before the caller attaches them to the live scene.
       await paint();
       if(!alive()||this.renderer.getContext().isContextLost())return;
+      let compiled;
       if(this.worldShaderWaitDisabled)this.renderer.compile(model,this.camera,scene);
-      else try{await waitModelShaders(this.renderer,model,this.camera,scene,alive);}
-      catch(error){this.worldShaderWaitDisabled=true;console.warn('Modell-Shader: weitere asynchrone Wartezeiten werden übersprungen',error.message||error);}
-      let batch=[],bytes=0;
-      const flush=async()=>{
-        if(!batch.length)return;
-        await paint();
-        if(alive()&&!this.renderer.getContext().isContextLost())this.warmWorldGeometryBatch(batch);
-        batch=[];bytes=0;
-      };
-      for(const geometry of geometries){
-        if(!alive())return;
-        if(this.worldWarmGeometries?.has(geometry)||geometry.isInstancedBufferGeometry)continue;
-        const size=[geometry.index,...Object.values(geometry.attributes)].reduce((n,a)=>
-          n+(a?.array?.byteLength||a?.data?.array?.byteLength||0),0);
-        if(batch.length&&(batch.length>=4||bytes+size>2*1024*1024))await flush();
-        batch.push(geometry);bytes+=size;
+      else try{
+        const existing=new Set(this.renderer.info.programs);
+        const pending=waitModelShaders(this.renderer,model,this.camera,scene,alive);
+        // compile() registers the programs synchronously. Take the difference
+        // before any unrelated frame or loading task can add another one.
+        const added=this.renderer.info.programs.filter(program=>!existing.has(program));
+        await pending;
+        compiled=added;
       }
-      await flush();
+      catch(error){this.worldShaderWaitDisabled=true;console.warn('Modell-Shader: weitere asynchrone Wartezeiten werden übersprungen',error.message||error);}
+      for(const batch of this.worldGeometryBatches(geometries)){
+        if(!alive())return;
+        await paint();
+        if(!alive()||this.renderer.getContext().isContextLost())return;
+        this.warmWorldGeometryBatch(batch);
+      }
+      // Give the driver the above upload intervals to complete linking.
+      // On the first use of a variant resolve at most one per live turn.
+      for(const program of compiled||[]){
+        if(!alive())return;
+        await paint();
+        if(!alive()||this.renderer.getContext().isContextLost())return;
+        if(program.program)program.getUniforms?.();
+      }
     };
     const job=(this.worldAssetQueue||Promise.resolve()).catch(()=>{}).then(run);
     this.worldAssetQueue=job.catch(()=>{});
@@ -392,23 +421,50 @@ export class RoomRenderer {
     // screen even when the starting position only sees close forest tiles.
     const treeImpostor=scene.userData.prepareTreeImpostor?.();
     if(treeImpostor&&!visible.includes(treeImpostor))visible.push(treeImpostor);
+    // Include only resident public exteriors missed by the spawn views.
+    // Walk the actual, damage-aware models without making any parent visible,
+    // widening the camera or requesting a single additional asset.
+    const distantGeometry=new Set(),roots=scene.userData.publicGraphicsRoots?.();
+    if(roots?.length){
+      const selected=new Set(visible);
+      for(const root of roots)root.traverseVisible(object=>{
+        if(!object.isMesh||object.isInstancedMesh||!object.geometry?.isBufferGeometry||
+           object.material?.visible===false||selected.has(object))return;
+        selected.add(object);visible.push(object);distantGeometry.add(object.geometry);
+      });
+    }
     // Three 0.170 compileAsync accepts an Object3D plus the target scene.
     // Its compile traversal otherwise includes invisible far-away meshes.
     // This temporary traversal shares the real meshes/materials without
     // cloning a GLB, reparenting it or retaining another scene/texture cache.
     const objects=new THREE.Group();objects.traverse=visit=>{for(const object of visible)visit(object);};
     onProgress({phase:'Shader werden vorbereitet',detail:fullWorld?'Materialien der Spielwelt':'Materialien des Startbereichs',ratio:null});
-    const compilation=this.renderer.compileAsync(objects,camera,scene);this.worldWarmupPending=compilation;
+    // r170 picks tone mapping and output color space from the active target
+    // during the synchronous part of compileAsync. Compile for the canvas.
+    const r=this.renderer,priorTarget=r.getRenderTarget(),priorFace=r.getActiveCubeFace(),priorMip=r.getActiveMipmapLevel();
+    const existing=new Set(r.info.programs);
+    let compilation;
+    try{
+      if(priorTarget)r.setRenderTarget(null);
+      compilation=r.compileAsync(objects,camera,scene);
+    }finally{if(priorTarget)r.setRenderTarget(priorTarget,priorFace,priorMip);}
+    this.worldWarmupPending=compilation;
     compilation.finally(()=>{if(this.worldWarmupPending===compilation)this.worldWarmupPending=null;}).catch(()=>{});
+    const compiled=r.info.programs.filter(program=>!existing.has(program));
     // Three's in-flight shader check cannot be cancelled. UI cancellation
     // is immediate; the caller retains this one view until that check ends,
     // so disposed materials cannot be visited by a late shader callback.
     await this.waitForWorldPreparation(signal);check();
-    const textures=new Set();
-    for(const object of visible)for(const material of object.material?(Array.isArray(object.material)?object.material:[object.material]):[]){
-      for(const value of Object.values(material))if(value?.isTexture)textures.add(value);
-      for(const uniform of Object.values(material.uniforms||{}))if(uniform?.value?.isTexture)textures.add(uniform.value);
+    // Without KHR_parallel_shader_compile, Three reports ready immediately.
+    // Its first uniform lookup can still wait for linking and attribute
+    // discovery. Resolve only this pass's new programs while input is paused.
+    let slice=performance.now();
+    for(const program of compiled){
+      if(program.program&&!r.getContext().isContextLost())program.getUniforms?.();
+      if(performance.now()-slice>=6){await paint();check();slice=performance.now();}
     }
+    const textures=new Set();
+    for(const object of visible)collectWorldTextures(object,textures);
     // The model queue has already uploaded much of the resident map.
     // Count those textures for progress without waiting two frames per pair.
     let done=0,uploads=0;
@@ -418,10 +474,24 @@ export class RoomRenderer {
       onProgress({phase:'Texturen werden an die Grafikkarte übertragen',detail:done+' / '+textures.size+' Texturen',ratio:done/textures.size});
       if(uploads>=2||done%64===0){await paint();uploads=0;}
     }
+    // Six spawn draws upload local buffers only. While input is paused, fit
+    // up to four streaming batches in a slice so tiny parts don't each cost
+    // two extra display frames. Yield sooner when a batch is expensive.
+    let prepared=0,batches=0;
+    slice=performance.now();
+    for(const batch of this.worldGeometryBatches(distantGeometry)){
+      check();
+      if(batches>=4||performance.now()-slice>=6){
+        await paint();check();slice=performance.now();batches=0;
+      }
+      this.warmWorldGeometryBatch(batch);
+      prepared+=batch.length;batches++;
+      onProgress({phase:'Außenmodelle werden vorbereitet',detail:prepared+' Geometrien',ratio:null});
+    }
     const renderPhase=fullWorld?'Spielwelt wird gerendert':'Startbereich wird gerendert';
     check();onProgress({phase:renderPhase,detail:'Geometrie und Schatten vorbereiten',ratio:null});
     await paint();check();
-    const oldTarget=this.renderer.getRenderTarget();
+    const oldTarget=r.getRenderTarget(),face=r.getActiveCubeFace(),mip=r.getActiveMipmapLevel();
     try{
       this.renderer.setRenderTarget(null);
       // Actual draws also prepare skinning/bone textures and shader variants
@@ -436,7 +506,7 @@ export class RoomRenderer {
         Object.assign(camera,gameplayProjection);camera.updateProjectionMatrix();
         camera.lookAt(...target);camera.updateMatrixWorld(true);
       }
-    }finally{this.renderer.setRenderTarget(oldTarget);}
+    }finally{this.renderer.setRenderTarget(oldTarget,face,mip);}
     check();
   }
 
@@ -1159,10 +1229,18 @@ export class RoomRenderer {
     applyRoomAvatarPose(root,posture,posture?null:weapon,look);
     updateRoomAvatarProp(root,this.weaponModels,posture?null:weapon);
   }
+  resizeCanvas(w,h,dpr){
+    if(this.renderer.xr.isPresenting||w===this.width&&h===this.height&&dpr===this.dpr)return;
+    // In r170 setPixelRatio already calls setSize, reallocating the canvas
+    // twice on every adaptive profile transition. Commit all three at once.
+    this.renderer.setDrawingBufferSize(w,h,dpr);
+    this.width=w;this.height=h;this.dpr=dpr;
+    this.camera.aspect=w/h;this.camera.updateProjectionMatrix();
+  }
   renderStudio(canvas,dt,preview=null){
     updateFlashlight(this.flashlight,null,null);
     const w=Math.max(1,(preview||canvas).clientWidth),h=Math.max(1,(preview||canvas).clientHeight),dpr=Math.min(devicePixelRatio||1,1.5);
-    if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
+    this.resizeCanvas(w,h,dpr);
     this.studio.render(this.renderer,w/h,dt,!!preview);
     // Copy immediately after rendering, before the WebGL drawing buffer is discarded.
     if(preview){
@@ -1201,7 +1279,7 @@ export class RoomRenderer {
     if(this.xrMode.active){if(player)this.xrMode.place(player);worldScene?.userData.renderAircraftShadows?.(this.renderer);this.renderer.render(scene,this.camera);return;}
     const w=Math.max(1,canvas.clientWidth),h=Math.max(1,canvas.clientHeight),baseDpr=Math.min(devicePixelRatio||1,worldScene?(this.quality==='1k'||mobile?1:1.25):(this.quality==='1k'||mobile?1.25:1.75));
     const profile=worldScene?.userData.worldPerformance,dpr=profile?Math.round(worldPixelRatio(w,h,baseDpr,profile)*100)/100:baseDpr;
-    if(w!==this.width||h!==this.height||dpr!==this.dpr){this.width=w;this.height=h;this.dpr=dpr;this.renderer.setPixelRatio(dpr);this.renderer.setSize(w,h,false);this.camera.aspect=w/h;this.camera.updateProjectionMatrix();}
+    this.resizeCanvas(w,h,dpr);
     const fov=scopeZoom?28:dashboard&&w>h?55:65;if(this.camera.fov!==fov){this.camera.fov=fov;this.camera.updateProjectionMatrix();}
     this.camera.position.set(...eye);this.camera.lookAt(...target);
     worldScene?.worldSky?.position.copy(this.camera.position);
@@ -1212,7 +1290,7 @@ export class RoomRenderer {
      info.autoReset=false;info.reset();
      if(!this.worldGpuTimer)this.worldGpuTimer=new WorldGpuTimer(this.renderer.getContext());
      if(this.worldGpuScene!==scene){this.worldGpuScene=scene;this.worldGpuTimer.reset();}
-     const shadowPass=!!worldScene.userData.worldShadowPending;
+     const shadowPass=!!worldScene.userData.worldShadowPending,programsBefore=info.programs.length;
      let occludedStatic=0,hidden=[],hiddenMatrixRoots=0;
      const paletteBefore={...npcPaletteCounters};
      this.worldGpuTimer.begin(shadowPass);
@@ -1236,7 +1314,7 @@ export class RoomRenderer {
      this.worldStats={submitMs:submitted,calls:info.render.calls,triangles:info.render.triangles,
       drawSources:this.worldDrawSources||'',drawSourcesAgeMs:Math.round(now-(this.worldDrawAt??now)),offscreenActors:hidden.length,occludedStatic,hiddenMatrixRoots,
       geometries:info.memory.geometries,textures:info.memory.textures,width:this.renderer.domElement.width,height:this.renderer.domElement.height,
-      shadowPass,gpu,
+      shadowPass,gpu,programDelta:Math.max(0,info.programs.length-programsBefore),
       npcPaletteUploads:npcPaletteCounters.updates-paletteBefore.updates,
       npcPaletteReuses:npcPaletteCounters.unchanged-paletteBefore.unchanged,
       npcPaletteBytesAvoided:npcPaletteCounters.bytesAvoided-paletteBefore.bytesAvoided,

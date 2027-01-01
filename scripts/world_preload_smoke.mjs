@@ -432,6 +432,49 @@ if(oldRAF)globalThis.requestAnimationFrame=oldRAF;else delete globalThis.request
 // if a cancelled transition mutates authority, or an uncertain join retries.
 const game=source('game.js');
 const between=(text,start,end)=>{const a=text.indexOf(start),b=text.indexOf(end,a+start.length);assert.ok(a>=0&&b>a);return text.slice(a,b);};
+// Preparation, HTTP entry and the first socket reply arrive as separate
+// objects. Exercise the live heightfield mutator with GPU calls stubbed.
+{
+ const full={terrain:{heights:[10,20]},terrainVisual:{data:'a'},terrainEdits:[],
+  groundBlasts:{serial:0,vertices:[],marks:[]}};
+ const update=between(source('engine/free_world.js'),' updateEarth(edits,blasts){',' setWeatherObstacles(');
+ let builds=0;
+ const view={traffic:{terrainRevision:0},setTerrain(doc){
+  builds++;this.terrain=doc;this.traffic.terrainRevision++;this.blastSerial=null;this.blastVertices=null;
+ },updateEarth:new Function('updateGroundGrade','return ({'+update+'}).updateEarth;')(()=>{}),
+ nature:{ground:{geometry:{attributes:{position:{setY(){}}}}},vegetation:{rebuildSites(){}}},
+ village:{roads:{rebuildGlows(){}},updateConstructionSurface(){}},sunlight:{shadow:{}},
+ blastMarks:{project(){}},townStreets:{setTerrain(){}}};
+ const preparation={},state={obstacles:[]};
+ const helpers=between(game,'function selectFreeTerrain(','function applyFreeSnapshot(');
+ const prepare=between(game,' syncFreeTerrain(worldPreparation,',' freeView.policeStation?.syncLocks(snapshot.cellLocks)');
+ const select=between(game,' const terrain=selectFreeTerrain(result,',' s.hp=result.hp;');
+ const sync=between(game,' syncFreeTerrain(s,result,terrain);',' freeView.policeStation?.syncLocks(s.cellLocks)');
+ const apply=new Function('freeView','worldPreparation','s','snapshot',helpers+prepare+
+  'return (result,initial=false)=>{'+select+sync+'};')(view,preparation,state,structuredClone(full));
+ const original=view.terrain;
+ apply(structuredClone(full),true);apply(structuredClone(full));apply(structuredClone(full));
+ assert.equal(builds,1);assert.equal(view.terrain,original);assert.equal(state.obstacles.terrain,original);
+ apply({terrainEdits:[[0,15]]});
+ assert.equal(state.obstacles.terrain.heights[0],15);assert.equal(builds,1);
+ apply(structuredClone(full));
+ assert.equal(builds,2,'a reconnect can undo a dig even when its packet matches the old baseline');
+ assert.equal(state.obstacles.terrain.heights[0],10);
+ apply({groundBlasts:{serial:1,vertices:[[1,20,-5]],marks:[]}});
+ assert.equal(state.terrain.heights[1],-5);
+ apply({groundBlasts:{serial:2,vertices:[],marks:[]}});
+ assert.equal(state.terrain.heights[1],20);assert.equal(builds,2);
+ apply(structuredClone(full));assert.equal(view.blastSerial,0);
+ apply({groundBlasts:{serial:3,vertices:[],marks:[[1,2]]}});
+ apply(structuredClone(full));assert.equal(view.blastSerial,0,'mark-only changes must invalidate reuse');
+ for(const change of [{terrain:{heights:[11,20]}},{terrainVisual:{data:'b'}},{terrainEdits:[[0,9]]},
+   {groundBlasts:{serial:0,vertices:[],marks:[[2,1]]}}]){
+  const before=builds;
+  Object.assign(full,change);apply(structuredClone(full));apply(structuredClone(full));
+  assert.equal(builds,before+1,'each distinct full terrain needs one installation');
+  assert.equal(view.terrain,state.terrain);assert.equal(state.obstacles.terrain,state.terrain);
+ }
+}
 // Exercise the real two-stage controller. A new asset discovered during
 // refresh must finish before the full scene is passed to the renderer.
 {

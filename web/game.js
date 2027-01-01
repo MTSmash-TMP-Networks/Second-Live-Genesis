@@ -1,12 +1,12 @@
-import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.20';
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.20';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.20';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.20';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.21';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.21';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.21';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.21';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.20';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.21';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -141,7 +141,14 @@ try{
   mainThreadStalls.supported=true;
  }
 }catch{ /* Unsupported on some browsers; frame peaks remain available. */ }
-function freePhasePeak(name,start){const ms=performance.now()-start;freeLast[name]=ms;if(freePerf)freePeaks[name]=Math.max(freePeaks[name]||0,ms);}
+function freePhasePeak(name,start){
+ const ms=performance.now()-start;freeLast[name]=ms;
+ if(!freePerf||ms<=(freePeaks[name]??-1))return;
+ freePeaks[name]=ms;
+ // Each submission has its own stats object. Keep just the worst frame
+ // so the 500 ms HUD refresh cannot replace its evidence with idle values.
+ if(name==='render'&&!renderer.xrMode?.active)freePeaks.renderStats=renderer.worldStats;
+}
 function togglePerformanceHud(){
  performanceHudOn=!performanceHudOn;performanceHudAt=-Infinity;
  $('free-performance-toggle').setAttribute('aria-pressed',String(performanceHudOn));
@@ -153,7 +160,7 @@ function updatePerformanceHud(now,jsMs){
  hud.hidden=!visible;
  if(!visible||now-performanceHudAt<500)return;
  performanceHudAt=now;
- const stats=renderer.worldStats||{},peers=[...freeView.peers.values()],cars=[...freeView.traffic.cars.values()];
+ const stats=renderer.worldStats||{},peak=freePeaks.renderStats,peers=[...freeView.peers.values()],cars=[...freeView.traffic.cars.values()];
  const activePeers=peers.filter(a=>a.g.visible).length,activeCars=cars.filter(a=>a.root.visible).length,assetStats=modelTextureStats();
  const visiblePeers=peers.filter(a=>a.g.visible),failed=peers.filter(a=>a.g.userData.realisticStatus==='fallback');
  const countStatus=(status)=>visiblePeers.filter(a=>a.g.userData.realisticStatus===status).length;
@@ -164,7 +171,7 @@ function updatePerformanceHud(now,jsMs){
   mainThreadStalls.supported
    ?'Browser-Hauptthread blockiert ≥50 ms: '+mainThreadStalls.count+'× | Max '+mainThreadStalls.peakMs.toFixed(1)+' ms | zuletzt '+mainThreadStalls.lastMs.toFixed(1)+' ms ('+Math.round(Math.max(0,now-mainThreadStalls.lastAt)/1000)+' s her)'
    :'Browser-Long-Task-Messung nicht verfügbar (Frame-Max bleibt aktiv)',
-  'Bildlimit: '+(frameLimit===-1?'Display-Sync '+framePacer.effectiveRate.toFixed(1)+' FPS':frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | übersprungene Display-Takte '+framePacer.skipped,
+  'Bildlimit: '+(frameLimit===-1?'Display-Sync '+framePacer.effectiveRate.toFixed(1)+' FPS':frameLimit||'Unbegrenzt')+' | Modus '+framePacer.mode+' | Frames '+framePacer.rendered+' | vom Bildlimit oder Menü ausgelassene Takte '+framePacer.skipped,
    'JS + Renderübergabe: '+jsMs.toFixed(1)+' ms',
   'Spitzen seit Eintritt (ms): Verkehr '+(freePeaks.traffic||0).toFixed(1)+' | NPC/Welt '+(freePeaks.actors||0).toFixed(1)+' | Wetter/Licht '+(freePeaks.sky||0).toFixed(1),
   'Lokale Fahrzeugvorhersage: letzter Frame '+(freeView.traffic.predictionLastMs||0).toFixed(1)+' ms | Spitze '+(freeView.traffic.predictionPeakMs||0).toFixed(1)+
@@ -175,6 +182,8 @@ function updatePerformanceHud(now,jsMs){
   'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | komplex übernommen '+(freeView.npcGait?.complexApplied||0)+' | Fehler '+(freeView.npcGait?.poseErrors||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
+  ...(peak?['Beim Render-Maximum: '+peak.submitMs.toFixed(1)+' ms Übergabe | '+peak.calls+' Draw Calls | Schatten '+(peak.shadowPass?'ja':'nein')+
+   ' | Zuwachs: '+peak.programDelta+' Shaderprogramme, '+peak.textureDelta+' Texturen, '+peak.geometryDelta+' Geometrien']:[]),
   'Ausgeblendete Gebäude, Einrichtung und Insassen · '+(stats.hiddenMatrixRoots||0)+' Matrix-Teilbäume übersprungen',
   (()=>{const t=assetTransferMonitor.snapshot();return 'Asset-Transfers im Spiel: '+t.active+' offen | '+t.receiving+' im Empfang'+(t.files.length?' | '+t.files.join(', '):'');})(),
   'GPU (asynchron): '+(stats.gpu?.lastMs!=null?stats.gpu.lastMs.toFixed(1)+' ms | Spitze '+stats.gpu.peakMs.toFixed(1)+' ms | ≥50 ms '+stats.gpu.over50+' / '+stats.gpu.samples+' | Alter '+Math.round(stats.gpu.ageMs)+' ms':(stats.gpu?.status==='unsupported'?'Browser unterstützt keine GPU-Zeitabfrage':stats.gpu?.status||'Messung startet'))+
@@ -1875,6 +1884,22 @@ function applyTreeUpdates(s,trees){
   freeView.traffic.setPredictionObstacles(s.obstacles,s.townRoads||s.villageRoads||[]);
  }
 }
+// HTTP entry and the first snapshot on each socket carry distinct copies
+// of the same world. Compare only full packets, before updateEarth mutates
+// the heights. A later dig or crater invalidates this exact baseline.
+function selectFreeTerrain(result,previous){
+ if(!result.terrain)return null;
+ const key=JSON.stringify([result.terrain,result.terrainVisual,result.terrainEdits||[],result.groundBlasts]);
+ const reuse=previous?.key===key&&previous.doc===freeView.terrain&&
+  previous.revision===freeView.traffic.terrainRevision&&previous.blastSerial===freeView.blastSerial;
+ return {key,doc:reuse?freeView.terrain:result.terrain,reuse};
+}
+function syncFreeTerrain(s,result,terrain){
+ if(terrain&&!terrain.reuse)freeView.setTerrain(terrain.doc,result.terrainVisual);
+ if(Array.isArray(result.terrainEdits)||result.groundBlasts)freeView.updateEarth(result.terrainEdits||[],result.groundBlasts);
+ if(terrain)s.terrainSnapshot={key:terrain.key,doc:terrain.doc,
+  revision:freeView.traffic.terrainRevision,blastSerial:freeView.blastSerial};
+}
 function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(freeState!==s)return;
  // A snapshot started before an urgent shot can arrive after its ACK.
@@ -1985,7 +2010,9 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   else{s.vehicleHintUntil=0;first=s.parachute?false:(s.returnFirst??true);audio.stopEngine();$('weaponstatus').textContent='Unbewaffnet';}
   document.body.classList.toggle('free-driving',!!s.vehicle);
  }
- if(result.terrain)s.terrain=result.terrain;
+ // Bind collision queries to the same mutable heightfield as the renderer.
+ const terrain=selectFreeTerrain(result,initial?worldPreparation?.terrainSnapshot:s.terrainSnapshot);
+ if(terrain)s.terrain=terrain.doc;
  s.hp=result.hp;s.life=result.life;s.wounds=result.wounds||[];s.score=result.score;s.online=result.online;const oldPeers=new Map((s.peers||[]).map(p=>[p.slot,p]));s.peers=(result.peers||[]).map(p=>{const old=oldPeers.get(p.slot);return old?.life===p.life&&(old.motionTime>p.motionTime||old.motionTime===p.motionTime&&old.serverTime>p.serverTime)?{...p,position:old.position,yaw:old.yaw,stance:old.stance,jumpTime:old.jumpTime,swimming:old.swimming,seat:old.seat,vehicle:old.vehicle,motionTime:old.motionTime,serverTime:old.serverTime}:p;});s.textures=result.textures||[];
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;s.revision=result.revision;freeView.setBlocks(s.blocks,s.revision,loadFreeTexture,loadFreeModel);if(freeHeld?.id){const b=s.blocks.find(b=>b.id===freeHeld.id);if(!b||!b.hp||b.version!==freeHeld.version){freeHeld=null;$('notice').textContent='Objekt wurde verändert. Bitte erneut aufnehmen.';}}}
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
@@ -2025,12 +2052,9 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   freeView.setVegetationObstacles(s.blocks.concat(s.townGrowth||[],s.scenery||[],s.serviceStation?[s.serviceStation]:[],s.hospital?[s.hospital]:[],s.terrain?.policeStation?[s.terrain.policeStation]:[],s.terrain?.fireStation?[s.terrain.fireStation]:[],s.serviceStation?.taxiParking?[s.serviceStation.taxiParking]:[]),s.townRoads||s.villageRoads||[]);
  }
  // Set obstacles before terrain: vegetation is generated once on entry.
- if(result.terrain){
-  if(initial&&worldPreparation?.terrainKey===JSON.stringify(result.terrain)&&worldPreparation.earthKey===JSON.stringify(result.terrainEdits||[])){s.terrain=freeView.terrain;}
-  else freeView.setTerrain(s.terrain,result.terrainVisual);
- }
+ syncFreeTerrain(s,result,terrain);
+ if(terrain&&s.obstacles)s.obstacles.terrain=s.terrain;
  freeView.policeStation?.syncLocks(s.cellLocks);
- if(Array.isArray(result.terrainEdits))freeView.updateEarth(result.terrainEdits,result.groundBlasts);
  const oldAircraft=s.aircraft||[];
  s.aircraft=(result.aircraft||[]).map(a=>{
   const old=oldAircraft.find(v=>v.id===a.id);
@@ -2239,8 +2263,7 @@ function prepareWorldView(snapshot,needs){
  const streets=snapshot.townGrowth||snapshot.residentialParking?
   freeView.syncTownGrowth(snapshot.townGrowth||[],snapshot.villageRoads,snapshot.residentialParking):snapshot.villageRoads;
  freeView.setVegetationObstacles(obstacles.concat(snapshot.townGrowth||[]),streets||[]);freeView.setWeatherObstacles([]);
- worldPreparation.terrainKey=JSON.stringify(snapshot.terrain);worldPreparation.earthKey=JSON.stringify(snapshot.terrainEdits||[]);
- freeView.setTerrain(snapshot.terrain,snapshot.terrainVisual);freeView.updateEarth(snapshot.terrainEdits||[],snapshot.groundBlasts);
+ syncFreeTerrain(worldPreparation,snapshot,selectFreeTerrain(snapshot));
  freeView.policeStation?.syncLocks(snapshot.cellLocks);
  freeView.roadWorks?.sync(snapshot.maintenance,freeView.blastSerial);
  const now=performance.now();
@@ -3950,18 +3973,30 @@ function updateMinimap(now,vr=false){
 class FramePacer{
  constructor(){
   this.mode=null;this.limit=null;this.nextAt=0;this.last=null;this.rawMs=0;this.rendered=0;this.skipped=0;
-  this.lastTick=null;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.displayDivisor=1;this.effectiveRate=60;
+  this.lastTick=null;this.ticks=0;this.displaySamples=[];this.displayHz=60;this.displayRate=60;this.displayDivisor=1;this.effectiveRate=60;
  }
+ // At up to 300 Hz, a single callback on a coarse clock can take 6 ms.
+ // Count each callback once and infer missed refreshes on longer gaps.
+ tickCount(ms,period){return ms<=6?1:Math.max(1,Math.round(ms/period));}
  observeDisplay(now){
   const delta=this.lastTick===null?null:now-this.lastTick;this.lastTick=now;
-  // Measure rAF callbacks including skipped renders: their interval is the
-  // display clock, not the current game frame cap. Ignore stalls and jitter.
-  if(delta>=3&&delta<=28)this.displaySamples.push(delta);
+  if(delta===null)return;
+  this.ticks+=this.tickCount(delta,1000/this.displayHz);
+  if(delta>=2&&delta<=28)this.displaySamples.push(delta);
   else if(delta>100)this.displaySamples.length=0;
   if(this.displaySamples.length<48)return;
-  const samples=this.displaySamples.sort((a,b)=>a-b),mid=(samples[23]+samples[24])/2;
+  // Find a recurring short interval, even when busy frames often miss a
+  // refresh. Average across the whole window to cancel 1–2 ms timestamp
+  // rounding (the median interval at 120 Hz can be exactly 8 ms).
+  const samples=this.displaySamples.sort((a,b)=>a-b);
   this.displaySamples=[];
-  const hz=1000/mid;
+  // Require eight short intervals in 48. A single early callback should
+  // not double the estimated refresh rate.
+  const short=Math.max(4,samples[7]),regular=samples.filter(ms=>Math.abs(ms-short)<=2);
+  const period=regular.reduce((sum,ms)=>sum+ms,0)/regular.length;
+  let span=0,ticks=0;
+  for(const ms of samples){span+=ms;ticks+=this.tickCount(ms,period);}
+  const hz=1000*ticks/span;
   if(hz<45||hz>300)return;
   this.displayHz=hz;
   // Use an integer display refresh divisor: e.g. 144 -> 72 fps, 120 -> 60,
@@ -3977,15 +4012,18 @@ class FramePacer{
   if(mode!==this.mode||limit!==this.limit){this.mode=mode;this.limit=limit;this.nextAt=now;this.last=null;}
   this.effectiveRate=rate;
   if(mode==='hidden'){this.skipped++;return false;}
-  // AUTO counts actual refresh intervals since presentation. A slightly
-  // early rAF is still the correct tick. A dropped callback counts too,
-  // so a late frame never incurs another wait or a catch-up burst.
-  if(limit===-1&&this.displayDivisor>1&&this.last!==null&&
-     Math.round((now-this.last)*this.displayHz/1000)<this.displayDivisor){this.skipped++;return false;}
+  // A fixed cap near a whole refresh divisor can use the same tick gate
+  // as AUTO. A deadline alone alternates 1 and 3 ticks on rounded 120 Hz
+  // clocks. Keep the deadline too, so the long-term cap still holds.
+  const divisor=limit===-1?this.displayDivisor:limit>=60?Math.round(this.displayHz/rate):0;
+  const aligned=limit===-1||Math.abs(this.displayHz-divisor*rate)<=this.displayHz*.015;
+  if(aligned&&divisor>1&&this.last!==null&&this.ticks<divisor){this.skipped++;return false;}
   const paced=rate>0&&limit!==-1;
-  if(paced&&now+.5<this.nextAt){this.skipped++;return false;}
+  // Allow 2 ms of rounding plus jitter in the two callback timestamps.
+  // Advance from the original deadline, keeping fractional rates on time.
+  if(paced&&now+(limit>=60?4:.5)<this.nextAt){this.skipped++;return false;}
   this.rawMs=this.last===null?Math.min(1000/(rate||60),1000/60):Math.max(0,now-this.last);
-  this.last=now;this.rendered++;
+  this.last=now;this.ticks=0;this.rendered++;
   if(paced){
    const period=1000/rate;
    this.nextAt+=period;
@@ -3993,7 +4031,7 @@ class FramePacer{
   }
   return true;
  }
- reset(){this.mode=null;this.last=null;this.lastTick=null;this.displaySamples.length=0;}
+ reset(){this.mode=null;this.last=null;this.lastTick=null;this.ticks=0;this.displaySamples.length=0;}
 }
 function presentationPolicy({hidden,focused,playing,studio,vr,limit}){
  if(vr)return {mode:'xr',rate:0};

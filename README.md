@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.20 · Free World und flüssigere Darstellung im Verkehr**
+**V0.17.21 · Free World und Bildaufbau beim Fahren**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.21 – Bildaufbau beim Fahren
+
+- Bei identischen Weltständen bleiben bereits vorbereitete Geländedaten beim Beitritt und nach einer Neuverbindung erhalten. Änderungen an Boden und Kratern werden weiterhin übernommen.
+- Die Grafikvorbereitung umfasst auch die geladenen Außenmodelle am Flugplatz und bei den Servicegebäuden. Die regulären Wohnhäuser und Geschäfte nutzen beim Annähern den vorhandenen Vorlauf für Texturen, Geometrien und Shader.
+- Das Bildlimit berücksichtigt gerundete Browser-Zeitstempel. F3 zeigt in der Zeile „Beim Render-Maximum“ die Werte des langsamsten Bildaufbaus. Die Zahl der vom Bildlimit oder Menü ausgelassenen Takte umfasst auch beabsichtigte Pausen.
 
 ## Neu in 0.17.20 – Freie Grundstücke und weniger Arbeit beim Fahren
 
