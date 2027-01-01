@@ -24,6 +24,6 @@ try{
  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error'&&m.text().includes('THREE.WebGLProgram'))errors.push(m.text());});
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
  await page.waitForFunction(()=>window.runWorldVisibility);
- console.log('Clear visibility and forest LOD WebGL:',JSON.stringify(await page.evaluate(rows=>window.runWorldVisibility(rows),rows)));
+ console.log('Clear visibility and original forest WebGL:',JSON.stringify(await page.evaluate(rows=>window.runWorldVisibility(rows),rows)));
  assert.deepEqual(errors,[]);
 }finally{await browser?.close();await new Promise(r=>server.close(r));}

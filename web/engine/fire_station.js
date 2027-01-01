@@ -299,7 +299,6 @@ export class FireStationView{
   this.root.visible=dist2<(radius+18)**2;
   if(!this.root.visible||this.model.collapsed)return;
   this.model.interior.color.setScalar(.96-.22*darkness);
-  this.model.reels.visible=this.model.gear.visible=dist2<55**2;
   const [x,,z]=this.station.entrance;
   let active=near(player,x,z);
   if(!active&&dist2<60**2&&actors)for(const peer of actors.values()){

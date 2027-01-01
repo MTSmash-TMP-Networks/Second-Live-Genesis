@@ -38,10 +38,9 @@ export function localAssetURL(value){
 }
 function modelRecord(manifest,file){return (manifest?.files||[]).find(e=>e.file===file);}
 function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>boundsDistance(p.bounds,spawn)<=radius)||positionDistance(station?.origin,spawn)<=radius;}
-// Warm public assets on disk, then prepare the original fleet and cast.
-// Buildings and terrain keep their normal graphics range.
+// Prepare public originals before play. Private uploads retain their local budget.
 export function foregroundPreloadOptions(){return {completeWorld:true,radius:125};}
-// Include a lead for buildings along the route.
+// Partial previews and local streaming still have a bounded look-ahead.
 export const WORLD_GRAPHICS_LEAD=35;
 export function foregroundGraphicsOptions(){const options=foregroundPreloadOptions();return {...options,publicRadius:options.radius+WORLD_GRAPHICS_LEAD,serviceRadius:Infinity};}
 
@@ -51,9 +50,9 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,ra
  if(snapshot?.hospital&&stationNear(snapshot.hospital,spawn,serviceRadius))service.add('hospital');
  if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=serviceRadius)service.add('tow-truck');
  if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=serviceRadius)service.add('ambulance');
- for(const row of snapshot?.scenery||[])if(/^(house|shop)-[ab]$/.test(row.modelKey||'')&&boundsDistance(row.bounds,spawn)<=publicRadius)world.add(row.modelKey);
+ for(const row of snapshot?.scenery||[])if(/^(house|shop)-[ab]$/.test(row.modelKey||'')&&(completeWorld||boundsDistance(row.bounds,spawn)<=publicRadius))world.add(row.modelKey);
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
- if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
+ if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>completeWorld||positionDistance(a.position,spawn)<=publicRadius)||(!completeWorld&&positionDistance(r.position,spawn)<=publicRadius)))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
   // The bus loads its own GLB over a local rig. It and the municipal trucks
   // have no premium car entry. Player-driven

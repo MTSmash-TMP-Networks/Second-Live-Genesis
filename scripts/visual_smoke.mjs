@@ -3739,6 +3739,8 @@ import {FireStationView,fireStationSolids} from './fire_station.js';
   view.update(1800,far,new Map([[1,{g:{position:{...near,x:-17}}}]]),90,1);
   assert.equal(view.open,1);
   view.update(3500,far,null,90,1);assert.equal(view.open,0);
+  view.update(3600,{...far,x:55},null,90,0);
+  assert.ok(root.visible&&view.model.reels.visible&&view.model.gear.visible,'Distant firehouse keeps its equipment');
   view.update(3800,{...far,x:145},null,40,0);assert.equal(root.visible,false);
   const city=Object.assign(Object.create(FreeWorldView.prototype),{
    traffic:{service:new VehicleServiceView(scene),medical:new VehicleServiceView(scene,true)},

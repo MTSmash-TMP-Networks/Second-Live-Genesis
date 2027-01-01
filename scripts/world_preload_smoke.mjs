@@ -254,12 +254,14 @@ assert.ok(!worldAssetNeeds(outer).service.includes('hospital'),'Background plan 
  const distant={...snapshot,spawn:[0,0,146],scenery:[
   {bounds:[[-6,0,100],[12,8,12]],modelKey:'house-a'},
   {bounds:[[350,0,100],[12,8,12]],modelKey:'house-b'}
- ],hospital:{origin:[350,0,146]},vehicles:[]};
+ ],hospital:{origin:[350,0,146]},trafficSignals:[{arms:[{position:[350,0,100]}]}],vehicles:[]};
  const bytes=worldAssetNeeds(distant,foregroundPreloadOptions()),graphics=worldAssetNeeds(distant,foregroundGraphicsOptions());
  assert.equal(bytes.publicRadius,Infinity);assert.equal(graphics.publicRadius,160);
  assert.ok(bytes.world.includes('house-b')&&bytes.service.includes('hospital'));
- assert.ok(graphics.world.includes('house-a')&&!graphics.world.includes('house-b')&&graphics.service.includes('hospital'));
- assert.equal(graphics.completeWorld,true,'Strict local original readiness retained');
+ assert.ok(graphics.world.includes('house-a')&&graphics.world.includes('house-b')&&graphics.service.includes('hospital'));
+ assert.ok(graphics.world.includes('traffic-light'),'Distant crossings are prepared with the buildings');
+ assert.ok(!worldAssetNeeds(distant).world.some(key=>['house-b','traffic-light'].includes(key)),'Partial previews stay local');
+ assert.equal(graphics.completeWorld,true,'Complete entry waits for public originals');
 }
 assert.deepEqual(needs.service,['fuel','workshop','tow-truck']);assert.ok(needs.world.includes('traffic-light'));assert.ok(!needs.world.includes('shop-b'));
 assert.ok(plan.some(a=>a.url.endsWith('workshop-png.glb?v='+ 'f'.repeat(12))));
@@ -633,6 +635,28 @@ const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="f
  await assert.rejects(progressing.call(view,{position:[0,0,0],needs:{completeWorld:true},maxWaitMs:90000,onProgress:()=>transfers++}),/Grafikvorbereitung dauert zu lange/);
  actor.g.userData.realisticStatus='fallback';actor.g.userData.realisticError='Original NPC unavailable';
  await assert.rejects(prepare.call(view,{position:[0,0,0],needs:{completeWorld:true}}),/Original NPC unavailable/);
+ actor.g.userData.realisticStatus='ready';
+ const plot={key:'shop-b',imported:{},preparingGraphics:true},furniture=deferred();
+ view.village.pendingBuildingInstances=()=>plot.preparingGraphics||plot.installationError?[plot]:[];
+ view.village.interior={entries:new Map()};
+ const entry={position:[0,0,0],needs:{completeWorld:true},maxWaitMs:2000};
+ let stages=0;
+ await prepare.call(view,{...entry,onProgress:({ratio})=>{
+  if(++stages===2){
+   assert.ok(ratio<1,'Installed buildings must finish graphics preparation');
+   plot.preparingGraphics=false;
+   view.village.interior.entries.set(1,{root:{name:'Counter',userData:{interiorReady:furniture.promise}}});
+  }else if(stages===3){
+   assert.ok(ratio<1,'Furniture added during installation must be ready too');
+   furniture.resolve();
+  }
+ }});
+ assert.ok(stages>=4);
+ plot.installationError='Original shop unavailable';
+ await assert.rejects(prepare.call(view,entry),/Original shop unavailable/);
+ delete plot.installationError;
+ plot.preparingGraphics=true;
+ await prepare.call(view,{...entry,onProgress:()=>{plot.ruin=true;}});
 }
 const entrySource=between(game,'async function enterFreeWorld(){','async function leaveFreeWorld(){');
 const recoverySource=between(game,'function recoverWorldTransition(','async function enterFreeWorld(){');

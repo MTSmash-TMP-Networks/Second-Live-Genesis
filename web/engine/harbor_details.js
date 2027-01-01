@@ -2,14 +2,13 @@ import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import profiles from './round_objects.json' with { type: 'json' };
 import {CurvedImpacts} from './curved_impact.js';
-import {recordPart,showDetail} from './harbor_damage.js';
+import {prepareImportedWorldModel} from './model_texture_loader.js';
+import {recordPart,attachRestaurant} from './harbor_damage.js';
 import {tintNativeStructure} from './structure_damage.js';
 import {prepareShell} from './collapse.js';
 import {snowSurface} from './street_finish.js';
 
-// Keep walkable, inexpensive geometry even while the local asset pack loads.
-// The street set is optional. Its public counterpart is drawn in the existing
-// block batches and uses the same placement and collision data.
+// Built-in street furniture for layouts authored without the local pack.
 function street(batch,{kind,x,z}){
  const steel=0x203b47,brass=0xc9a160,oak=0xab6742;
  const box=(u,y,v,w,h,d,c)=>batch.box(x+u,y+.02,z+v,w,h,d,c);
@@ -59,15 +58,16 @@ function restaurant(batch,site){
  }
 }
 
-// Record contiguous ranges while building the existing block, avoiding a
-// separate set of draw calls for distant objects and the no-pack version.
+// Choose once from the server layout. Imported objects keep their damage
+// records, but never allocate a second set of geometry in the block.
 export function detailRanges(batch,layout,site){
  const trees=layout.trees.filter(t=>t.detailed),items=layout.furniture||[];
+ const slot=(kind,key,row,build)=>recordPart(batch,key,row,layout.models?.includes(kind)?null:build);
  return {
   site,
-  pizzeria:[recordPart(batch,'harbor:'+layout.buildings.indexOf(site),site,()=>restaurant(batch,site))],
-  tree:trees.map(t=>recordPart(batch,'harbor-tree:'+layout.trees.indexOf(t),t,()=>batch.tree(t.x,t.z))),
-  props:items.map((item,i)=>recordPart(batch,'harbor-street:'+i,item,()=>street(batch,item)))
+  pizzeria:[slot('pizzeria','harbor:'+layout.buildings.indexOf(site),site,()=>restaurant(batch,site))],
+  tree:trees.map(t=>slot('tree','harbor-tree:'+layout.trees.indexOf(t),t,()=>batch.tree(t.x,t.z))),
+  props:items.map((item,i)=>slot('props','harbor-street:'+i,item,()=>street(batch,item)))
  };
 }
 
@@ -97,7 +97,7 @@ export function harborDetails(group,slots,models,snow){
   if(entry.kind==='pizzeria'){
    const hp=slots.pizzeria[0].hp;
    tintNativeStructure(entry.root,slots.pizzeria[0].fracture?.cuts?.length?Math.max(hp,78):hp);
-   entry.root.visible=!entry.distant&&hp>0;
+   entry.root.visible=hp>0;
   }
   for(const {mesh,rows,baseline} of entry.batches){
    for(let i=0;i<rows.length;i++){
@@ -108,11 +108,10 @@ export function harborDetails(group,slots,models,snow){
    mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true;
   }
   if(entry.kind!=='pizzeria'){
-   // Resolve only the affected instance. The optional GLB and the cheap
-   // fallback can never share the wrong cut or leave a stale mark on LOD.
+   // Resolve the impact against the affected original instance.
    const rows=entry.kind==='tree'?slots.tree:slots.props;
    for(const part of rows){
-    if(entry.distant||!part.hp||!part.fracture?.point){impacts.delete(part.key);continue;}
+    if(!part.hp||!part.fracture?.point){impacts.delete(part.key);continue;}
     const sources=entry.batches.flatMap(({mesh,rows})=>{
      const instance=rows.indexOf(part);return instance<0?[]:[{mesh,instance}];
     });
@@ -128,12 +127,11 @@ export function harborDetails(group,slots,models,snow){
   const {scene}=await loader.parseAsync(await res.arrayBuffer(),'');
   if(stopped){disposeScene(scene);return;}
   const root=new THREE.Group(),site=slots.site;
-  const entry={kind,root,lights:[],distant:true,batches:[]};
+  const entry={kind,root,lights:[],batches:[]};
   root.name='Hafen · '+kind;
   if(kind==='pizzeria'){
    scene.position.set(site.x,.027,site.z);
    root.add(scene);
-   slots.pizzeria[0].detail=root;
    entry.inside=scene.getObjectByName('inside');
    scene.traverse(n=>{
     if(!n.isMesh)return;
@@ -173,13 +171,17 @@ export function harborDetails(group,slots,models,snow){
      mesh.castShadow=!mesh.material.transparent;mesh.receiveShadow=true;
      if(mesh.material.transparent){mesh.material.depthWrite=false;mesh.material.forceSinglePass=true;}
      else snowSurface(mesh.material,snow,kind==='tree'?'leaf':'ground');
+     mesh.setColorAt(0,shade.setScalar(1)); // Compile the damage colour variant.
      mesh.computeBoundingSphere();root.add(mesh);
      entry.batches.push({mesh,rows,baseline:rows.map((_,i)=>mesh.instanceMatrix.array[i*16+13])});
     });
    }
   }
+  await prepareImportedWorldModel(root,group,()=>!stopped);
+  if(stopped){disposeScene(root);return;}
+  if(kind==='pizzeria')attachRestaurant(slots.pizzeria[0],root);
   refresh(entry);
-  sets.push(entry);root.visible=false;group.add(root);
+  sets.push(entry);group.add(root);
  }
  function prepare(){
   if(!loading){
@@ -194,14 +196,8 @@ export function harborDetails(group,slots,models,snow){
  }
  function update(day,p){
   const dist=Math.hypot(p.x-slots.site.x,p.z-slots.site.z);
-  if(!loading&&dist<125)void prepare().catch(()=>{});
+  if(!loading&&group.visible)void prepare().catch(()=>{});
   for(const entry of sets){
-   const far=dist>(entry.kind==='pizzeria'?110:68)+(entry.distant?0:8);
-   if(entry.distant!==far){
-    entry.distant=far;entry.root.visible=!far;
-    showDetail(slots[entry.kind],!far);
-    refresh(entry);
-   }
    if(entry.root.visible&&entry.inside){
     entry.inside.visible=dist<38;
     for(const n of entry.lights){

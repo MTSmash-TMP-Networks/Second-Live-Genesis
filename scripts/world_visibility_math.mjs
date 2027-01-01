@@ -16,23 +16,19 @@ export function visibilityForest(rows,visit){
  const haze=new THREE.Color(0x9ca9b3);scene.background=haze;scene.add(camera);
  const root=new THREE.Group(),forest=new VillageForest(root);scene.add(root);scene.add(new THREE.HemisphereLight(0xffffff,0x89917b,2));
  check(rows.length>100,'real world tree rows');forest.set(rows);
- for(const type of ['leafA','leafB','pine']){
-  const near=forest.geometry[type],far=forest.distantGeometry[type];
-  check(far.index.count===near.index.count/2,'half the leaf triangles '+type);
-  check(far.attributes.position===near.attributes.position&&far.attributes.uv===near.attributes.uv,'shared vertex data');
+ let batches=0,allTriangles=0;
+ for(const tile of forest.tiles.values()){
+  const kinds=new Set();
+  for(const m of tile.meshes){
+   const kind=m.userData.treePartType;
+   check(m.isInstancedMesh&&m.geometry===forest.geometry[kind]&&!kinds.has(kind),'one instanced original batch per tile and type');
+   batches++;allTriangles+=m.geometry.index.count*m.count/3;kinds.add(kind);
+  }
  }
- const crown=root.children.find(m=>m.userData.treePartType==='leafA');
- check(!!crown,'tree batches present');
- const {x,z}=crown.boundingSphere.center,crownMatrix=crown.instanceMatrix;
- forest.update({x,z},driving,1000,dry.landscapeRadius);
- check(crown.geometry===forest.geometry.leafA&&crown.visible,'near LOD intact');
- forest.update({x:x+crown.boundingSphere.radius+100,z},driving,1300,dry.landscapeRadius);
- check(crown.geometry===forest.distantGeometry.leafA&&crown.instanceMatrix===crownMatrix,'distance swaps index only');
- forest.update({x,z},driving,1600,dry.landscapeRadius);
- check(crown.geometry===forest.geometry.leafA&&crown.instanceMatrix===crownMatrix,'near LOD restored');
+ check(batches===root.children.length&&batches>0,'only original tree batches in scene');
  let t=2000;
- function renderAt(x,z,yaw,view,legacy=false){
-  forest.update({x,z},driving,t+=300,legacy===true?125:view.landscapeRadius,legacy?Infinity:driving.treeDetailRadius);
+ function renderAt(x,z,yaw,view){
+  forest.update({x,z},driving,t+=300,view.landscapeRadius,view.scoped);
   camera.position.set(x,1.8,z);camera.rotation.set(0,yaw,0);camera.far=worldRenderFar(view);camera.updateProjectionMatrix();
   scene.fog=new THREE.Fog(haze,view.fogNear,view.fogFar);
   camera.updateMatrixWorld();scene.updateMatrixWorld();
@@ -45,17 +41,15 @@ export function visibilityForest(rows,visit){
   return {calls,triangles};
  }
  const spots=[[-65,23,0],[0,30,Math.PI/2],[0,30,-Math.PI/2],[70,32,0],[0,146,Math.PI],[16,310,0]];
- const results=spots.map(s=>({position:s,old:renderAt(...s,{fogNear:45,fogFar:85,far:130},true),fullHorizon:renderAt(...s,dry,'full'),clear:renderAt(...s,dry),rain:renderAt(...s,wet)}));
+ const results=spots.map(s=>({position:s,clear:renderAt(...s,dry),rain:renderAt(...s,wet)}));
  const sum=(key,field)=>results.reduce((a,r)=>a+r[key][field],0);
- const oldTriangles=sum('old','triangles'),clearTriangles=sum('clear','triangles'),rainTriangles=sum('rain','triangles');
- check(oldTriangles>0&&clearTriangles>0,'nonempty forest workload');
- const fullHorizonTriangles=sum('fullHorizon','triangles');
- const metrics={treeCount:rows.length,oldTriangles,fullHorizonTriangles,clearTriangles,rainTriangles,calls:{old:sum('old','calls'),fullHorizon:sum('fullHorizon','calls'),clear:sum('clear','calls'),rain:sum('rain','calls')},results};
- console.log('Forest LOD workload',JSON.stringify(metrics));
- check(clearTriangles<=oldTriangles*1.25,'clear horizon triangle budget '+clearTriangles+' / '+oldTriangles);
- check(rainTriangles<=oldTriangles*1.25,'rain horizon triangle budget');
- check(clearTriangles<fullHorizonTriangles*.85,'LOD must save at least 15% vs unoptimized extended view');
- check(sum('clear','calls')<sum('fullHorizon','calls'),'distant branches do not add draw calls');
- check(sum('clear','calls')<=sum('old','calls')&&clearTriangles<=oldTriangles*.8,'impostors keep the greater clear horizon below the earlier short-range workload');
+ const clearTriangles=sum('clear','triangles'),rainTriangles=sum('rain','triangles');
+ const metrics={treeCount:rows.length,batches,allTriangles,clearTriangles,rainTriangles,calls:{clear:sum('clear','calls'),rain:sum('rain','calls')},results};
+ console.log('Original forest workload',JSON.stringify(metrics));
+ check(rainTriangles>0&&rainTriangles<clearTriangles&&metrics.calls.rain<metrics.calls.clear,'rain reduces the original forest workload');
+ // On the six real-world views, culling should leave less than a quarter
+ // of the unculled original geometry and draw calls per frame on average.
+ check(clearTriangles<allTriangles*spots.length*.25,'clear horizon triangle budget');
+ check(metrics.calls.clear<batches*spots.length*.25,'clear horizon draw-call budget');
  return metrics;
 }

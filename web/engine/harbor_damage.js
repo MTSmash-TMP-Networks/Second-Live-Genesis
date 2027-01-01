@@ -5,7 +5,7 @@ import {startCollapse} from './collapse.js';
 import {burnedPlot} from './village_damage.js';
 
 // Remain batched with the original block. Only retain the affected portion
-// of a GPU buffer, and only on first impact or when switching to a GLB.
+// of a GPU buffer, and only on first impact.
 function remember(attribute,begin,end){
  const stride=attribute.itemSize,offset=begin*stride;
  const original=attribute.array.slice(offset,end*stride);
@@ -17,8 +17,8 @@ function remember(attribute,begin,end){
 
 export function recordPart(batch,key,site,build){
  const start=batch.pos.length/3,trim=batch.trim.length,leaves=batch.canopy.length;
- build();
- const part={key,site,hp:100,masked:false,start,end:batch.pos.length/3,
+ build?.();
+ const part={key,site,hp:100,imported:!build,start,end:batch.pos.length/3,
   instances:[[trim,batch.trim.length],[leaves,batch.canopy.length]]};
  batch.parts.push(part);
  return part;
@@ -27,10 +27,10 @@ export function recordPart(batch,key,site,build){
 function instanceRange(mesh,a,b){
  const matrices=mesh.instanceMatrix,colors=mesh.instanceColor;
  const reset=remember(matrices,a,b),repaint=remember(colors,a,b);
- return (hp,masked)=>{
+ return hp=>{
   reset();repaint();
   for(let i=a;i<b;i++){
-   if(masked||hp===0)matrices.array[i*16+13]=-1000;
+   if(hp===0)matrices.array[i*16+13]=-1000;
    else if(hp<100){
     const dark=1-(100-hp)*(.004+.005*(i%7)/6);
     for(let j=0;j<3;j++)colors.array[i*3+j]*=dark;
@@ -42,9 +42,8 @@ function instanceRange(mesh,a,b){
 function facadeRange(geometry,a,b){
  const {position,color,uv1}=geometry.attributes;
  const restore=[position,color,uv1].map(attr=>remember(attr,a,b));
- return (hp,masked=false)=>{
+ return hp=>{
   for(const reset of restore)reset();
-  if(masked){for(let i=a;i<b;i++)position.setY(i,-1000);position.needsUpdate=true;return;}
   if(hp===100)return;
   for(let i=a;i<b;i++){
    // Panel-sized patches of blackened cladding and failed windows.
@@ -57,15 +56,18 @@ function facadeRange(geometry,a,b){
  };
 }
 
-function restoreSurface(part,keepDetail=false){
+function restoreSurface(part){
  part.undoExterior?.();part.undoExterior=null;
- if(!keepDetail){
-  part.undoRestaurant?.();part.undoRestaurant=null;
- }
+ part.undoRestaurant?.();part.undoRestaurant=null;
 }
 
-function paint(part,keepDetail=false){
- restoreSurface(part,keepDetail);
+function paint(part){
+ restoreSurface(part);
+ const cuts=part.fracture?.cuts;
+ if(part.imported){
+  if(part.detail&&cuts?.length)part.undoRestaurant=cutRestaurant(part.detail,cuts);
+  return;
+ }
  if(!part.painters){
   const {group,start,end,instances}=part;
   part.painters=[];
@@ -74,23 +76,16 @@ function paint(part,keepDetail=false){
    if(a<b)part.painters.push(instanceRange(group.children[i+1],a,b));
   });
  }
- const cuts=part.fracture?.cuts;
  // Keep the remaining facade recognisable around a local breach.
  const hp=cuts?.length?Math.max(part.hp,74):part.hp;
- for(const apply of part.painters)apply(hp,part.masked);
- if(cuts?.length){
-  if(part.masked&&part.detail)part.undoRestaurant??=cutRestaurant(part.detail,cuts);
-  else part.undoExterior=cutExterior(part,cuts);
- }
+ for(const apply of part.painters)apply(hp);
+ if(cuts?.length)part.undoExterior=cutExterior(part,cuts);
 }
 
-export function showDetail(parts,shown){
- for(const part of parts){
-  if(part.masked===shown)continue;
-  // Keep the already clipped restaurant while it is out of range.
-  // Show/hide only the simple proxy on repeated crossings of the LOD.
-  part.masked=shown;paint(part,true);part.syncImpact?.();
- }
+// Damage may arrive before the imported shell has finished loading.
+export function attachRestaurant(part,root){
+ part.detail=root;
+ paint(part);
 }
 
 // A single debris draw for all broken street fixtures per block. Coordinates
@@ -132,9 +127,9 @@ export function harborDamage(root,blocks,cube,material){
  let initialized=false;
  const impacts=new CurvedImpacts();
  for(const {parts} of blocks)for(const part of parts){
-  if(part.site.w)continue;
+  if(part.site.w||part.imported)continue;
   part.syncImpact=()=>{
-   if(part.masked||!part.hp||!part.fracture?.point){impacts.delete(part.key);return;}
+   if(!part.hp||!part.fracture?.point){impacts.delete(part.key);return;}
    const sources=[];
    if(part.start<part.end)sources.push({mesh:part.group.children[0],start:part.start,end:part.end,first:part.start*1.5,last:part.end*1.5});
    part.instances.forEach(([a,b],j)=>{

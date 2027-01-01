@@ -523,3 +523,19 @@ export function foliageCluster(pine=false,variant=0){
  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));g.setIndex(indices);g.computeVertexNormals();g.computeBoundingSphere();return g;
 }
 
+// Quantize immutable foliage attributes only. Local coordinates are scaled
+// into the signed normalized range; the instance compensates for that scale.
+// Collision, deformable models and mutable damage buffers remain untouched.
+export function quantizeFoliage(geometry){
+ const p=geometry.attributes.position;
+ let scale=1;
+ for(const v of p.array)scale=Math.max(scale,Math.abs(v));
+ geometry.userData.positionScale=scale;
+ const pack=(name,ArrayType,max,divisor=1)=>{
+  const a=geometry.attributes[name];if(!a)return;
+  geometry.setAttribute(name,new THREE.BufferAttribute(ArrayType.from(a.array,v=>Math.round(Math.max(ArrayType===Uint16Array||ArrayType===Uint8Array?0:-1,Math.min(1,v/divisor))*max)),a.itemSize,true));
+ };
+ pack('position',Int16Array,32767,scale);pack('normal',Int16Array,32767);
+ pack('uv',Uint16Array,65535);pack('color',Uint8Array,255);
+ geometry.computeBoundingBox();geometry.computeBoundingSphere();return geometry;
+}
