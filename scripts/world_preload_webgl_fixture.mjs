@@ -3,9 +3,13 @@
 import * as THREE from 'three';
 import {RoomRenderer} from '../web/engine/renderer.js';
 import {FreeWorldView} from '../web/engine/free_world.js';
+import {VillageView} from '../web/engine/village.js';
+import {VillageDamageMask} from '../web/engine/village_damage.js';
+import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {prepareVehicleBatches,restoreVehicleBatches} from '../web/engine/free_traffic.js';
 import {loadVerifiedModel} from '../web/engine/model_texture_loader.js';
 import {roadTiles} from '../web/engine/free_nature.js';
+import {createAircraft} from '../web/engine/frontier_sites.js';
 
 const require=(ok,message)=>{if(!ok)throw Error(message);};
 export async function verifyWorldPreparation(){
@@ -45,6 +49,16 @@ export async function verifyWorldPreparation(){
  scene.add(new THREE.AmbientLight(0xffffff,.5));
  const sun=new THREE.DirectionalLight(0xffffff,2);sun.position.set(2,4,3);sun.castShadow=true;sun.shadow.mapSize.set(128,128);scene.add(sun);
  const room=Object.create(RoomRenderer.prototype);Object.assign(room,{renderer,camera,scene,quality:'2k',worldWarmupPending:null});
+ // A profile transition must allocate the canvas once. Setting the same
+ // width/height twice still clears the browser's drawing buffer.
+ const writes=new MutationObserver(()=>{});
+ writes.observe(renderer.domElement,{attributes:true,attributeFilter:['width','height']});
+ room.resizeCanvas(120,80,1.25);
+ room.resizeCanvas(120,80,1.25);
+ const dimensions=writes.takeRecords().map(record=>record.attributeName).sort();
+ writes.disconnect();
+ require(dimensions.join()==='height,width'&&gl.drawingBufferWidth===150&&gl.drawingBufferHeight===100&&camera.aspect===1.5,'One drawing buffer resize per profile change');
+ room.resizeCanvas(96,96,1.5);
  const oldTarget=new THREE.WebGLRenderTarget(8,8);renderer.setRenderTarget(oldTarget);
  const children=[...scene.children],objects=scene.children.filter(object=>object.isMesh).map(object=>({object,parent:object.parent,geometry:object.geometry,material:object.material,positions:object.geometry.attributes.position.array}));
  const textureState=textures.map(value=>({value,image:value.image,data:value.image.data,bytes:[...value.image.data],colorSpace:value.colorSpace,minFilter:value.minFilter,magFilter:value.magFilter,anisotropy:value.anisotropy,version:value.version}));
@@ -114,6 +128,52 @@ export async function verifyWorldPreparation(){
    }));
   }catch(error){if(error.name!=='AbortError')throw error;cancelled=true;}
   require(cancelled&&restored()&&gl.getError()===gl.NO_ERROR,'Cancellation must also restore the scene and release the target');
+  // Normal hotel entry has a short camera range. Exercise a first drive to
+  // resident public models, including an actual airframe and its propeller.
+  const service=new THREE.Group(),truck=new THREE.Group(),sites=new THREE.Group(),plane=createAircraft('plane');
+  service.visible=truck.visible=false;
+  for(const root of [service,truck,station,sites,plane])root.position.z=-350;
+  scene.add(service,truck,sites,plane);
+  const exterior=(parent,label,x)=>{
+   const map=texture(label,[56,100,150,255]);
+   const part=mesh(new THREE.BoxGeometry(1,1,1),new THREE.MeshStandardMaterial({map,alphaTest:.42}),[x,0,0]);
+   parent.add(part);return part;
+  };
+  const hospital=exterior(station,'Hospital',-6),fuel=exterior(service,'Fuel',-4),
+   vehicleMesh=exterior(truck,'Service truck',-2),runway=exterior(sites,'Runway',6);
+  const ruined=exterior(service,'Ruined workshop',4),interior=exterior(ward,'Hidden ward',0);
+  const publicMeshes=[hospital,fuel,vehicleMesh,runway];
+  plane.traverseVisible(o=>{if(o.isMesh){publicMeshes.push(o);geometry.push(o.geometry);materials.push(o.material);}});
+  const depth=new THREE.DepthTexture(2,2);textures.push(depth);
+  runway.material.uniforms={atlas:{value:depth},target:{value:oldTarget.texture}};
+  medical.stationModels=new Map([['hospital',hospital]]);
+  view.traffic.service={station:service,stationModels:new Map([['fuel',fuel],['workshop',ruined]]),
+   burnedBuildings:new Set(['workshop']),truck,row:{},vehicleModel:{root:vehicleMesh}};
+  view.coast={sites,aircraft:new Map([['plane',{mesh:plane}]])};
+  scene.userData.publicGraphicsRoots=()=>view.publicGraphicsRoots();
+  const preparePublic=options=>room.prepareWorld(scene,{position:[0,0,5],target:[0,0,0],...options});
+  const abortPublic=new AbortController();
+  cancelled=false;
+  try{
+   await preparePublic({signal:abortPublic.signal,onProgress:row=>{
+    if(row.phase==='Außenmodelle werden vorbereitet')abortPublic.abort();
+   }});
+  }catch(error){if(error.name!=='AbortError')throw error;cancelled=true;}
+  const prepared=()=>publicMeshes.filter(o=>room.worldWarmGeometries?.has(o.geometry)).length;
+  require(cancelled&&restored()&&prepared()>0&&prepared()<=4&&prepared()<publicMeshes.length,'Public geometry warm-up must yield and allow cancellation between small batches');
+  await preparePublic();
+  require(prepared()===publicMeshes.length&&restored()&&!service.visible&&!truck.visible,'Public warm-up must preserve distance culling, render target and live camera');
+  require(publicMeshes.every(o=>!o.material.map||uploaded.has(o.material.map)),'Resident public textures must be ready before approaching');
+  require(!uploaded.has(ruined.material.map)&&!uploaded.has(interior.material.map)&&!room.worldWarmTextures.has(depth)&&!room.worldWarmTextures.has(oldTarget.texture),'Skip damaged models, wards and render targets');
+  const allocations=()=>[renderer.info.memory.geometries,renderer.info.memory.textures,renderer.info.programs.length].join();
+  const atSpawn=allocations(),approach=new THREE.PerspectiveCamera(65,1,.05,60);
+  approach.position.set(0,3,-330);approach.lookAt(0,0,-350);
+  ruined.visible=false;service.visible=station.visible=truck.visible=true;
+  renderer.setRenderTarget(null);renderer.render(scene,approach);renderer.setRenderTarget(oldTarget);
+  require(renderer.info.render.calls>=publicMeshes.length&&allocations()===atSpawn,'First drive past the airfield and service exteriors must reuse prepared programs, textures and buffers');
+  require(gl.getError()===gl.NO_ERROR,'Public asset warm-up produced WebGL errors');
+  delete scene.userData.publicGraphicsRoots;
+  scene.remove(service,truck,sites,plane);
   scene.remove(parked,station);
   // Fresh geometry, never rendered by the real scene: the streaming
   // preparation must allocate GPU buffers without touching its draw range.
@@ -129,6 +189,7 @@ export async function verifyWorldPreparation(){
   room.warmWorldGeometryBatch([lateGeometry]);
   require(renderer.info.memory.geometries===countBefore+1,'Already warmed geometry must be reused');
   require(gl.getError()===gl.NO_ERROR,'Late geometry warmup produced a WebGL runtime error');
+  await verifyVillageApproach(room);
   // Actual GPU draw count, triangle count and restoration of originals.
   const trafficScene=new THREE.Scene(),car=new THREE.Group(),paint=new THREE.MeshBasicMaterial({color:0x2266aa});
   const bodyGeometry=new THREE.BoxGeometry(.4,.4,.4);
@@ -184,5 +245,57 @@ export async function verifyWorldPreparation(){
   return {three:THREE.REVISION,webgl2:true,programs:renderer.info.programs.length,visibleTextures:uploaded.size,textureProgress:progress.filter(row=>row.phase==='Texturen werden an die Grafikkarte übertragen'&&Number.isFinite(row.ratio)).map(row=>({ratio:row.ratio,uploaded:row.uploaded})),pixel:[...pixel],expected,qualityUnchanged:true,identityUnchanged:true,targetRestored:true};
  }finally{
   renderer.setRenderTarget(null);room.worldGeometryWarmup?.material.dispose();room.worldGeometryWarmup?.target.dispose();oldTarget.dispose();for(const item of geometry)item.dispose();for(const item of materials)item.dispose();for(const item of textures)item.dispose();sun.shadow.map?.dispose();renderer.dispose();renderer.domElement.remove();
+ }
+}
+
+// Exercise the live attachment order, including the aircraft receiver's
+// render callbacks. A standalone village without that watcher cannot
+// reproduce the loss of static batches in a real Free World.
+async function verifyVillageApproach(room){
+ const scene=new THREE.Scene(),root=new THREE.Group(),buildingRoot=new THREE.Group();
+ scene.add(root,new THREE.AmbientLight(0xffffff),new THREE.DirectionalLight(0xffffff,1));
+ root.add(buildingRoot);
+ const receivers=new AircraftReceivers();receivers.watch(buildingRoot);
+ const geometry=new THREE.BoxGeometry(1,2,1),map=new THREE.DataTexture(new Uint8Array([37,141,230,255]),1,1);
+ map.needsUpdate=true;
+ const material=new THREE.MeshStandardMaterial({map}),model=new THREE.Group();
+ for(let i=0;i<36;i++){
+  const mesh=new THREE.Mesh(geometry,material);
+  mesh.position.set(i%6-2.5,1,Math.floor(i/6)-2.5);mesh.name='panel'+i;model.add(mesh);
+ }
+ const box=new THREE.Box3().setFromObject(model),key='house-a';
+ const row={id:'facade',bounds:[[-3,0,-103],[6,2,6]],kind:'house',fit:{nativeScale:1,entrance:{floor:0}},
+  interior:[{nativeNode:'panel0',index:9}],damage:{}};
+ const entry={row,key,mask:new VillageDamageMask(row,{nativeOnly:true})};
+ const asset={model,measured:{box,outer:box,floor:0}};
+ const village=Object.assign(Object.create(VillageView.prototype),{
+  root,buildingRoot,buildings:new Map([[row.id,entry]]),assetBank:new Map([[key,asset]]),
+  modelStatus:{},modelErrors:{},constructionRoot:new THREE.Group(),interior:{set(){}}
+ });
+ const r=room.renderer,previous=r.getRenderTarget();
+ try{
+  r.setRenderTarget(null);room.registerWorldAssetScene(scene);
+  village.setModelPreparationRange([0,0,0],80);
+  village.updateRange({x:0,z:30},80);
+  require(!entry.imported,'No GLB outside the existing preparation radius');
+  village.updateRange({x:0,z:0},80);
+  const placed=entry.imported;
+  require(placed&&!placed.visible&&placed.parent===buildingRoot,'Lead distance must not expose the house');
+  const batch=placed.getObjectByName('Batched original building surfaces');
+  require(placed.userData.villageBatchedDraws===34&&batch&&placed.getObjectByName('panel0'),'Only independent static mesh draws may be merged');
+  require(receivers.patched.has(batch.material)&&batch.customDepthMaterial,'Preserve aircraft shadows and depth damage mask');
+  await room.worldAssetQueue;
+  require(!placed.visible&&room.worldWarmTextures.get(map)===map.version&&room.worldWarmGeometries.has(batch.geometry),'Hidden facade should reach the GPU during approach');
+  const programs=r.info.programs.length;
+  village.updateRange({x:0,z:-25},80);
+  const camera=new THREE.PerspectiveCamera(60,1,.1,80);camera.position.set(0,1,-85);camera.lookAt(0,1,-100);
+  r.render(scene,camera);
+  require(placed.visible&&r.info.render.calls===2&&r.info.render.triangles===432,'36 source parts keep all 432 triangles in two camera draws');
+  require(programs===r.info.programs.length&&r.getContext().getError()===0,'Revealing the facade must reuse its prepared programs');
+  console.log('Prepared village approach',JSON.stringify({draws:r.info.render.calls,triangles:r.info.render.triangles,merged:placed.userData.villageBatchedDraws}));
+ }finally{
+  r.setRenderTarget(previous);entry.release?.();entry.mask.dispose();receivers.dispose();
+  for(const g of asset.renderBatches?.values()||[])g.dispose();
+  geometry.dispose();map.dispose();material.dispose();
  }
 }

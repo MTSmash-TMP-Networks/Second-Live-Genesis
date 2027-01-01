@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {tintStructure,tintNativeStructure} from './structure_damage.js';
 import {streetReflection} from './street_finish.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
-import {loadVerifiedModel} from './model_texture_loader.js';
+import {loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
 import {startupFetch} from './startup_assets.js';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'three/addons/libs/meshopt_decoder.module.js';
@@ -410,6 +410,7 @@ export class VillageView{
   return [...this.buildings.values()].filter(e=>!e.imported&&!e.ruin&&this.modelInPreparationRange(e)&&VILLAGE_MODEL_KEYS.includes(e.key));
  }
  updateRange(player,radius){
+  let installed;
   if(this.modelPreparation){
    this.modelPreparation.player=player;this.modelPreparation.radius=radius+35;
    const pending=this.pendingBuildingInstances().filter(e=>!e.installationError&&this.assetBank.has(e.key)&&this.modelStatus[e.key]!=='profile-mismatch');
@@ -418,7 +419,7 @@ export class VillageView{
    // turn through the range scheduler, never a village-wide clone burst.
    if(pending.length){
     const entry=pending[0];
-    try{this.installModel(entry);}catch(error){
+    try{this.installModel(entry);installed=entry;}catch(error){
      entry.installationError=String(error.message||error);
      this.modelStatus[entry.key]='error';this.modelErrors[entry.key]=entry.installationError;
      entry.imported?.removeFromParent();entry.imported=null;entry.mask.cuts.removeFromParent();
@@ -442,6 +443,17 @@ export class VillageView{
    if(e.doorPivot)e.doorPivot.visible=visible&&(e.row.damage?.[VILLAGE_DOOR_INDEX]||0)<4;
    if(e.mask?.cuts)e.mask.cuts.visible=visible&&(e.mask.nativeOnly?!!e.mask.rim:
      (e.mask.cuts.geometry.attributes.position?.count||0)>0);
+  }
+  // Use the existing 35 m lead for GPU work as well as cloning. Traverse
+  // below just the distance gate. Broken windows and hidden parts stay out.
+  const placed=installed?.imported;
+  if(placed&&!placed.visible){
+   const selection=new THREE.Group();
+   selection.traverse=selection.traverseVisible=visit=>{
+    for(const child of placed.children)child.traverseVisible(visit);
+   };
+   void prepareImportedWorldModel(selection,this.root,()=>!placed.visible&&!installed.ruin&&
+    installed.imported===placed&&placed.parent===this.buildingRoot&&this.modelInPreparationRange(installed));
   }
  }
  step(dt){
@@ -551,7 +563,10 @@ export class VillageView{
   entry.nativeOnly=true;entry.nativeRoot=wrapper;entry.fittedRoot=null;entry.cityFit=!!asset.city;
   this.buildingRoot.add(entry.mask.cuts);
   entry.mask.cuts.visible=!!entry.mask.rim||!!entry.mask.cuts.geometry?.attributes.position?.count;
-  this.buildingRoot.add(placed);entry.imported=placed;
+  // The scene's aircraft-shadow watcher installs a per-mesh render hook
+  // on attachment. Batch before attaching or every static part looks like
+  // an independently animated mesh and is rejected by batchNativeBuilding.
+  entry.imported=placed;
   entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1});
   // The GLB leaf origin sits on the hinge pin. Keep its child handle
   // attached and the jamb static when partitioning the batch.
@@ -577,6 +592,7 @@ export class VillageView{
   const releaseBatch=batchNativeBuilding(wrapper,entry,asset,new Set(apertureGeometry));
   const releaseNative=entry.mask.attach(placed,true);
   entry.release=()=>{releaseNative();releaseBatch();releaseWindows();for(const g of apertureGeometry)g.dispose();};
+  this.buildingRoot.add(placed);
   this.updateDoor(entry);poseNativeDoors(entry.nativeDoors,entry.nativeDoorOpen,1,entry.nativeDoorDestroyed);
   if(row.door?.usable===false)this.modelErrors[entry.key]='Originalmodell: kein begehbarer Eingang nachgewiesen';
   else if(row.door?.enabled!==false&&!entry.nativeDoors.length)this.modelErrors[entry.key]='Keine getrennte Original-Tuer im GLB';

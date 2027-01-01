@@ -757,6 +757,7 @@ export class FreeWorldView{
   this.scene.userData.restoreStaticWorld=()=>this.worldOcclusion.restore();
   this.scene.userData.worldMatrixCullRoots=()=>[this.village?.buildingRoot,this.village?.interiorRoot,hiddenCabinRigs(this.traffic)];
   this.scene.userData.prepareTreeImpostor=()=>{for(const tile of this.village?.forest.tiles.values()||[])if(tile.impostor)return tile.impostor;return null;};
+  this.scene.userData.publicGraphicsRoots=()=>this.publicGraphicsRoots();
   this.scene.userData.renderAircraftShadows=renderer=>this.coast?.renderShadows(renderer);this.scene.background=new THREE.Color(0xf4f5f5);this.scene.fog=new THREE.Fog(0xf4f5f5,WORLD_PERFORMANCE_PROFILES[1].fogNear,WORLD_PERFORMANCE_PROFILES[1].fogFar);
   // This world root is permanently at the identity transform. Three.js
   // otherwise marks it dirty on every render and forces all descendant
@@ -837,6 +838,24 @@ export class FreeWorldView{
   this.performance=profile;this.scene.userData.worldPerformance=profile;
   this.traffic.performance=profile;this.nature.performance=profile;this.weather.performance=profile;
   this.detailAt=-Infinity;this.lastSunShadow=-Infinity;
+ }
+ publicGraphicsRoots(){
+  // The hotel spawn is hundreds of metres from the airfield and hospital.
+  // These public assets already exist. Start at the exterior models, below
+  // distance-culled station roots, so wards, crews and rubble stay excluded.
+  const roots=[];
+  for(const view of [this.traffic.service,this.traffic.medical]){
+   for(const [name,model] of view.stationModels){
+    if(model.parent===view.station&&!view.burnedBuildings?.has(name))roots.push(model);
+   }
+   const vehicle=view.vehicleModel?.root;
+   if(view.row&&vehicle&&vehicle.parent===view.truck)roots.push(vehicle);
+  }
+  if(this.coast){
+   roots.push(this.coast.sites);
+   for(const {mesh} of this.coast.aircraft.values())roots.push(mesh);
+  }
+  return roots;
  }
  async prepareSpawn({position=layout.spawn,needs,blocks=[],signal,maxWaitMs,onProgress=()=>{}}={}){
   // Both entry modes share the live scene and existing template owners.
