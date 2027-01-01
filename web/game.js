@@ -1,12 +1,12 @@
-import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.16';
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.16';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.16';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.16';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.18';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.18';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.18';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.18';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.16';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.18';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -175,6 +175,8 @@ function updatePerformanceHud(now,jsMs){
   'NPC-Worker: '+(freeView.npcGait?.error||(freeView.npcGait?.ready?'bereit':'Start / nicht benötigt'))+' | Posen '+(freeView.npcGait?.lastCount||0)+' | komplex übernommen '+(freeView.npcGait?.complexApplied||0)+' | Fehler '+(freeView.npcGait?.poseErrors||0)+' | Rechenzeit '+(freeView.npcGait?.lastMs||0).toFixed(1)+' ms',
   'Render-CPU '+(freePeaks.render||0).toFixed(1)+' | Snapshot '+(freePeaks.snapshot||0).toFixed(1)+' | Karte '+(freePeaks.map||0).toFixed(1),
   'Renderübergabe: '+(stats.submitMs??0).toFixed(1)+' ms (CPU)',
+  'Unsichtbare Gebäude/Interior: '+(stats.hiddenMatrixRoots||0)+' Matrix-Teilbäume übersprungen',
+  (()=>{const t=assetTransferMonitor.snapshot();return 'Asset-Transfers im Spiel: '+t.active+' offen | '+t.receiving+' im Empfang'+(t.files.length?' | '+t.files.join(', '):'');})(),
   'GPU (asynchron): '+(stats.gpu?.lastMs!=null?stats.gpu.lastMs.toFixed(1)+' ms | Spitze '+stats.gpu.peakMs.toFixed(1)+' ms | ≥50 ms '+stats.gpu.over50+' / '+stats.gpu.samples+' | Alter '+Math.round(stats.gpu.ageMs)+' ms':(stats.gpu?.status==='unsupported'?'Browser unterstützt keine GPU-Zeitabfrage':stats.gpu?.status||'Messung startet'))+
    ' | Messlücken '+(stats.gpu?.dropped||0),
   'GPU-Spitzen: mit Sonnen-Schattenpass '+(stats.gpu?.shadowPeakMs?.toFixed(1)??'–')+' ms | ohne '+(stats.gpu?.mainPeakMs?.toFixed(1)??'–')+' ms',
@@ -2229,6 +2231,7 @@ function prepareWorldView(snapshot,needs){
  // loading detached vehicle, building and actor originals.
  renderer.registerWorldAssetScene(freeView.scene);
  freeView.setPerformance(new WorldPerformance(renderer.quality==='1k'||mobile?1:2).profile);
+ freeView.village.setModelPreparationRange(snapshot.spawn,needs.radius);
  void freeView.village.loadModels(needs.world);
  const near=block=>{const {p,s}=freeBounds(block);return boundsDistance([p.map((v,i)=>v-s[i]/2),s],snapshot.spawn)<=needs.radius;};
  // Private uploaded models outside the entry area are left to the existing
@@ -2282,6 +2285,7 @@ async function prepareFreeWorld(hall){
    await nextPaint(controller.signal);
    await renderer.waitForWorldPreparation(controller.signal);
    if(lobbyState!==hall||accountProfile!==profile)throw abortError();
+   needs=worldAssetNeeds(snapshot,foregroundGraphicsOptions());
    prepareWorldView(snapshot,needs);
    await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:snapshot.blocks,signal:controller.signal,onProgress:p=>worldLoading.update(p)});
    const position=snapshot.spawn.map((v,i)=>v+(i===1?1.65:0)),yaw=snapshot.yaw||0;
@@ -2334,7 +2338,8 @@ async function enterFreeWorld(){
   // Never send a second enter; the server grants a 150 s initial lease.
   if(worldPreparation.completeWorld){
    const snapshot={...result,spawn:result.position};
-   const needs=worldAssetNeeds(snapshot,foregroundPreloadOptions());
+   const needs=worldAssetNeeds(snapshot,foregroundGraphicsOptions());
+   freeView.village.setModelPreparationRange(snapshot.spawn,needs.radius);
    void freeView.village.loadModels(needs.world);
    worldLoading.update({phase:'Aktuelle Spielwelt wird fertiggestellt',detail:'Letzte Änderungen seit der Vorbereitung'});
    await freeView.prepareSpawn({position:snapshot.spawn,needs,blocks:result.blocks,signal:worldPreparation.controller.signal,maxWaitMs:90000,onProgress:p=>worldLoading.update(p)});

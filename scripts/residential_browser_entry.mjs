@@ -7,6 +7,29 @@ window.runResidential=async(rows)=>{
  view.set(rows,[]);
  const houses=rows.filter(r=>r.kind==='house');
  const result=[];window.residentialScreens={};
+ // Start far outside the residential district, with all original bytes
+ // available. A shared template must not instantiate remote plots.
+ {
+ const scoped=new VillageView(new THREE.Scene(),{deferModels:true});
+ scoped.setModelPreparationRange([10000,0,10000],125);
+ scoped.set(houses,[]);
+ const firstHouse=houses[0],entry=scoped.buildings.get(firstHouse.id);
+ await scoped.loadModels(houses.map(r=>r.modelKey));
+ check([...scoped.buildings.values()].every(e=>!e.imported),'Remote original attached during preparation');
+ check(scoped.pendingBuildingInstances().length===0,'Remote building holds entry readiness');
+ const [min,size]=firstHouse.bounds,player={x:min[0]+size[0]/2,y:min[1],z:min[2]+size[2]/2};
+ scoped.updateRange(player,125);
+ check([...scoped.buildings.values()].filter(e=>e.imported).length===1,'Range scheduler installed a burst of buildings');
+ check(entry.imported&&entry.imported.visible,'Original building not installed on approach');
+ const mesh=entry.imported;
+ for(let i=0;i<houses.length;i++)scoped.updateRange(player,125);
+ check(scoped.pendingBuildingInstances().length===0,'Local original remained pending');
+ scoped.updateRange({x:10000,y:0,z:10000},125);
+ check(mesh.visible===false,'Distant building should be culled');
+ scoped.updateRange(player,125);
+ check(entry.imported===mesh&&mesh.visible,'Returning recreated the original instead of retaining it');
+ }
+
  check(view.estateRoot.children.length===1,'Residential paving not batched');
  const pavement=view.estateRoot.children[0].geometry;
  check(pavement.attributes.position.count>100&&pavement.attributes.normal.getY(0)>.9,'Missing walkable pavement');

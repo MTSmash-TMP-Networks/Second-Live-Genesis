@@ -42,12 +42,17 @@ function stationNear(station,spawn,radius){return (station?.parts||[]).some(p=>b
 // decoded actors and GPU uploads. An explicit diagnostic fullWorld pass is
 // independent of this production loading gate.
 export function foregroundPreloadOptions(){return {completeWorld:true,radius:125};}
-export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,radius=WORLD_PRELOAD_LIMITS.radius,publicRadius=completeWorld?Infinity:fullWorld?430:radius}={}){
+// The byte plan remains complete. Native scene instances are only needed
+// in the existing visible range plus a lead for a moving player.
+export const WORLD_GRAPHICS_LEAD=35;
+export function foregroundGraphicsOptions(){const options=foregroundPreloadOptions();return {...options,publicRadius:options.radius+WORLD_GRAPHICS_LEAD,serviceRadius:Infinity};}
+
+export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,radius=WORLD_PRELOAD_LIMITS.radius,publicRadius=completeWorld?Infinity:fullWorld?430:radius,serviceRadius=publicRadius}={}){
  const spawn=finitePosition(snapshot?.spawn)?snapshot.spawn:[0,0,146],service=new Set(),world=new Set(),cars=[];
- if(snapshot?.serviceStation&&stationNear(snapshot.serviceStation,spawn,publicRadius)){service.add('fuel');service.add('workshop');}
- if(snapshot?.hospital&&stationNear(snapshot.hospital,spawn,publicRadius))service.add('hospital');
- if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=publicRadius)service.add('tow-truck');
- if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=publicRadius)service.add('ambulance');
+ if(snapshot?.serviceStation&&stationNear(snapshot.serviceStation,spawn,serviceRadius)){service.add('fuel');service.add('workshop');}
+ if(snapshot?.hospital&&stationNear(snapshot.hospital,spawn,serviceRadius))service.add('hospital');
+ if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=serviceRadius)service.add('tow-truck');
+ if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=serviceRadius)service.add('ambulance');
  for(const row of snapshot?.scenery||[])if(boundsDistance(row.bounds,spawn)<=publicRadius&&(completeWorld?/^(house-[ab]|shop-[ab]|residence-(deck|terrace|concept))$/:/^(house-[ab]|shop-[ab])$/).test(row.modelKey||''))world.add(row.modelKey);
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>positionDistance(a.position,spawn)<=publicRadius)||positionDistance(r.position,spawn)<=publicRadius))world.add('traffic-light');
@@ -118,7 +123,7 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
   }
   for(const record of [...(manifests.avatars?.models||[]),...(manifests.playerAvatars?.models||[]),...(manifests.npcOverrides?.models||[])]){
    if(!/^[a-zA-Z0-9_-]+\.glb$/.test(record.file||'')||!Number.isSafeInteger(record.size)||record.size<=0)continue;
-   add(AVATARS+record.file+'?v='+(record.sha256?.slice(0,16)||'0.12.0'),record.size,'Person · '+record.file,1);
+   add(AVATARS+record.file+'?v='+((record.sha256||record.sha)?.slice(0,16)||'0.12.0'),record.size,'Person · '+record.file,1);
   }
  }
  const nature=manifests.nature;
@@ -227,13 +232,23 @@ export class DownloadConcurrency{
  constructor(connection=globalThis.navigator?.connection){
   const constrained=connection?.saveData||['slow-2g','2g','3g'].includes(connection?.effectiveType);
   this.target=constrained?6:12;this.maximum=constrained?12:24;this.step=constrained?2:4;
-  this.last=null;this.probe=null;this.cooldown=0;
+  this.last=null;this.probe=null;this.cooldown=0;this.minimum=2;this.slowSamples=0;
  }
  observe(now,bytes,active,receiving,remaining){
   if(!this.last){this.last={now,bytes};return this.target;}
   const elapsed=now-this.last.now;if(elapsed<1000)return this.target;
   const rate=Math.max(0,bytes-this.last.bytes)*1000/elapsed;this.last={now,bytes};
   const saturated=active>=this.target&&receiving>=Math.ceil(this.target*.75)&&remaining>=this.step;
+  // Once a probe has been accepted the connection can still deteriorate.
+  // Drain outstanding requests without cancelling their received bytes.
+  // Three seconds of severe congestion are enough to halve the next window.
+  if(active>=this.target&&remaining>0&&rate<128*1024)this.slowSamples++;
+  else this.slowSamples=0;
+  if(this.slowSamples>=3&&this.target>this.minimum){
+   this.target=Math.max(this.minimum,Math.floor(this.target/2));
+   this.probe=null;this.slowSamples=0;this.cooldown=now+8000;
+   return this.target;
+  }
   if(this.probe){
    // Wait briefly for new requests to start receiving. If the browser
    // queues them or a larger window gives no gain, return to its old size.
@@ -325,7 +340,12 @@ export class WorldPreloader{
   report();
   try{
    if(!adaptive){
-    await Promise.all(plan.map((_,index)=>worker(index).catch(e=>{controller.abort();throw e;})));
+    // Hotel preview and ordinary background warming must never compete
+    // with an interactive scene using dozens of simultaneous requests.
+    const count=background?Math.min(plan.length,2):plan.length;
+    await Promise.all(Array.from({length:count},async()=>{
+     while(cursor<plan.length){const index=cursor++;try{await worker(index);}catch(e){controller.abort();throw e;}}
+    }));
    }else if(plan.length){
     await new Promise((resolve,reject)=>{
      let stopped=false,timer;

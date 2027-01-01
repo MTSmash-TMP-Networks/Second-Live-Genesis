@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.17.18
+
+- Vollständiger Dateidownload bleibt vom räumlich begrenzten Grafikaufbau getrennt. Originalgebäude werden mit unverändertem Sichtbereich und 35 Metern Vorlauf vorbereitet; entfernte Gebäudeinstanzen werden nicht am Start in den Rendergraphen geklont.
+- Vor der Freigabe werden nahe Gebäudeinstanzen und ihre Innenräume geprüft, nicht nur Modellvorlagen. Installation weiterer Gebäude erfolgt einzeln und nach Entfernung priorisiert; bereits vorhandene Gebäude bleiben erhalten.
+- Unsichtbare Fenster ohne unnötige Materialaktualisierungen. Keine Änderung der Originalgeometrie, Sichtweite oder serverseitigen Simulation.
+
+## 0.17.17
+
+- Unsichtbare, vollständig vorgeladene Gebäude und Innenräume überspringen beim Rendern rekursive Matrixberechnungen. Beim Sichtbarwerden werden sie exakt aktualisiert; Schatten und Kollisionsregeln bleiben unverändert.
+- Anhaltend langsame Downloads verkleinern die adaptive Parallelität bis auf zwei Anfragen, ohne laufende Transfers abzubrechen. Hotel-Hintergrundvorladen und späte Avatar-Downloads bleiben begrenzt.
+- Gesunde langsame Originaltransfers werden im Service Worker zusammengeführt; Rocketbox verwendet in beiden Ladepfaden die gleiche Hash-URL. F3 zeigt offene Asset-Transfers und übersprungene Matrix-Teilbäume.
+
 ## 0.17.16
 
 - Gemeinsame, während der gesamten Free-World-Vorbereitung sichtbare Transferdiagnose (offene Anfragen, aktueller Empfang, Originalbytes einschließlich Cache, bestätigte Cache-Treffer und Modellverarbeitung).

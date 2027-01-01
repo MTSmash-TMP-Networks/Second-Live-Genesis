@@ -1,8 +1,20 @@
 # Second Live – World Genesis
 
-**V0.17.16 · Live-Ladediagnose**
+**V0.17.18 · Räumliche Grafikvorbereitung**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.18 – Grafikvorbereitung nach Sichtbereich
+
+- Vollständige öffentliche Originaldateien bleiben Bestandteil des Downloadplans. Gebäudeinstanzen werden im bestehenden Grafik-Sichtbereich mit 35 Metern Vorlauf vorbereitet, statt die gesamte Karte bei Eintritt zu instanziieren.
+- Nahe Originalgebäude und ihre Innenräume werden vor Freigabe des Weltwechsels geprüft. Neue Instanzen werden räumlich priorisiert und höchstens einzeln je Scheduler-Durchlauf installiert; vorhandene Instanzen bleiben erhalten.
+- Unsichtbare Gebäudefenster benötigen keine laufende Lichtmaterial-Aktualisierung. Sichtweite, native GLB-Geometrie, Kollisionen und NPC-Simulation bleiben unverändert.
+
+## Neu in 0.17.17 – Render- und Transfervorbereitung
+
+- Bereits vollständig vorgeladene, aktuell unsichtbare Gebäudeteilbäume benötigen beim Rendern keine Matrixberechnung. Vollständige Originalmodelle, Licht, Schatten, Physik und Sichtweiten bleiben erhalten.
+- Adaptive Downloads reagieren auch auf einen nachträglichen Bandbreiteneinbruch; laufende Originaldownloads werden nicht abgebrochen. Gesunde langsame Transfers werden im Service Worker gemeinsam genutzt.
+- F3 zeigt offene Modelltransfers und übersprungene unsichtbare Gebäudeteilbäume.
 
 ## Neu in 0.17.16 – Durchgängige Live-Ladediagnose
 
