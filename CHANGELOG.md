@@ -4,6 +4,7 @@
 
 - Concept-Villa: vollständiges Originaldach, Nebengebäude, Innenhof, Garten und Zufahrt aus dem lizenzierten Quellmodell; Standortmigration und statisches, gemeinsam genutztes Höhenprofil.
 - Terrassenhaus: Originaltürgriff an der Türangel, vermessene Innenraumöffnungen, benutzbare Türen und überprüfte Raumwege.
+- Fußballplatz: persistenter F-Kartenpunkt aus den tatsächlichen Serverkoordinaten, auch ohne geladenes Modell; Taxi-Karte und weitere freie Alternativgrundstücke.
 - Keine zusätzlichen NPCs oder dynamischen Geometrieberechnungen; Originaltexturen bleiben erhalten.
 
 ## 0.17.4

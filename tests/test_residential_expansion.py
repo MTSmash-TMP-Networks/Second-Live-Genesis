@@ -134,6 +134,17 @@ class ResidentialExpansionTests(unittest.TestCase):
         field=self.world.village.rows['football-field']
         self.assertFalse(any(intersects_area(b,t) for b in field['estateClearance'] for t in trees))
 
+    def test_football_map_marker_from_authoritative_site(self):
+        field=self.world.village.rows['football-field']
+        location=self.world.terrain.doc['footballField']
+        self.assertEqual(location['position'],field['position'])
+        self.assertEqual(location['bounds'],field['bounds'])
+        snapshot=self.world.window_snapshot(-1)
+        self.assertEqual(snapshot['terrain']['footballField'],location)
+        self.assertTrue(any(r['id']=='football-field' for r in snapshot['scenery']))
+        self.load()
+        self.assertEqual(self.world.terrain.doc['footballField'],location)
+
     def test_existing_npc_neighbourhood_preserved(self):
         import json
         from town_growth import LOTS,house,intersects_area
