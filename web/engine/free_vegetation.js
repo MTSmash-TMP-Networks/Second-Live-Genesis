@@ -36,7 +36,16 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
  };
  const rect=(x,z,w,d,m)=>{const x0=x-m,z0=z-m,x1=x+w+m,z1=z+d+m;add(x0,z0,x1,z1,(px,pz)=>px>=x0&&px<=x1&&pz>=z0&&pz<=z1);};
  for(const [b,s] of boxes)if(b?.length===3&&s?.length===3&&b.concat(s).every(Number.isFinite))rect(b[0],b[2],s[0],s[2],.7);
- for(const r of roads)if([r.x,r.z,r.w,r.d].every(Number.isFinite))rect(r.x-r.w/2,r.z-r.d/2,r.w,r.d,.65);
+ for(const {kind,x,z,w,d,yaw} of roads){
+  if(![x,z,w,d].every(Number.isFinite))continue;
+  // Street and parking bounds are already world-aligned. Stops are
+  // fitted to the route, so test the padded slabs in their own axes.
+  if(kind!=='transit-stop'||!yaw){rect(x-w/2,z-d/2,w,d,.65);continue;}
+  const c=Math.cos(yaw),s=Math.sin(yaw),u=w/2+.65,v=d/2+.65;
+  const dx=Math.abs(c)*u+Math.abs(s)*v,dz=Math.abs(s)*u+Math.abs(c)*v;
+  add(x-dx,z-dz,x+dx,z+dz,(px,pz)=>
+   Math.abs((px-x)*c-(pz-z)*s)<=u&&Math.abs((px-x)*s+(pz-z)*c)<=v);
+ }
  const segment=(a,b,r)=>add(Math.min(a[0],b[0])-r,Math.min(a[1],b[1])-r,Math.max(a[0],b[0])+r,Math.max(a[1],b[1])+r,(x,z)=>segmentDistance2(x,z,a,b)<r*r);
  for(const road of doc.roads||[])for(let i=1;i<road.points.length;i++)segment(road.points[i-1],road.points[i],road.width/2+1.6);
  for(const path of doc.paths||[]){

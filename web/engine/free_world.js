@@ -12,6 +12,7 @@ import * as THREE from 'three';
 import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
 import {VillageView,setRuinVisible,villageBoundsDistance} from './village.js';
+import {transitSlabs} from './public_parks.js';
 import {PoliceStationView} from './police_station.js';
 import {FireStationView} from './fire_station.js';
 import {wetStreet} from './street_finish.js';
@@ -1198,26 +1199,28 @@ export class FreeWorldView{
   this.weather.setRoads(roads);
   // Stumps keep the same planting clearance as live trees. Do not start
   // a new vegetation pass over the entire map for a fallen trunk.
-  const boxes=rows.filter(r=>r.kind==='tree'||(r.hp??100)>0).map(freeBox);
+  const boxes=rows.filter(r=>r.kind==='tree'||r.kind==='transit-stop'||(r.hp??100)>0).map(freeBox);
   for(const lot of rows)if(lot.roads&&lot.side&&lot.bounds){
    const [[x,y,z],[w,h,d]]=lot.bounds;
    boxes.push([[lot.side>0?x+w:x-5.4,y,z],[5.4,h,d]]);
   }
   // The park as a whole remains off limits to wild shrubs. Short lawn
   // grass only needs to avoid the paths and furniture on the slab.
-  const lawns=[],clear=[];
-  for(const row of rows)if(row.kind==='park'||row.kind==='beach'){
+  const lawns=[],clear=[],paving=(roads||[]).slice();
+  for(const row of rows){
+   if(row.kind==='transit-stop'&&row.platform)paving.push(...transitSlabs(row.platform));
+   if(row.kind!=='park'&&row.kind!=='beach')continue;
    if(row.kind==='park')lawns.push(row.bounds);
    clear.push(...(row.paths||[]));
    for(const part of row.colliders||[])if(part.bounds)clear.push(part.bounds);
   }
-  const key=JSON.stringify([boxes,roads||[],lawns,clear]);
+  const key=JSON.stringify([boxes,paving,lawns,clear]);
   // Falling streetlights and colliding cars do not move houses, trees or
   // roads. Don't restart the 300m vegetation clearance generator because an
   // unrelated authoritative scene revision re-emitted unchanged scenery.
   if(key===this.vegetationObstacleKey)return;
   this.vegetationObstacleKey=key;
-  this.nature.setObstacles(boxes,roads||[],{lawns,clear});
+  this.nature.setObstacles(boxes,paving,{lawns,clear});
  }
  updateSky(now,player,scoped=false,cockpit=false){
   const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=(this.skyDirectionScratch??=new THREE.Vector3()).set(...s.direction).normalize();

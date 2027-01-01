@@ -16,9 +16,10 @@ async function fixture(){
  v.setUint32(8,ground.size,true);v.setUint32(12,blades.size,true);
  let at=16;
  for(let i=0;i<3;i++){
-  const a=i*Math.PI/3;
+  // Model the shared opaque root line and a UV seam inside each quad.
+  const lean=(i-1)*.15;
   for(const [x,y] of [[-.5,1],[.5,0],[.5,1],[-.5,0]]){
-   for(const f of [x*Math.cos(a),y,x*Math.sin(a),x+.5,y]){v.setFloat32(at,f,true);at+=4;}
+   for(const f of [x,y,lean*y,x+.8,y*.9]){v.setFloat32(at,f,true);at+=4;}
   }
  }
  return new Blob([data,ground,blades]).arrayBuffer();
@@ -48,7 +49,7 @@ export async function grassBrowser(renderer){
  scene.add(floor);
  const wind={plantTime:{value:0},plantWind:{value:1}},snow={value:0};
  const field=new GrassField(scene,pack,wind,snow),player={x:1,z:1};
- const doc={half:32,step:2,heights:new Array(33**2).fill(0)};
+ const doc={half:96,step:2,heights:new Array(97**2).fill(0)};
  field.reset(doc,()=>false);
  await field.prepare(player);
  const gl=renderer.getContext(),pixels=new Uint8Array(240*135*4);
@@ -57,10 +58,29 @@ export async function grassBrowser(renderer){
   check(gl.getError()===gl.NO_ERROR,'Grass rendering generated WebGL errors');
  };
  read();
- let green=0;for(let i=0;i<pixels.length;i+=4)if(pixels[i+1]>pixels[i]*1.3)green++;
- const {calls,triangles}=renderer.info.render;
+ const greenPixels=()=>{
+  let n=0;
+  for(let i=0;i<pixels.length;i+=4)if(pixels[i+1]>pixels[i]*1.3)n++;
+  return n;
+ };
+ const green=greenPixels(),{calls,triangles}=renderer.info.render;
  check(green>120&&triangles>100&&triangles<190000&&calls<=82,'Visible original grass and bounded draw count');
- const resident=field.tiles.get(0).mesh,version=resident.instanceMatrix.version,slots=field.root.children.length;
+ // Isolate actual blade pixels. Keep the player fixed as a probe camera
+ // inspects patches from above, even past the old 15 m cutoff.
+ floor.visible=false;
+ const probe=distance=>{
+  camera.position.set(1,2,1-distance);camera.lookAt(1,0,.99-distance);
+  read();return greenPixels();
+ };
+ const near=probe(0),distant=probe(34);
+ check(near>240*135*.65&&distant>600&&distant<near&&probe(56)===0,
+  'Unexpected grass coverage at 0 / 34 m: '+near+' / '+distant);
+ floor.visible=true;
+ camera.position.set(1,1,1);camera.lookAt(1,0,-1);
+ const [close,,far]=field.layers,slots=field.root.children.length;
+ check(slots<=210&&far.reach===48,'Residency must be bounded');
+ const resident=close.tiles.get(0).mesh,version=resident.instanceMatrix.version;
+ const outer=far.tiles.get(-2).mesh,outerVersion=outer.instanceMatrix.version;
  for(let i=0;i<25;i++){
   field.update({x:i/8,z:1});wind.plantTime.value+=.17;
   check(resident.instanceMatrix.version===version,'Wind and motion reuploaded a tile');
@@ -70,12 +90,15 @@ export async function grassBrowser(renderer){
   await field.prepare({x,z:1});
   check(field.root.children.length===slots&&field.root.children.every(m=>m.geometry===pack.geometry),'Tile pool or original geometry changed');
  }
- const kept=field.tiles.get(-4096).mesh,keptVersion=kept.instanceMatrix.version;
- const index=16*33+16;doc.heights[index]=20;field.invalidate([index],doc);
+ check(far.tiles.get(-2).mesh===outer&&outer.instanceMatrix.version===outerVersion,'Rebuilt a resident distant plant');
+ const kept=close.tiles.get(-4096).mesh,keptVersion=kept.instanceMatrix.version;
+ const changed=field.layers.map(layer=>layer.tiles.get(0));
+ const index=48*97+48;doc.heights[index]=20;field.invalidate([index],doc);
  await field.prepare(player);
- check(kept.instanceMatrix.version===keptVersion&&field.tiles.get(0).mesh.instanceMatrix.array[13]>.1,'Only edited ground should move');
+ check(kept.instanceMatrix.version===keptVersion&&close.tiles.get(0).mesh.instanceMatrix.array[13]>.1,'Only edited ground should move');
+ check(field.layers.every((layer,i)=>layer.tiles.get(0)!==changed[i]),'Terrain edits missed a distance');
  field.clear();
- check(!field.root.children.length&&!field.tiles.size,'Stale grass after leaving world');
- floor.dispose();floor.geometry.dispose();lawn.dispose();pack.map.dispose();pack.ground.dispose();pack.geometry.dispose();field.material.dispose();
- return {green,triangles,calls,slots};
+ check(!field.root.children.length&&field.layers.every(layer=>!layer.tiles.size),'Stale grass after leaving world');
+ floor.dispose();floor.geometry.dispose();lawn.dispose();pack.map.dispose();pack.ground.dispose();pack.geometry.dispose();for(const layer of field.layers)layer.material.dispose();
+ return {green,near,distant,triangles,calls,slots};
 }

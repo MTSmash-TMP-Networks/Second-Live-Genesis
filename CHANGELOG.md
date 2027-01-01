@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.25
+
+- Die drei Flächen eines Grasbüschels stehen aufgefächert im Boden. Die Büschel bedecken die Wiese gleichmäßig und lassen die geraden Unterkanten im Boden verschwinden.
+- Die Sichtweite steigt von 15 auf bis zu 48 Meter. Die drei überlappenden Bereiche nutzen dieselbe Geometrie und Textur sowie wiederverwendbare Grafikpuffer. Das private Graspaket aus 0.17.24 bleibt gültig.
+- Wildpflanzen und Gras halten Abstand zu Busbuchten, Warteflächen und Einstiegsmarkierungen, auch an schrägen Haltestellen.
+
 ## 0.17.24
 
 - Optionales Realistic-Grass-Paket für Grünflächen und Parkrasen. Eine gemeinsam genutzte Büschelgeometrie folgt dem Gelände, Wind und Schnee. Wege, Gebäude, Wasser und Strand bleiben frei.
