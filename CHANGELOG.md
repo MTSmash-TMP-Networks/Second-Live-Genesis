@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.6
+
+- Villa: beide Original-Garagentore unabhängig beweglich; serverautorisierte Öffnungszustände, Kollisionsschutz und Bedienung von beiden Seiten.
+- Garagenhöhe und -tiefe für normale Pkw angepasst; Originalzufahrt und Anschlussrampe mit gemeinsamem Höhenprofil für Client und Server.
+- Zwei echte Garagenstellplätze; dort korrekt geparkte Fahrzeuge werden nicht automatisch abgeschleppt.
+- Rein statische Modellvorbereitung und Animation nur bei Zustandswechsel; keine zusätzlichen NPCs oder dauerhaften Physikabfragen.
+
 ## 0.17.5
 
 - Concept-Villa: vollständiges Originaldach, Nebengebäude, Innenhof, Garten und Zufahrt aus dem lizenzierten Quellmodell; Standortmigration und statisches, gemeinsam genutztes Höhenprofil.

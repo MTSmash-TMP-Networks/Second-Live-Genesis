@@ -54,6 +54,16 @@ def residential_bays(world):
         row=_bay(('hotel-' if hotel else 'harbor-')+key,x,world.terrain.height(x,z),z,bay['yaw'])
         row['kind']='hotel' if hotel else 'shop'
         rows.append(row)
+    # Actual villa parking, protected from automatic towing even when the
+    # owner leaves the car overnight. Never add spaces to the cropped GLB.
+    for house in world.village.structure.rows.values():
+        if not house.get('fit',{}).get('garageAdaptation'):continue
+        b,d=house['bounds'];cx=b[0]+d[0]/2;cz=b[2]+d[2]/2
+        for i,lx in enumerate((-2.044,2.039)):
+            x,z=cx+18.19,cz+lx
+            row=_bay('villa-garage-'+str(i),x,world.terrain.height(x,z),z,math.pi/2,
+                     house=house['id'],length=5.56)
+            row['kind']='garage';rows.append(row)
     for key, project in world.growth.projects.items():
         if project['phase'] in ('garden', 'done'):
             rows.append(growth_bay(key))

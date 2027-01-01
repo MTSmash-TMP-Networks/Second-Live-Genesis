@@ -57,6 +57,25 @@ window.runResidential=async(rows)=>{
   const hits=ray.intersectObject(entry.imported,true).filter(h=>h.object.visible);
   check(!hits.length,'Open entrance is visually blocked '+row.modelKey);
   for(const [id,p] of entry.roomDoorRigs){row.roomDoors[id].open=true;view.syncDoors(rows,[row.id]);view.step(1);check(Math.abs(p.rotation.y)>.9,'Interior door stays closed');}
+  if(row.fit.garageAdaptation){
+   check(entry.garageDoorRigs.size===2,'Two independent original garage rigs required');
+   const gates=[...entry.garageDoorRigs];
+   const rayGate=(door)=>{const [b,d]=door.triggers[0];
+    return new THREE.Raycaster(new THREE.Vector3(b[0]-1.5,b[1]+1.5,b[2]+d[2]/2),new THREE.Vector3(1,0,0),0,3.8);
+   };
+   for(const [id,p] of gates){
+    check(p.children.length===2,'Original garage faces incomplete '+id);
+    entry.imported.updateMatrixWorld(true);
+    check(rayGate(row.roomDoors[id]).intersectObject(p,true).length>0,'Garage leaf not in closed aperture');
+    row.roomDoors[id].open=true;view.syncDoors(rows,[row.id]);view.step(1);entry.imported.updateMatrixWorld(true);
+    check(Math.abs(p.rotation.x-Math.PI/2)<.01,'Garage gate does not lift');
+    check(!rayGate(row.roomDoors[id]).intersectObject(entry.imported,true).some(h=>h.object.visible),'Open garage visually blocked '+id);
+    const other=gates.find(([k])=>k!==id)[1];check(Math.abs(other.rotation.x)<.001,'Other gate moved unexpectedly');
+    row.roomDoors[id].open=false;view.syncDoors(rows,[row.id]);view.step(1);entry.imported.updateMatrixWorld(true);
+    check(Math.abs(p.rotation.x)<.001,'Garage gate did not close');
+    check(rayGate(row.roomDoors[id]).intersectObject(p,true).length>0,'Closed garage visually unobstructed');
+   }
+  }
   const stair=row.fit.nativeWalk;
   if(stair){
    const [min,size]=row.bounds,cx=min[0]+size[0]/2,cz=min[2]+size[2]/2,side=row.door.side;

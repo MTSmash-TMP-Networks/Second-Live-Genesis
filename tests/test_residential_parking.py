@@ -25,18 +25,20 @@ class ResidentialParkingTests(unittest.TestCase):
                 w = self.world(native)
                 city = w.city_life
                 rows = residential_bays(w)
-                self.assertEqual(len([r for r in rows if r['kind']!='hotel']), 6)
+                village_rows=[r for r in rows if r['kind'] in ('home','work')]
+                self.assertEqual(len(village_rows), 6)
+                self.assertEqual(len([r for r in rows if r['kind']=='shop']),len(city.harbor_parking)-len(city.visitors))
                 self.assertEqual(len([r for r in rows if r['kind']=='hotel']), 2)
                 self.assertEqual(w.residential_parking, rows)
                 self.assertEqual(len(city.trips), 2)
                 homes = {r['id'] for r in w.village.rows.values() if r['kind'] == 'house'}
                 self.assertEqual({r['house'] for r in rows if r['kind'] == 'home'}, homes)
                 static = w.traffic.static(w)
-                for i, row in enumerate(rows):
+                for i, row in enumerate(village_rows):
                     box = row['bounds']
                     x, _, z = row['position']
                     self.assertEqual(w.traffic.tire_surfaces.at(x, z), 'parking')
-                    self.assertFalse(any(intersects_area(box, b['bounds']) for b in rows[:i]))
+                    self.assertFalse(any(intersects_area(box, b['bounds']) for b in village_rows[:i]))
                     self.assertFalse(any(intersects_area(box, road_box(r)) for r in ROADS))
                     self.assertFalse(any(intersects_area(box, b['bounds']) for b in static))
                     for resident in w.village.residents.values():

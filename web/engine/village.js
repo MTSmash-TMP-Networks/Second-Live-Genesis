@@ -68,6 +68,57 @@ function attachTerraceEntranceHandle(root,owned){
  });
  if(handle)leaf.add(handle);
 }
+// Preserve both original gate surfaces and adapt only the rear wing once
+// at installation. The shared GLB buffers remain immutable for other users.
+function prepareVillaGarage(root,fit,owned){
+ const a=fit.garageAdaptation,rigs=new Map();if(!a)return rigs;
+ const gates=fit.nativeObstacles.filter(p=>p.garage),rear=a.front+(a.rear-a.front)*a.depthScale;
+ const zmap=z=>z>=a.front||z<=a.limit?z:z>=a.rear?a.front+(z-a.front)*a.depthScale:a.limit+(z-a.limit)*(rear-a.limit)/(a.rear-a.limit);
+ for(const gate of gates){
+  const pivot=new THREE.Group(),x=gate.bounds[0][0]+gate.bounds[1][0]/2;
+  pivot.name=gate.node;pivot.position.set(x,gate.hingeHeight,gate.hingeZ);rigs.set(gate.node,pivot);
+ }
+ root.traverse(mesh=>{
+  const original=mesh.geometry,p=original?.attributes.position;
+  if(!mesh.isMesh||!p)return;
+  let changed=false;
+  for(let i=0;i<p.count;i++)if(p.getZ(i)<a.front||p.getZ(i)<-13.6&&p.getY(i)>a.floor+1e-5&&Math.abs(p.getX(i))<7.09){changed=true;break;}
+  if(!changed&&!['FrontColor','Cladding_Siding_White_1'].includes(mesh.material?.name))return;
+  const g=original.clone(),pos=g.attributes.position,n=g.attributes.normal;
+  for(let i=0;i<pos.count;i++){
+   const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),lift=z<-13.6&&y>a.floor+1e-5&&Math.abs(x)<7.09;
+   pos.setXYZ(i,x,lift?a.floor+(y-a.floor)*a.heightScale:y,zmap(z));
+   if(n){const sy=lift?a.heightScale:1,sz=z>=a.front||z<=a.limit?1:z>=a.rear?a.depthScale:(rear-a.limit)/(a.rear-a.limit);
+    const nx=n.getX(i),ny=n.getY(i)/sy,nz=n.getZ(i)/sz,len=Math.hypot(nx,ny,nz)||1;n.setXYZ(i,nx/len,ny/len,nz/len);}
+  }
+  g.computeBoundingBox();g.computeBoundingSphere();mesh.geometry=g;owned.push(g);
+  if(!['FrontColor','Cladding_Siding_White_1'].includes(mesh.material?.name)||!g.index)return;
+  const keep=[],selected=gates.map(()=>[]),index=g.index.array;
+  const inside=(i,gate)=>{const [b,d]=gate.bounds,x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i);
+   return x>=b[0]-.002&&x<=b[0]+d[0]+.002&&y>=b[1]-.002&&y<=gate.hingeHeight+.002&&z>=b[2]-.003&&z<=gate.hingeZ+.002;};
+  for(let i=0;i<index.length;i+=3){
+   const ids=[index[i],index[i+1],index[i+2]],k=gates.findIndex(gate=>ids.every(id=>inside(id,gate)));
+   (k<0?keep:selected[k]).push(...ids);
+  }
+  for(let k=0;k<gates.length;k++){
+   const ids=selected[k];if(!ids.length)continue;
+   const pivot=rigs.get(gates[k].node),leaf=new THREE.BufferGeometry(),verts=[...new Set(ids)],map=new Map(verts.map((v,i)=>[v,i]));
+   for(const [name,attr] of Object.entries(g.attributes)){
+    const values=new attr.array.constructor(verts.length*attr.itemSize);
+    verts.forEach((v,i)=>{for(let j=0;j<attr.itemSize;j++)values[i*attr.itemSize+j]=attr.array[v*attr.itemSize+j];});
+    leaf.setAttribute(name,new THREE.BufferAttribute(values,attr.itemSize,attr.normalized));
+   }
+   leaf.setIndex(ids.map(v=>map.get(v)));leaf.translate(-pivot.position.x,-pivot.position.y,-pivot.position.z);
+   leaf.computeBoundingSphere();const panel=new THREE.Mesh(leaf,mesh.material);panel.castShadow=true;panel.receiveShadow=true;pivot.add(panel);owned.push(leaf);
+  }
+  g.setIndex(keep);g.computeBoundingSphere();
+ });
+ for(const pivot of rigs.values()){
+  if(!pivot.children.length)throw Error('Missing original garage panel '+pivot.name);
+  root.add(pivot);
+ }
+ return rigs;
+}
 function finishResidentialSurfaces(model){
  model.traverse(o=>{
   const m=o.material,g=o.geometry,p=g?.attributes.position,normal=g?.attributes.normal;
@@ -115,6 +166,7 @@ const DOOR_RANGES={
 function batchNativeBuilding(root,entry,asset,uniqueGeometries){
  const protectedNodes=new Set();
  const row=entry.row;
+ for(const pivot of entry.garageDoorRigs?.values()||[])protectedNodes.add(pivot);
  for(const name of [...(row.fit?.windows||[]).map(p=>p.node),...(row.windows||[]).map(p=>p.node),...(row.interior||[]).map(p=>p.nativeNode)].filter(Boolean)){
   const node=entry.imported.getObjectByName(name);if(node)protectedNodes.add(node);
  }
@@ -464,6 +516,11 @@ export class VillageView{
      if(pivot.rotation.y!==target)(entry.movingDoors??=new Map()).set(pivot,target);
      else entry.movingDoors?.delete(pivot);
     }
+    for(const [id,pivot] of entry.garageDoorRigs||[]){
+     const target=entry.row.roomDoors[id].open?Math.PI/2:0;
+     if(pivot.rotation.x!==target)(entry.movingGarageDoors??=new Map()).set(pivot,target);
+     else entry.movingGarageDoors?.delete(pivot);
+    }
     for(const pane of entry.row.fit?.windows||[]){const node=entry.imported?.getObjectByName(pane.node);if(node)node.visible=(entry.row.damage?.[pane.index]||0)<4;const rig=entry.windowRigs?.get(pane.index);if(rig)rig.pivot.rotation.y=entry.row.openWindows?.[pane.index]?rig.yaw:0;}
     for(const item of entry.row.interior||[])if(item.nativeNode){
      const node=entry.imported?.getObjectByName(item.nativeNode);if(node)node.visible=(entry.row.damage?.[item.index]||0)<4;
@@ -520,6 +577,10 @@ export class VillageView{
     if(e.movingDoors?.size)for(const [pivot,target] of e.movingDoors){
      pivot.rotation.y+=(target-pivot.rotation.y)*t;
      if(Math.abs(target-pivot.rotation.y)<.001){pivot.rotation.y=target;e.movingDoors.delete(pivot);}
+    }
+    if(e.movingGarageDoors?.size)for(const [pivot,target] of e.movingGarageDoors){
+     pivot.rotation.x+=(target-pivot.rotation.x)*t;
+     if(Math.abs(target-pivot.rotation.x)<.001){pivot.rotation.x=target;e.movingGarageDoors.delete(pivot);}
     }
     continue;
    }
@@ -602,6 +663,7 @@ export class VillageView{
   // The cut is performed in the fitted canonical coordinate system,
   // before the entire building is rotated and placed on its street plot.
   const apertureGeometry=applyNativeAperture(fitted,row.fit?.apertureRepair);
+  const garageRigs=prepareVillaGarage(fitted,row.fit||{},apertureGeometry);
   if(row.fit?.expansion){
    // Correct only the measured local architectural apertures, once on
    // model installation; do not touch unrelated materials or geometry.
@@ -688,8 +750,9 @@ export class VillageView{
   entry.nativeDoors=mountNativeDoors(placed,{axis:'x',side:front,kind:row.kind,motion:row.fit?.entrance?.motion??1,names:row.fit?.expansion?['front_door']:null,surveyed:!!row.fit?.expansion});
   // The GLB leaf origin sits on the hinge pin. Keep its child handle
   // attached and the jamb static when partitioning the batch.
-  entry.roomDoorRigs=new Map();
+  entry.roomDoorRigs=new Map();entry.garageDoorRigs=new Map();
   for(const [id,part] of Object.entries(row.roomDoors||{})){
+   if(part.garage){const pivot=garageRigs.get(part.node);if(!pivot)throw Error('Missing garage hinge '+part.node);pivot.rotation.x=part.open?Math.PI/2:0;entry.garageDoorRigs.set(id,pivot);continue;}
    const node=placed.getObjectByName(part.node);
    if(!node?.isMesh)throw Error('Missing original room door '+part.node);
    const pivot=new THREE.Group();pivot.name='Room hinge '+part.node;

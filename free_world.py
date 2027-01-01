@@ -2432,12 +2432,17 @@ class FreeWorld:
             leaf=self.village.structure.rows[owner]['roomDoors'][key]
             need(now-row['edit_at']>=.12,'Bitte kurz warten',429)
             eye=[row['position'][0],row['position'][1]+1.4,row['position'][2]]
-            need(abs(row['position'][1]-leaf['bounds'][0][1])<=.55,'Bitte auf der richtigen Etage zur Tuer gehen')
-            need(distance_to_box(eye,*leaf['bounds'])<=3.2,'Tuer ausser Reichweite')
+            need(abs(row['position'][1]-leaf.get('floor',leaf['bounds'][0][1]))<=.55,'Bitte auf der richtigen Etage zur Tuer gehen')
+            need(any(distance_to_box(eye,*b)<=3.2 for b in leaf.get('triggers',[leaf['bounds']])),'Tuer ausser Reichweite')
             opened=not leaf['open']
+            if leaf.get('garage'):
+                target=self.village.structure.room_doors[key][opened]
+                need(not any(vehicle_solid_intersects(c['position'],c['yaw'],target,c)
+                             for c in self.traffic.cars.values() if not c.get('towed')),'Garagentor durch Fahrzeug blockiert',409)
             need(self.village.set_room_door(key,opened,now,self.players,self.solid_rows,self.body_box),'Tuerdurchgang blockiert',409)
             self.revision+=1;row['edit_at']=now
-            return 'Zimmertuer geoeffnet' if opened else 'Zimmertuer geschlossen'
+            name='Garagentor' if leaf.get('garage') else 'Zimmertuer'
+            return name+(' geoeffnet' if opened else ' geschlossen')
         site=self.village.construction
         if site and isinstance(key,str) and key in (site['id'],site['id']+':upper') and site.get('door'):
             need('cabin' not in self.building_ruins,'Container abgebrannt',409)

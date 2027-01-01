@@ -1558,10 +1558,14 @@ function freeDoorTarget(s){
  const cabinGone=s.streetDamage?.cabin===0||s.buildingRuins?.some(r=>r.id==='cabin');
  const rows=[...(s.scenery||[]),...hospital].filter(r=>!cabinGone||r.kind!=='construction-site').flatMap(r=>r.doors?Object.entries(r.doors).map(([key,door])=>({...r,id:key==='lower'?r.id:r.id+':'+key,door})): [r]).filter(r=>r.door&&r.damage?.[-1]!==4&&r.door.enabled!==false&&(r.damage?.[448]||0)<4&&(!r.parts?.some(p=>p.doorLeaf)||r.parts.some(p=>p.doorLeaf&&(p.hp??100)>0)));
  const triggers=rows.flatMap(r=>(r.door.triggers||[r.door.bounds]).map(bounds=>({id:r.id+':448',bounds,hp:100})));
+ // Open overhead leaves remain reachable at the original doorway.
+ for(const r of s.scenery||[])if(r.damage?.[-1]!==4&&r.fit?.garageAdaptation)
+  for(const [id,door] of Object.entries(r.roomDoors||{}))if(door.garage)
+   for(const bounds of door.triggers||[])triggers.push({id,bounds,hp:100});
  const hit=freeRay(playerEye(),dir(),freeNearbyObstacles(freeObstacles(s),player.x,player.z,3.2).concat(triggers),3.2,false,s.terrain);
  if(typeof hit?.id==='string'&&hit.id.includes(':native-interior:')){
   const door=(s.scenery||[]).find(r=>r.damage?.[-1]!==4&&r.roomDoors?.[hit.id])?.roomDoors[hit.id];
-  if(door)return {id:hit.id,door:{...door,label:'Zimmertür'}};
+  if(door)return {id:hit.id,door:{...door,label:door.label||'Zimmertür'}};
  }
  return hit?rows.find(r=>r.id+':448'===hit.id||r.parts?.some(p=>p.doorLeaf&&(p.hp??100)>0&&p.id===hit.id))||null:null;
 }

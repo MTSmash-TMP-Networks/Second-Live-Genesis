@@ -20,6 +20,77 @@ SURVEYS={
 LEGACY_CONCEPT_HASH='6ad93b16dab6905cd1b283a2a0036695b7be51496dff4137a34c7f925b263f72'
 PITCH_CENTER=(-17.4,-52.)
 PITCH_SIZE=(51.2,32.0)
+# The authored rear garage is only 1.67 m high and 4.4 m deep.
+# Adapt its original geometry to a usable 2.09 m opening / 5.7 m bay,
+# without expanding the estate footprint or touching the main house.
+GARAGE_FLOOR=2.24
+GARAGE_HEIGHT=1.25
+GARAGE_DEPTH=1.32
+GARAGE_FRONT=-15.37
+GARAGE_REAR=-20.25
+GARAGE_LIMIT=-30.
+def garage_z(z):
+    if z>=GARAGE_FRONT or z<=GARAGE_LIMIT:return z
+    rear=GARAGE_FRONT+(GARAGE_REAR-GARAGE_FRONT)*GARAGE_DEPTH
+    return (GARAGE_FRONT+(z-GARAGE_FRONT)*GARAGE_DEPTH if z>=GARAGE_REAR
+            else GARAGE_LIMIT+(z-GARAGE_LIMIT)*(rear-GARAGE_LIMIT)/(GARAGE_REAR-GARAGE_LIMIT))
+
+def garage_grade(g,path):
+    # Resample the original surveyed grade on the existing grid once.
+    # Visual geometry uses exactly the same piecewise depth mapping.
+    ox,oz=g['origin'];nx,nz=g['size'];step=g['step'];h=g['heights'];out=h[:]
+    rear=garage_z(GARAGE_REAR)
+    for j in range(nz):
+        z=oz+j*step
+        if not GARAGE_LIMIT<z<GARAGE_FRONT:continue
+        old=(GARAGE_FRONT+(z-GARAGE_FRONT)/GARAGE_DEPTH if z>=rear else
+             GARAGE_LIMIT+(z-GARAGE_LIMIT)*(GARAGE_REAR-GARAGE_LIMIT)/(rear-GARAGE_LIMIT))
+        v=max(0.,min(nz-1.,(old-oz)/step));k=min(nz-2,int(v));t=v-k
+        out[j*nx:(j+1)*nx]=[round(h[k*nx+i]*(1-t)+h[(k+1)*nx+i]*t) for i in range(nx)]
+    # The source driveway's upper faces have reversed winding in the
+    # export; the old raster accidentally sampled the underside of its
+    # curved ramp. Rasterise both orientations and retain the highest surface.
+    with path.open('rb') as f:
+        f.seek(12);size,_=struct.unpack('<II',f.read(8));doc=json.loads(f.read(size))
+        size,_=struct.unpack('<II',f.read(8));raw=f.read(size)
+    def array(index):
+        a=doc['accessors'][index];v=doc['bufferViews'][a['bufferView']]
+        fmt={5126:'3f',5125:'I',5123:'H'}[a['componentType']]
+        start=v.get('byteOffset',0)+a.get('byteOffset',0);stride=v.get('byteStride',struct.calcsize('<'+fmt))
+        return [struct.unpack_from('<'+fmt,raw,start+i*stride) for i in range(a['count'])]
+    for node in doc['nodes']:
+        if node.get('name')!='shell_39_39':continue
+        for primitive in doc['meshes'][node['mesh']]['primitives']:
+            if doc['materials'][primitive['material']]['name']!='Stone_Sandstone_Ashlar_Light':continue
+            vertices=array(primitive['attributes']['POSITION']);indices=array(primitive['indices'])
+            for k in range(0,len(indices),3):
+                a,b,c=(vertices[indices[k+q][0]] for q in range(3))
+                if min(v[0] for v in (a,b,c))<-14.01 or max(v[0] for v in (a,b,c))>-6.73:continue
+                if min(v[2] for v in (a,b,c))<-12.15 or max(v[2] for v in (a,b,c))>17.11:continue
+                ux,uy,uz=(b[i]-a[i] for i in range(3));vx,vy,vz=(c[i]-a[i] for i in range(3))
+                det=ux*vz-uz*vx
+                if abs(det)<1e-8:continue
+                for j in range(max(0,math.ceil((min(a[2],b[2],c[2])-oz)/step)),min(nz-1,math.floor((max(a[2],b[2],c[2])-oz)/step))+1):
+                    for i in range(max(0,math.ceil((min(a[0],b[0],c[0])-ox)/step)),min(nx-1,math.floor((max(a[0],b[0],c[0])-ox)/step))+1):
+                        x,z=ox+i*step-a[0],oz+j*step-a[2]
+                        u=(x*vz-z*vx)/det;v=(ux*z-uz*x)/det
+                        if u>=-1e-6 and v>=-1e-6 and u+v<=1.000001:
+                            out[j*nx+i]=max(out[j*nx+i],round((4.+a[1]+u*uy+v*vy)*100))
+    # The source driveway ends above the surrounding map. Extend its
+    # terrain skirt westward with a gentle paved approach, rather than
+    # making a car climb the authored stone retaining face.
+    extra=math.ceil((24.25-(oz+(nz-1)*step))/step)
+    if extra>0:out.extend([0]*(extra*nx));nz+=extra
+    for j in range(nz):
+        z=oz+j*step
+        if not 17.0<=z<=24.25:continue
+        height=max(0.,1.345*(24.25-z)/(24.25-17.084))
+        for i in range(nx):
+            x=ox+i*step
+            shoulder=max(0.,min(1.,(2.8-abs(x+12.15))/1.15))
+            out[j*nx+i]=max(out[j*nx+i],round(height*shoulder*100))
+    return {**g,'size':[nx,nz],'heights':out}
+
 def model_bounds(path):
     # Prepared GLBs have canonical positions and no remaining transforms.
     # Their terraces/eaves can extend beyond the interactive shell dimensions.
@@ -33,7 +104,7 @@ def model_bounds(path):
 def visual_bounds(fit,x,z):
     a,b=fit['modelBounds'];cx=x+fit['size'][0]/2
     if fit.get('estateGrade'):
-        g=fit['estateGrade'];ox,oz=g['origin'];nx,nz=g['size'];d=g['step']
+        g=fit['estateGrade'];ox,oz=g['origin'];nx,nz=fit.get('estatePlotGradeSize',g['size']);d=g['step']
         return [[cx-(oz+(nz-1)*d),0,z+ox],[(nz-1)*d,b[1]+4.,(nx-1)*d]]
     return [[cx-b[2],0,z+a[0]],[b[2]-a[2],b[1],b[0]-a[0]]]
 
@@ -181,11 +252,24 @@ def load_profiles(asset_root):
                           'normal':[-1,0,0],'lamp':[-3.15,2.66,-3.0],
                           'zones':[[-4.2,-4.1,-2.15,-1.7]],'radius':2.8})
         if key=='residence-concept':
-            # Real garage walls and retaining walls of the full rear wing.
-            wall('garage-west',-6.76,-19.74,-6.61,-13.93,2.24,1.95)
-            wall('garage-east',6.60,-19.74,6.76,-13.93,2.24,1.95)
-            wall('garage-back',-6.76,-19.74,6.76,-19.59,2.24,1.95)
-            wall('garage-door-wall',-6.76,-15.36,6.76,-15.27,2.24,1.68)
+            if r.get('estateGrade') and r.get('features'):
+                rear=garage_z(-19.74);header=GARAGE_FLOOR+(3.909-GARAGE_FLOOR)*GARAGE_HEIGHT
+                wall('garage-west',-6.76,rear,-6.61,-13.93,GARAGE_FLOOR,2.45)
+                wall('garage-east',6.60,rear,6.76,-13.93,GARAGE_FLOOR,2.45)
+                wall('garage-back',-6.76,rear,6.76,garage_z(-19.59),GARAGE_FLOOR,2.45)
+                # The two original leaves are independent; only the real
+                # jambs and lintel stay solid when each gate is raised.
+                for name,x0,x1 in [('left',-6.76,-3.741),('middle',-.347,.342),('right',3.736,6.76)]:
+                    wall('garage-jamb-'+name,x0,-15.337,x1,-15.177,GARAGE_FLOOR,header-GARAGE_FLOOR)
+                wall('garage-lintel',-6.76,-15.337,6.76,-15.177,header,.35)
+                for name,x0,x1 in [('west',-3.741,-.347),('east',.342,3.736)]:
+                    obstacles.append({'node':'garage-'+name+'_Leaf','garage':True,
+                        'bounds':[[x0,GARAGE_FLOOR,-15.373],[x1-x0,header-GARAGE_FLOOR,.037]],
+                        'openBounds':[[x0,header-.036,-15.337-(header-GARAGE_FLOOR)],[x1-x0,.037,header-GARAGE_FLOOR]],
+                        'hingeHeight':header,'hingeZ':-15.337})
+            else:
+                # The old cropped asset contains no operable garage.
+                wall('garage-door-wall',-6.76,-15.36,6.76,-15.27,2.24,1.68)
             wall('courtyard-retaining-west',-6.84,-15.19,-6.67,-7.11,.15,2.09)
             wall('courtyard-retaining-east',6.59,-15.19,6.84,-7.11,.15,2.09)
             rooms[0]['zones']=[[-6,-5.7,-.5,2.1]]
@@ -325,7 +409,11 @@ def load_profiles(asset_root):
                 {'floor':upper,'points':[[-1.5,-.65],[.87,-.35],[.87,.6],[2.5,.65]]},
                 {'floor':upper,'points':[[-1.5,-.65],[.87,-.90],[.87,-2.75],[2.0,-2.75]]}]
         if key=='residence-concept' and r.get('estateGrade') and r.get('features'):
-            result[key]['estateGrade']=r['estateGrade']
+            result[key]['estateGrade']=garage_grade(r['estateGrade'],path)
+            result[key]['estatePlotGradeSize']=r['estateGrade']['size']
+            result[key]['garageAdaptation']={'floor':GARAGE_FLOOR,'heightScale':GARAGE_HEIGHT,'depthScale':GARAGE_DEPTH,
+                'front':GARAGE_FRONT,'rear':GARAGE_REAR,'limit':GARAGE_LIMIT}
+            result[key]['modelBounds'][1][1]=max(result[key]['modelBounds'][1][1],GARAGE_FLOOR+(r['features']['Mesh223'][1][1]-GARAGE_FLOOR)*GARAGE_HEIGHT)
             result[key]['estateFeatures']=r['features']
         if walk:result[key]['nativeWalk']=walk
     return result
@@ -377,18 +465,27 @@ def house_rows(profiles,terrain=None,occupied=(),saved=None):
                 # Find a usable road-side connection rather than crossing
                 # another house or forcing the estate to an old tiny parcel.
                 routes=[]
-                for road in terrain.doc.get('roads',()):
-                    target=list(closest_point(drive,road['points']))
-                    dist=math.dist(drive,target)
-                    if dist<.1:continue
-                    edge=[target[i]+(drive[i]-target[i])*(road['width']/2-.15)/dist for i in range(2)]
-                    path={'kind':'driveway','width':3.3,'points':[edge,drive]}
-                    if available(None,path_bounds(path),occupied,.1):routes.append((dist,path))
+                # Approach the original uphill drive from its open west
+                # end, with a curved turn outside the villa's front lawn.
+                for offset in ((11.,9.,8.) if fit.get('garageAdaptation') else (0.,)):
+                    if offset:
+                        turn=[drive[0]-offset,drive[1]+7.]
+                        tail=[turn,[turn[0]+1.,drive[1]+3.],
+                              [turn[0]+3.5,drive[1]+.8],[turn[0]+6.,drive[1]],drive]
+                    else:turn=drive;tail=[drive]
+                    for road in terrain.doc.get('roads',()):
+                        target=list(closest_point(turn,road['points']))
+                        if offset and target[1]<turn[1]+3.:continue
+                        dist=math.dist(turn,target)
+                        if dist<.1:continue
+                        edge=[target[i]+(turn[i]-target[i])*(road['width']/2-.15)/dist for i in range(2)]
+                        path={'kind':'driveway','width':3.3,'points':[edge,*tail]}
+                        if all(available(None,box,occupied,.1) for box in path_segments(path)):routes.append((dist+11.-offset,path))
                 if not routes:continue
                 paths=[min(routes,key=lambda q:q[0])[1]]
                 # Short pedestrian spur along the original front lawn.
                 paths.append({'kind':'entrance','width':1.65,'points':[drive,[cx-11.,z-12.15],[cx-10.,z]]})
-            path_boxes=[path_bounds(p) for p in paths]
+            path_boxes=[box for p in paths for box in (path_segments(p) if fit.get('garageAdaptation') else [path_bounds(p)])]
             # Do not route an entrance across someone else's home, yard,
             # road construction or a saved player structure.
             if any(not available(None,box,occupied,.10) for box in path_boxes):continue
