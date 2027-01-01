@@ -41,15 +41,24 @@ try{
   const files=Array.from({length:count},(_,i)=>({url:'/assets/polyhaven/parallel-'+i+'.glb',bytes,label:'Model '+i}));
   const start=performance.now();
   await loader.download(files,{completeWorld:true,onProgress:r=>events.push(r)});
-  return {elapsed:performance.now()-start,completed:loader.completed.size,bytes:[...loader.completed.values()].reduce((a,b)=>a+b,0),
-   peak:Math.max(...events.map(e=>e.parallel||0)),last:events.at(-1),protocols:performance.getEntriesByType('resource').filter(e=>e.name.includes('/parallel-')).map(e=>e.nextHopProtocol)};
+  // The final response stream can finish one task before Chrome adds
+  // its ResourceTiming record. Keep the download duration independent
+  // of this wait, and still require one HTTP/2 record for every asset.
+  const elapsed=performance.now()-start;
+  const entries=()=>performance.getEntriesByType('resource').filter(e=>e.name.includes('/parallel-'));
+  const until=performance.now()+2000;
+  while(entries().length<count&&performance.now()<until)await new Promise(r=>setTimeout(r,20));
+  return {elapsed,completed:loader.completed.size,bytes:[...loader.completed.values()].reduce((a,b)=>a+b,0),
+   peak:Math.max(...events.map(e=>e.parallel||0)),last:events.at(-1),protocols:entries().map(e=>[new URL(e.name).pathname,e.nextHopProtocol])};
  },{bytes,count});
  assert.equal(result.completed,count);assert.equal(result.bytes,bytes*count);
  assert.equal(requests.size,count);assert.ok([...requests.values()].every(n=>n===1));
  assert.equal(result.last.ratio,1);assert.equal(result.last.completed,count);
  assert.ok(result.peak>12&&result.peak<=24,'Adaptive production loader must open >12 requests');
  assert.ok(peak>12&&peak<=24,'Actual HTTP/2 streams must exceed the old fixed limit');
- assert.equal(result.protocols.length,count);assert.ok(result.protocols.every(p=>p==='h2'));
+ assert.equal(result.protocols.length,count);
+ assert.deepEqual(new Set(result.protocols.map(([path])=>path)),new Set(requests.keys()));
+ assert.ok(result.protocols.every(([,protocol])=>protocol==='h2'));
  console.log('Adaptive HTTP/2: '+JSON.stringify({peakStreams:peak,peakRequests:result.peak,bytes:result.bytes,files:count,elapsedMs:Math.round(result.elapsed)}));
 }finally{
  try{await browser?.close();}finally{
