@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {custodyRoom} from './custody_room.js';
 import {restoreCuts,splitSolids,stopSections} from './structure_fracture.js';
 import {syncStationDamage} from './structure_damage.js';
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
@@ -208,7 +209,7 @@ function architecture(root,station){
      const side=Math.sign(x);
      masonry(side*9.04,y,0,.08,3.79,10.06);
      room(side*8.752,y,0,.022,h,d,0xd3d7d2);
-     room(side*8.725,y,0,.045,.12,d,metal);
+     room(side*8.725,y,d/4,.045,.12,d/2,metal);
     }else if(role==='wing')masonry(x,y,5.08,w+.12,h,.16);
     else if(role==='rear'){
      masonry(x,y,-5.04,w+.16,3.79,.08);
@@ -293,21 +294,12 @@ function architecture(root,station){
     room(x,y,z,w,.12,d+.12,metal);
     room(x,y+.13,z,w,.034,d+.04,0xf3bd45);
     for(const side of [-1,1])signs.push([x<0?8:9,x,2.97,z+side*.104,2.52,.39,side<0?Math.PI:0]);
-    // Inside the cell, a steel air grille and wall-mounted reading light
-    // sit above a continuous painted dado and a scuff-resistant kick plate.
-    const side=Math.sign(x),outer=side*8.75,back=-4.747;
-    for(const [level,height,color] of [[.06,.16,metal],[1.22,.14,blue]]){
-     room(x,level,back,w,height,.025,color);
-     room(outer,level,-2.3,.025,height,4.9,color);
-    }
+    const side=Math.sign(x),outer=side*8.75,back=-4.741;
     room(x,2.77,back,1.31,.38,.07,metal);
     for(let i=0;i<6;i++)room(x,2.81+i*.052,back+.04,1.23,.021,.028,0x899daa);
     room(outer,1.72,-3.04,.18,.27,1.08,metal);
     strip(outer-side*.097,1.76,-3.04,.025,.18,1.,0xfff6cf);
     for(let i=-2;i<=2;i++)room(outer-side*.12,1.74,-3.04+i*.19,.027,.23,.016,metal);
-    room(side*5.45,1.05,-.62,.08,.42,.24,metal);
-    for(let i=0;i<5;i++)room(side*5.493,1.29+i*.028,-.62,.01,.01,.15,0x0d1d2c);
-    room(side*5.505,1.13,-.62,.04,.083,.09,0xe29d3f);
     break;
    }
    case 'cellBars':
@@ -328,34 +320,6 @@ function architecture(root,station){
     root.add(leaf);
     break;
    }
-   case 'cellBunk':
-    room(x,.069,z,w+.14,.003,d+.14,0xaab3b7);
-    room(x,.073,z,w,.003,d,0x97a4ab);
-    for(const end of [-1,1])room(x,y,z+.88*end,.81,.31,.09,metal);
-    room(x,y+.29,z,w,.08,d,metal);
-    room(x,y+.37,z,w-.06,.16,d-.06,0xe5e4d7);
-    room(x,y+.53,z-.78,.69,.10,.39,white);
-    room(x,y+.44,z+.32,w-.02,.11,1.34,0x58788e);
-    room(x,y+.53,z-.32,w,.04,.18,0x7797a7);
-    for(let i=0;i<3;i++)room(x,y+.55,z+.61+i*.075,w-.02,.008,.03,0xb6cbd2);
-    break;
-   case 'cellToilet':
-    room(x,.069,z,w,.003,d+.05,0x9caab0);
-    room(x,y,z-.32,w,h,.25,0xbbc5c6);
-    room(x,y,z+.09,.38,.32,.48,white);
-    room(x,y+.29,z+.12,.49,.12,.62,white);
-    room(x,y+.41,z+.12,.32,.008,.43,0x566976);
-    room(x,y+h,z-.32,.11,.02,.055,metal);
-    break;
-   case 'cellBasin':
-    room(x,y,z-.06,.13,.74,.15,metal);
-    room(x,y+.73,z,w,.105,d,0xcacfcf);
-    room(x,y+.835,z+.035,.45,.008,.31,0x77919a);
-    room(x,y+.835,z-.185,.056,.17,.052,metal);
-    room(x,y+.975,z-.106,.056,.043,.19,metal);
-    room(x,1.28,z-.22,.5,.68,.054,metal);
-    room(x,1.31,z-.188,.44,.62,.014,0x93afbb);
-    break;
    case 'bench':
     room(x,.416,z,w,.08,.54,metal);
     for(const s of [-1,1])room(x+1.25*s,y,z,.075,.36,.48,metal);
@@ -488,7 +452,12 @@ function architecture(root,station){
  for(const {leaf,slats,clear} of doors){batch(leaf,slats,furniture);batch(leaf,clear,lens);}
  for(const {leaf,slats} of gates)batch(leaf,slats,furniture);
  root.add(signage(signs));
- return {exterior,apronCount,doors,furniture,gates,lights,facade};
+ const cells=[];
+ for(const side of [-1,1]){
+  const cell=custodyRoom(station.parts,side,cells[0]?.material);
+  if(cell){cells.push(cell);root.add(cell);}
+ }
+ return {exterior,apronCount,doors,furniture,gates,lights,facade,cells};
 }
 
 function nearDoor(p,x,z){
@@ -527,6 +496,7 @@ export class PoliceStationView{
   this.root.visible=dx*dx+dz*dz<(radius+18)**2;
   if(!this.root.visible||this.model.collapsed)return;
   this.model.furniture.color.setScalar(.96-.27*darkness);
+  this.model.cells[0]?.material.color.setScalar(1-.17*darkness);
   if(this.model.facade)this.model.facade.material.emissiveIntensity=.9*darkness;
   const [x,,z]=this.station.entrance;
   let active=nearDoor(player,x,z);

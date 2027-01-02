@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.26 · Weite Wiesen und neue Polizeiwache**
+**V0.17.27 · Gewahrsamszellen aus der Nähe**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.27 – Gewahrsamszellen aus der Nähe
+
+Beide Zellen der Polizeiwache haben jetzt eingelassene Edelstahlbecken, abgerundete Liegen mit gefalteten Decken, eine Sprechanlage und geflieste Wände. Lichtreflexe auf Metall bewegen sich mit dem Blickwinkel. Das Stahlpaneel über dem Waschbecken zeigt eine vereinfachte Spiegelung des Raums. Personen erscheinen darin nicht.
+
+Die Ausstattung entsteht beim Aufbau der Wache und bleibt beim Annähern dieselbe. Ein separates Grafikpaket ist nicht erforderlich. Der Grafiktest prüft die Ansicht aus zwei Augenpositionen. Die Free World bleibt vorerst im Desktop- und Touch-Modus spielbar.
 
 ## Neu in 0.17.26 – Weite Wiesen und neue Polizeiwache
 

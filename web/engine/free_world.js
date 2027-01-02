@@ -835,6 +835,8 @@ export class FreeWorldView{
   // These public assets already exist. Start at the exterior models, below
   // distance-culled station roots, so wards, crews and rubble stay excluded.
   const roots=[];
+  // Compile the shared custody shader before the first drive past the station.
+  for(const cell of this.policeStation?.model?.cells||[])if(cell.visible)roots.push(cell);
   for(const item of this.traffic.signals?.items.values()||[])if(item.original)roots.push(item.original);
   for(const lamp of this.village?.roads?.lampBatches||[])if(lamp.visible)roots.push(lamp);
   for(const view of [this.traffic.service,this.traffic.medical]){
