@@ -2841,6 +2841,7 @@ export function tireRollingSpeed(row,i,fallback=0){
 export class BrakeTrails{
  constructor(scene,capacity=2048,turbulence=null){
   this.turbulence=turbulence;this.scene=scene;this.capacity=capacity;this.cursor=0;this.count=0;this.samples=new Map();
+  this.grassSamples=new Map();
   this.positions=new Float32Array(capacity*18);this.colors=new Float32Array(capacity*24);
   this.uvs=new Float32Array(capacity*12);this.birth=new Float32Array(capacity*6);this.clock={value:0};this.snowCover={value:0};
   this.geometry=new THREE.BufferGeometry();
@@ -2955,10 +2956,50 @@ export class BrakeTrails{
   batch.geometry.setDrawRange(0,batch.count);batch.points.visible=batch.count>0;
   if(batch.count)for(const attr of Object.values(batch.attrs)){attr.clearUpdateRanges();attr.addUpdateRange(0,batch.count*attr.itemSize);attr.needsUpdate=true;}
  }
+ // Rolling folds the blades even below the tyre-decal threshold and without
+ // any braking. Keep these anchors separate from the coarser skid/snow
+ // samples so spray, skid state and weather changes never break a groove.
+ pressGrass(row,root,terrain,tracks){
+  let sample=this.grassSamples.get(row.id);
+  if(!sample||sample.spawn!==row.spawnSeq||sample.driver!==row.driverSlot||sample.npc!==row.npc||sample.tracks!==tracks){
+   sample={spawn:row.spawnSeq,driver:row.driverSlot,npc:row.npc,tracks,points:[]};
+   this.grassSamples.set(row.id,sample);
+  }
+  const points=tireContactPoints(row,root),width=bounded(vehicleSize(row)[0]*.105,.16,.28);
+  for(let i=0;i<4;i++){
+   const p=points[i],surface=row.wheelSurface?.[i];
+   // Slow AI and service vehicles may have no surface sample. Only the
+   // actual meadow mesh consumes this mask, never road or paving materials.
+   const water=terrainWater(terrain,p[0],p[1]);
+   if(row.wheelContact?.[i]===false||surface&&!TIRE_LOOSE.has(surface)||
+      water>0&&water>terrainHeight(terrain,p[0],p[1])+.025){
+    sample.points[i]=null;
+    continue;
+   }
+   const from=sample.points[i];
+   if(from){
+    const dx=p[0]-from[0],dz=p[1]-from[1],d2=dx*dx+dz*dz;
+    if(d2<.04*.04)continue;
+    if(d2<=3.5*3.5){
+     const slip=Math.max(row.wheelSkid?.[i]||0,row.wheelSpin?.[i]||0);
+     tracks.stamp(from,p,width,.85+.15*bounded(slip,0,1));
+    }
+   }
+   sample.points[i]=p;
+  }
+  return points;
+ }
  step(row,root,terrain,speed,dt=0,view=null,distance=0,own=false,night=0){
   if(excavatorRow(row)||row.towed||row.airborne||
-     ['sinking','submerged','flooded','exploded'].includes(row.condition)||row.hp===0){this.samples.delete(row.id);return;}
+     ['sinking','submerged','flooded','exploded'].includes(row.condition)||row.hp===0){this.forget(row.id);return;}
   const v=Math.abs(speed),weather=view?.weather,low=view?.performance?.reflections===false;
+  let rollingPoints;
+  // The blade shader finishes fading impressions at 64 m. Reserve a
+  // four-metre margin for long wheelbases, then save pages for nearby cars.
+  if(view?.grassTracks&&v>.03&&(own||distance<68)&&
+     !(row.wheelSurface?.length===4&&row.wheelSurface.every(s=>TIRE_HARD.has(s)||s==='water'))){
+   rollingPoints=this.pressGrass(row,root,terrain,view.grassTracks);
+  }else this.grassSamples.delete(row.id);
   const radius=low?32:52,near=own?1:bounded((radius-distance)/(.70*radius),0,1);
   const cover=weather?.cover||0,frost=Math.max(cover,.22*(weather?.snow||0));
   const wet=Math.max(weather?.wetness||0,.62*(weather?.rain||0))*(1-cover);
@@ -2974,7 +3015,7 @@ export class BrakeTrails{
      (TIRE_HARD.has(surface)||TIRE_LOOSE.has(surface))&&Math.max(row.wheelSkid[i]||0,row.wheelSpin?.[i]||0)>.10))){
    this.samples.delete(row.id);return;
   }
-  const points=tireContactPoints(row,root),[w]=vehicleSize(row),width=bounded(w*.105,.16,.28);
+  const points=rollingPoints||tireContactPoints(row,root),[w]=vehicleSize(row),width=bounded(w*.105,.16,.28);
   const old=this.samples.get(row.id),same=old&&old.spawn===row.spawnSeq;
   const active=[],strength=[],stamped=[],emission=[],sprayCarry=exposed?[]:null;
   for(let i=0;i<4;i++){
@@ -2995,7 +3036,7 @@ export class BrakeTrails{
     }
    }
    // Soft ground receives a light rolling impression, not black rubber.
-   const imprint=loose&&v>1.2?bounded(v/18,.10,surface==='grass'?.24:.38):0;
+   const imprint=loose&&v>1.2?(surface==='grass' ? .24+.16*bounded(v/18,0,1) : bounded(v/18,.10,.38)):0;
    const bare=!!row.wheelBurst?.[i],power=bare?0:Math.max(skid,spin);
    // Stamp one pair of grooves on snow, avoiding double-darkening when
    // the rear tires follow the fronts. Locked wheels dig a darker track.
@@ -3031,9 +3072,9 @@ export class BrakeTrails{
   if(active.some(Boolean)||emission.some(Boolean)||sprayCarry?.length)this.samples.set(row.id,{points,active,strength,surfaces,stamped,emission,packed,sprayCarry,spawn:row.spawnSeq});
   else this.samples.delete(row.id);
  }
- forget(id){this.samples.delete(id);}
+ forget(id){this.samples.delete(id);this.grassSamples.delete(id);}
  dispose(){
-  this.mesh.removeFromParent();this.geometry.dispose();this.material.dispose();this.texture.dispose();this.samples.clear();
+  this.mesh.removeFromParent();this.geometry.dispose();this.material.dispose();this.texture.dispose();this.samples.clear();this.grassSamples.clear();
   if(this.particles){this.particles.points.removeFromParent();this.particles.geometry.dispose();this.particles.material.dispose();this.particles=null;}
  }
 }
@@ -3577,7 +3618,7 @@ export class TrafficView{
   this.medical.step(player,dt,now,this.time,scoped,own==='ambulance',first,sharedTime,own==='ambulance'?ownSample:null,night,!!own);
    for(const v of [this.service,this.medical]){
     if(v.contactShadow)v.contactShadow.mesh.visible=false;
-    if(!v.truck||!v.renderPose||!v.truck.visible)continue;
+    if(!v.truck||!v.renderPose||!v.truck.visible){if(v.row)this.brakeTrails?.forget(v.row.id);continue;}
     if(v.shadowModel!==v.vehicleModel||!v.shadowPrepared){
      v.shadowPrepared=true;v.shadowModel=v.vehicleModel;v.truck.traverse(o=>{if(o.isMesh)o.castShadow=false;});
     }

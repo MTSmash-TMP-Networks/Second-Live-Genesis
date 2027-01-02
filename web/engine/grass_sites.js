@@ -26,6 +26,7 @@ for(const scale of grassScales){
 // reusable instance buffers. No scene objects or per-tuft arrays are built.
 export function grassSampler(doc,blocked,parks=[]){
  const {half,step,heights,frontier}=doc,south=doc.south??half,stride=Math.round(2*half/step)+1;
+ const clearance=blocked.clearance;
  const lawns=parks.map(([[x,,z],[w,,d]])=>({x,z,right:x+w,end:z+d}));
  const lakes=(doc.lakes||[]).map(l=>({...l,dx:1/(l.rx+EDGE),dz:1/(l.rz+EDGE)}));
  const shore=frontier?.shore,river=frontier?.river;
@@ -63,7 +64,9 @@ export function grassSampler(doc,blocked,parks=[]){
    // Query the exact Float32 position the GPU will draw at path edges.
    const x=Math.fround((i+.16+(bits&255)*(.68/256))*CELL);
    const z=Math.fround((j+.16+((bits>>>8)&255)*(.68/256))*CELL);
-   if(x<EDGE-half||x>half-EDGE||z<EDGE-half||z>south-EDGE||blocked(x,z))continue;
+   if(x<EDGE-half||x>half-EDGE||z<EDGE-half||z>south-EDGE)continue;
+   const gap=clearance?clearance(x,z):blocked(x,z)?0:Infinity;
+   if(!gap)continue;
    const patch=.5*(Math.sin(.71*x+.39*z)+Math.cos(.67*z-.28*x));
    // Same diagonal as terrainHeight. Recover both derivatives from the
    // triangle under the root so all three planes follow its slope.
@@ -83,7 +86,17 @@ export function grassSampler(doc,blocked,parks=[]){
    const slope=Math.sqrt(gx*gx+gz*gz);
    if(slope>.44||(slope-.32)*1.6+Math.max(0,y-12)*.065>.38)continue;
    const style=mix(bits^0x51f15e);
-   const width=.34+(style&255)*(.12/255),height=.14+.018*patch+((style>>>8)&255)*(.06/255);
+   // Mowed edges grade into full-height tufts over an irregular strip.
+   // Narrow the very first rows as well. Half a card, its .40 lean and
+   // maximum wind sway fit in a radius of .83 times the instance width.
+   let width=.34+(style&255)*(.12/255),height=.14+.018*patch+((style>>>8)&255)*(.06/255),tint=1;
+   if(gap<1.6){
+    const t=Math.min(1,gap/(1.13+.28*patch+.18*(style>>>24)/255));
+    const grown=t*t*(3-2*t);
+    width=Math.min(width,(gap-.008)/.83);
+    height*=.22+.78*grown;
+    tint=.59+.41*grown;
+   }
    const yaw=((bits>>>16)&255)*(Math.PI/128),c=Math.cos(yaw)*width,s=Math.sin(yaw)*width;
    const m=count*16,t=count*3;
    target[m]=c;target[m+1]=gx*c-gz*s;target[m+2]=-s;target[m+3]=0;
@@ -91,7 +104,7 @@ export function grassSampler(doc,blocked,parks=[]){
    target[m+8]=s;target[m+9]=gx*s+gz*c;target[m+10]=c;target[m+11]=0;
    target[m+12]=x;target[m+13]=y;target[m+14]=z;target[m+15]=1;
    const clump=Math.sin(4.7*x+patch*4+1.6*z)*Math.cos(3.9*z-2.7*x);
-   const shade=.84+.15*patch+.26*clump+(style>>>24)*(.20/255),warm=((style>>>16)&255)*(.13/255);
+   const shade=tint*(.84+.15*patch+.26*clump+(style>>>24)*(.20/255)),warm=((style>>>16)&255)*(.13/255);
    colors[t]=shade*(.68+warm);colors[t+1]=shade*1.32;colors[t+2]=shade*(.55-warm);
    count++;
   }

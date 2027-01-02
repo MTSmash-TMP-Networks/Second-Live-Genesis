@@ -1261,6 +1261,7 @@ export class FreeWorldView{
   const phase=(this.phase+Math.max(0,now-this.phaseTime)/1000/layout.daySeconds)%1,s=freeSkyState(phase),d=(this.skyDirectionScratch??=new THREE.Vector3()).set(...s.direction).normalize();
   this.sky.position.set(player.x,player.y,player.z);this.sun.position.copy(d).multiplyScalar(395);this.moon.position.copy(d).multiplyScalar(-395);
   const weather=this.weather.update(now,player,s,cockpit);
+  this.traffic.grassTracks=this.nature.grassField?.tracks;
   this.traffic.weather=weather;this.traffic.weatherShelter=this.weather.shelter;
   this.sun.visible=d.y>-.04;this.moon.visible=d.y<.04;
   const top=this.skyTopScratch??=new THREE.Color(),horizon=this.skyHorizonScratch??=new THREE.Color(),cloudTop=this.skyCloudTopScratch??=new THREE.Color(),cloudHorizon=this.skyCloudHorizonScratch??=new THREE.Color();
@@ -2039,7 +2040,7 @@ export class FreeWorldView{
   this.npcGait?.close();this.npcGait=null;
   for(const job of this.textureJobs.values())job.controller.abort();this.textureJobs.clear();
   this.vegetationObstacleKey=null;
-  this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);this.village.roads.setStreetObjects([]);
+  this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.grassTracks=null;this.traffic.clear();this.village.setConstruction(null);this.village.roads.setStreetObjects([]);
   this.policeStation?.clear();
   this.annexes?.dispose();this.annexes=null;this.hasAnnexPlan=false;
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;

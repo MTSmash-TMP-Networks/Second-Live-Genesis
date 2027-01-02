@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.31
+
+- Die Wiese läuft an Straßen, Wegen und befestigten Plätzen weich aus. Die Halme folgen der Fahrbahnschulter und den gerundeten Straßenverläufen. Haltestellen und Hafenpromenade bleiben ausgespart.
+- Rollende Reifen drücken die Halme auch ohne Bremsen nieder. Der Radkontakt bestimmt den Verlauf der Spuren. Sprünge, Abschleppen und Positionssprünge unterbrechen die Spur.
+- Die Halme erholen sich im Shader. Nur berührte Bereiche brauchen neue Spurdaten. Das vorhandene Graspaket, die Sichtweite und die Fahrzeugmodelle bleiben unverändert.
+
 ## 0.17.30
 
 - Das Bauteam erschließt auch nach den ersten drei Projekten neue Grundstücke, nutzt Baulücken und legt Wohnstraßen sowie Stellplätze an. Bestehende Spielstände behalten ihre Grundstücke und Baufortschritte.

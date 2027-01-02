@@ -81,6 +81,27 @@ export async function grassBrowser(renderer){
  check(slots<=207&&far.reach===96,'Residency must be bounded');
  const resident=close.tiles.get(0).mesh,version=resident.instanceMatrix.version;
  const outer=far.tiles.get(-2).mesh,outerVersion=outer.instanceMatrix.version;
+ // Cross two page boundaries. Compare the rendered lane pixels with the
+ // same stationary view and wind, so this also exercises GPU uploads.
+ camera.position.set(0,3,0);camera.lookAt(0,0,-.001);
+ field.tracks.update(100);read();
+ const clean=pixels.slice(),cleanCalls=renderer.info.render.calls;
+ for(const x of [-.74,.74])field.tracks.stamp([x,-1.65],[x,1.65],.22,.85);
+ field.tracks.update(100);read();
+ const change=(x,r)=>{
+  let delta=0;
+  for(let y=15;y<120;y++)for(let u=x-r;u<=x+r;u++){
+   const k=4*(y*240+u)+1;
+   delta+=clean[k]-pixels[k];
+  }
+  return delta/(105*(2*r+1));
+ };
+ const left=change(90,6),right=change(150,6),centre=change(120,3);
+ check(left>8&&right>8&&Math.abs(centre)<2,'Two distinct wheel tracks: '+[left,centre,right]);
+ check(renderer.info.render.calls===cleanCalls&&resident.instanceMatrix.version===version,'Tracks rebuilt or redrew grass');
+ field.tracks.update(147);read();
+ check(pixels.every((v,i)=>Math.abs(v-clean[i])<=1),'Grass did not recover while stationary');
+ camera.position.set(1,1,1);camera.lookAt(1,0,-1);
  for(let i=0;i<25;i++){
   field.update({x:i/8,z:1});wind.plantTime.value+=.17;
   check(resident.instanceMatrix.version===version,'Wind and motion reuploaded a tile');

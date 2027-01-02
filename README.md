@@ -1,8 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.30 · Stadtwachstum, Familien und Fahrgemeinschaften**
+**V0.17.31 · Natürliche Wiesenränder und Reifenspuren**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.31 – Wiesenränder und Reifenspuren
+
+An Straßen, Wegen und Vorplätzen werden die Halme zum Rand hin kürzer, schmaler und dunkler. Die Sichtweite bleibt bei 96 Metern. Auf der Wiese drücken rollende Reifen das Gras entlang ihrer tatsächlichen Fahrlinie nieder. Auch bei langsamer Fahrt und beim Rückwärtsfahren sind beide Spuren sichtbar. Das Gras richtet sich in rund 38 Sekunden wieder auf, bei starkem Schlupf in bis zu 45 Sekunden.
+
+Die Spuren entstehen lokal beim Fahren und bei Fahrzeugen in der Nähe. Der Speicher dafür ist begrenzt. Wer das private Graspaket bereits installiert hat, kann es unverändert weiterverwenden.
 
 ## Neu in 0.17.30 – Stadtleben
 
