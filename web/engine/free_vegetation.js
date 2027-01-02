@@ -57,7 +57,12 @@ export function vegetationClearance(doc,boxes=[],roads=[]){
  for(const site of Object.values(doc.frontier?.sites||{})){
   const [b,s]=site.bounds;rect(b[0],b[2],s[0],s[2],.6);
  }
- if(doc.harbor)rect(-78,244,190,132,0);
+ if(doc.harbor){
+  rect(-78,244,190,132,0);
+  // Block.promenade continues beyond the eastern avenue. Clear all
+  // three paved sections and their edging, including room for blade tips.
+  rect(116.65,244,5.35,132,.65);
+ }
  // Hotel arrival apron and taxi bay.
  rect(-9,125,19,25,1);
  return (x,z)=>{

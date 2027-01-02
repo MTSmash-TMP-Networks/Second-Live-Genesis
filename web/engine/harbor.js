@@ -385,6 +385,9 @@ class Block{
  promenade(top){
   // Flat strip between the east road shoulder (116.65) and dunes. Low
   // groundcover is decorative; both the path and approaches remain open.
+  // Close the exposed step from the .022 m pavers to the .074 m shoulder
+  // in the existing trim batch. A slight overlap keeps the soil hidden.
+  this.box(116.66,.047,top+22,.04,.054,44,concrete);
   const dz=44/15,r=random(top*113);
   for(let i=0;i<15;i++){
    const z=top+(i+.5)*dz;

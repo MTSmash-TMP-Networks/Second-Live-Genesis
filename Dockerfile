@@ -9,7 +9,7 @@ COPY web/engine/startup_assets.js web/engine/tactical_ops.js web/engine/tactical
 COPY web/engine/grass_sites.js web/engine/grass_field.js ./
 COPY web/engine/curved_impact.js web/engine/round_objects.json web/engine/world_occlusion.js web/engine/tree_impostors.js web/engine/tree_impostor_atlas.js web/engine/baked_trim.js ./
 COPY web/engine/weapon_pack.js web/engine/weapon_pack.json web/engine/weapon_pack_standard.json web/engine/weapon_pack_assets.json web/engine/player_avatar_manifest.json ./
-COPY web/engine/aircraft_receivers.js web/engine/aircraft_shadow.js web/engine/lake_surface_shader.js web/engine/public_parks.js web/engine/beach_outfit.js web/engine/beach_volley.js ./
+COPY web/engine/aircraft_receivers.js web/engine/aircraft_shadow.js web/engine/lake_surface_shader.js web/engine/public_parks.js web/engine/park_models.js web/engine/power_plant.js web/engine/beach_outfit.js web/engine/beach_volley.js ./
 COPY web/engine/wall_layout.json /build/wall_layout.json
 COPY web/engine/building_layout.json /build/building_layout.json
 COPY web/engine/swimming.js web/engine/cabin_doors.js web/engine/driver_ejection.js web/engine/cabin_cut.js web/engine/construction_work.js web/engine/site_vehicles.js web/engine/town_growth.js web/engine/town_streets.js web/engine/builder_pose.js web/engine/parachute.js web/engine/frontier_sites.js web/engine/frontier_sites.json web/engine/frontier_water.js web/engine/flight.js ./

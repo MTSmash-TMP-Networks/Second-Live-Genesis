@@ -6,8 +6,53 @@ import {treeAtlas} from '../web/engine/tree_impostors.js';
 import {bakedTrimSheet,trimCube,bakeFurnitureAmbient} from '../web/engine/baked_trim.js';
 import {facadeOccluders,WorldOcclusion} from '../web/engine/world_occlusion.js';
 import {buildHarbor} from '../web/engine/harbor.js';
+import {plantSites,vegetationClearance} from '../web/engine/free_vegetation.js';
+import {grassSampler,grassScales} from '../web/engine/grass_sites.js';
 import layout from '../web/engine/harbor_layout.json';
 import {check} from './world_visibility_math.mjs';
+
+function promenadeClearance(harbor){
+ // Isolate the paved strip from tree and building masks. A flat fixture
+ // should permit grass on the entire adjoining meadow.
+ const doc={half:150,south:450,step:2,heights:new Int16Array(151*301),harbor:layout,
+  roads:[{width:8,points:[[112,244],[112,376]]},
+   ...[244,288,332,376].map(z=>({width:8,points:[[-78,z],[112,z]]}))]};
+ const blocked=vegetationClearance(doc),sample=grassSampler(doc,blocked);
+ let vertices=0;
+ harbor.traverse(node=>{
+  if(!node.isMesh||node.isInstancedMesh)return;
+  const p=node.geometry.attributes.position;
+  for(let i=0;i<p.count;i++)if(p.getX(i)>112){
+   check(blocked(p.getX(i),p.getZ(i)),'Unprotected promenade tile');
+   vertices++;
+  }
+ });
+ check(vertices>0&&!vegetationClearance({})(119.4,266),'Unexpected harbor mask outside district');
+ for(const z of [244,251,266,288,310,332,354,376]){
+  check(blocked(122.5,z)&&!blocked(123,z),'Promenade edge or meadow clearance');
+ }
+ for(const z of [266,310,354]){
+  const ray=new THREE.Raycaster(new THREE.Vector3(117,.048,z),new THREE.Vector3(-1,0,0),0,.38);
+  check(ray.intersectObject(harbor,true).length,'Visible soil between shoulder and paving');
+ }
+ const paved=(x,z)=>x>=116.65&&x<=122&&z>=244&&z<=376;
+ check(!plantSites(doc).some(p=>paved(p.x,p.z)),'Wild plants on promenade');
+ const matrices=new Float32Array(400*16),colors=new Float32Array(400*3);
+ let meadow=0;
+ for(const scale of grassScales){
+  const size=4*scale;
+  for(let tx=Math.floor(116.65/size);tx<126/size;tx++)for(let tz=Math.floor(244/size);tz<376/size;tz++){
+   const count=sample(tx,tz,matrices,colors,scale);
+   for(let i=0;i<count;i++){
+    const x=matrices[16*i+12],z=matrices[16*i+14];
+    check(!paved(x,z),'Grass on paved promenade at scale '+scale);
+    if(x>=123&&x<126&&z>=244&&z<376)meadow++;
+   }
+  }
+ }
+ check(meadow===15*660,'Grass lost beside promenade');
+ return {vertices,meadow};
+}
 
 function parkDetails(renderer){
  const group=new THREE.Group(),snow={value:0},view=new PublicParks(group,snow);
@@ -153,6 +198,7 @@ export function advancedVisibility(renderer){
  occlusion.restore();
  check(!facadeOccluders({...part,site:{...part.site,shop:true}}).length,'open shops excluded');
  const harbor=buildHarbor({...layout,models:[]});
+ const promenade=promenadeClearance(harbor);
  const actual=harbor.userData.occlusionWalls,harborWalls=actual.length;
  check(actual.length>40&&!actual.some(w=>w.part.site.shop||w.part.site.style==='tower'||w.part.site.role==='pizzeria'),'registered real opaque harbor faces only');
  const sampleWall=actual[0],key=sampleWall.part.key;
@@ -181,5 +227,5 @@ export function advancedVisibility(renderer){
  }
  check(harborCulls>0&&harborCheckMax<=192&&(!renderer||harborPixelChecks===4),'real harbor occlusion reduces batches');
  harbor.userData.dispose();check(harbor.userData.occlusionWalls.length===0,'clear occluder registry');
- return {park:parkDetails(renderer),originalBytes,packedBytes,maxError,atlasPixels:width*height,silhouette,occlusionPixels,harborWalls,harborCulls,harborCheckMax,harborPixelChecks};
+ return {promenade,park:parkDetails(renderer),originalBytes,packedBytes,maxError,atlasPixels:width*height,silhouette,occlusionPixels,harborWalls,harborCulls,harborCheckMax,harborPixelChecks};
 }

@@ -55,7 +55,8 @@ def group_for(part):
         return 'beach-east:bar', 'masonry'
     if part.get('type') in ('volley-net', 'volley-post'):
         return 'beach-east:volley-net', 'canvas'
-    material = {'umbrella':'canvas','bed':'wood','sofa':'wood','sign':'wood','planter':'wood'}
+    material = {'umbrella':'canvas','bed':'wood','sofa':'wood','sign':'wood','planter':'wood',
+                'rowan':'tree','picnic-table':'wood'}
     return ident, material.get(part.get('type'), 'metal')
 
 
@@ -63,6 +64,21 @@ def envelope(parts):
     low = [min(p['bounds'][0][i] for p in parts) for i in range(3)]
     high = [max(p['bounds'][0][i]+p['bounds'][1][i] for p in parts) for i in range(3)]
     return [low, [b-a for a,b in zip(low,high)]]
+
+
+def matching_site(group, saved):
+    if saved == group['bounds']:
+        return True
+    if group['id'].startswith('base:radar:'):
+        return saved == [[48.25,0,132.25],[5.5,7.7,5.5]]
+    # Older saves report the larger bench. Retain its damage only when
+    # the park still occupies the original parcel and the seat has not moved.
+    if group['parts'] and group['parts'][0].get('model') == 'park-bench':
+        from park_life import box
+        base, dims = group['bounds']
+        x,z = base[0]+dims[0]/2,base[2]+dims[2]/2
+        return saved == box(x-.32,z-1.08,x+.32,z+1.08,.94)
+    return False
 
 
 class WorldDamage:
@@ -87,6 +103,9 @@ class WorldDamage:
         equipment = (p for p in (world.village.construction or {}).get('colliders', ())
                      if p['id'].startswith('site-equipment:'))
         for part in (*world.frontier_parts, *world.village.park_parts.values(), *equipment):
+            # The power station is fixed scenery, not a destructible prop.
+            if part.get('kind') == 'power':
+                continue
             if part.get('type')=='umbrella':
                 b,d=part['bounds']
                 # This thin projectile-only canopy is deliberately not a
@@ -122,8 +141,7 @@ class WorldDamage:
                 db.execute('ALTER TABLE world_damage ADD COLUMN fracture TEXT')
             for key, hp, bounds, fracture in db.execute('SELECT id,hp,bounds,fracture FROM world_damage'):
                 g = self.groups.get(key)
-                if not g or key in world.building_ruins or (json.loads(bounds) != g['bounds']
-                        and not (key.startswith('base:radar:') and json.loads(bounds)==[[48.25,0,132.25],[5.5,7.7,5.5]])):
+                if not g or key in world.building_ruins or not matching_site(g,json.loads(bounds)):
                     # A different asset pack may relocate a building or park.
                     db.execute('DELETE FROM world_damage WHERE id=?',(key,))
                 elif 0 <= hp < 100:

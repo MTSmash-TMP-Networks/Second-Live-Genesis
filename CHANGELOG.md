@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.29
+
+- Sechs Tevy-Modelle ergänzen die vier Parks. Die vier neuen Bänke haben je zwei Sitzplätze. Pflanzgruppen, Bäume und Picknicktisch teilen sich Geometrien und reagieren auf Schäden und Reparaturen.
+- Alle fünf Bushaltestellen erhalten ein gläsernes Wartehäuschen. Die Anzeigetafeln zeigen die tatsächlichen Halte und das nächste Ziel. Die Warteflächen bleiben frei von Gras. Die Hotelgäste steigen nacheinander ein.
+- Das Kernkraftwerk Küste bekommt eine eigene Hafenzufahrt, einen befahrbaren Vorplatz und ein K auf der Minikarte. Gespeicherte Spielerbauten haben Vorrang. Die Anlage ist eine feste Außenkulisse mit einem auf rund 90 Meter skalierten Kühlturm.
+- Der Build prüft Version, Länge, Dreieckszahl und SHA-256 der zehn neuen Originale. Der Client verwendet dieselben Modellgeometrien über die gesamte Sichtweite.
+- Die Vegetationsmaske erfasst jetzt die gesamte östliche Hafenpromenade einschließlich der Randplatten und des Platzes für bewegte Halmspitzen. Die Betonkante zwischen Straße und Pflaster verdeckt den offenen Höhenversatz.
+- Der Grafiktest prüft alle vier Grasreichweiten, Wildpflanzen, die gerenderte Pflastergeometrie, die Fuge zur Straße und die Grasdichte neben dem Gehweg.
+
 ## 0.17.28
 
 - Polizei und Feuerwehr erhalten neue Wartebänke, Schreibtische, Empfangs- und Schrankmöbel. Die Feuerwehr zeigt zusätzlich Helme, Schutzkleidung, Stiefel und Schlauchrollen. Die feste Einrichtung nutzt pro Wache eine gebündelte Geometrie mit gemeinsam genutzten Oberflächen.

@@ -8,6 +8,36 @@ COAST = json.loads((ENGINE / 'frontier_layout.json').read_text('utf8'))
 SITES = json.loads((ENGINE / 'frontier_sites.json').read_text('utf8'))
 
 
+def power_reserved(bounds):
+    """Pad plus the short graded north bank and the public access lane."""
+    (x, _, z), (w, _, d) = bounds
+    return ((x < -28 and x+w > -144 and z < 230 and z+d > 120) or
+            (x < -72 and x+w > -84 and z < 244 and z+d > 229))
+
+
+def power_site():
+    # One profile for the scene index, local prediction and aircraft.
+    # Close to the ground follow the measured taper. Upper levels use
+    # broader rings to avoid dozens of redundant collision polygons.
+    tower = [[0,34,.8,34,40],[.8,34,7.3,32.8,40],[7.3,32.8,8.1,32.8,40]]
+    for bottom, top, radius in ((8.1,12,32),(12,17,30.4),(17,23,28.5),(23,30,26.6),
+                                (30,37,24.7),(37,45,23),(45,55,21.25),(55,68,20),
+                                (68,75,19.55),(75,84,20),(84,88.3,21.25),(88.3,90.185,21.5)):
+        tower.append([bottom,radius,top,radius,24])
+    dome = [[0,11.5,14.5,11.5,32]]
+    for bottom, top, radius in ((14.5,18,11.3),(18,21,10.4),(21,23,8.7),
+                                (23,24.5,6.8),(24.5,25.5,4.7),(25.5,26,2.4)):
+        dome.append([bottom,radius,top,radius,24])
+    # Local +Z faces the existing northern junction of the harbour road.
+    return dict(bounds=[[-144,0,126],[116,90.185,104]], approach=[[-84,0,229],[12,6,15]],
+                parts=[['cooling-tower',-106,0,162,68,90.185,68],
+                       ['factory-hall',-48,0,154,25.3,12.4,40.7],
+                       ['substation',-48,0,195,31,14.53,21],
+                       ['dome',-112,0,211,23,26,23],
+                       ['office',-89,0,206,14,7,9]],
+                roundProfiles={'cooling-tower':tower,'dome':dome})
+
+
 def interpolate(points, value, column=1):
     for a, b in zip(points, points[1:]):
         if value <= b[0]:
@@ -41,7 +71,7 @@ def solids(frontier):
                     'bounds': [[x-w/2, y, z-d/2], [w, h, d]]}
             # Old saved maps do not yet carry roundProfiles. Resolve the
             # catalogue by name without changing placement or persistent IDs.
-            profiles = SITES.get(key,{}).get('roundProfiles',{})
+            profiles = site.get('roundProfiles', SITES.get(key,{}).get('roundProfiles',{}))
             if name in profiles:
                 part = round_part(part,dict(x=x,z=z,roundBands=profiles[name]))
             yield part

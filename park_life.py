@@ -144,8 +144,10 @@ class ParkLife:
             parts.append(dict(id=ident+':'+name,kind='park-part',bounds=bounds,hp=100,solid=True,**kw))
         for i,dz in enumerate((-1.5,1.5)):
             zz=z+dz
-            part('bench-'+str(i),box(bench-.32,zz-1.08,bench+.32,zz+1.08,.94),
-                 type='sofa',side=-side,furniture=True,theme='park')
+            # Tevy park-bench v1 faces the path along X. Keep both existing
+            # seat IDs and the approach at the midpoint between its arms.
+            part('bench-'+str(i),box(bench-.342,zz-.9,bench+.342,zz+.9,.918),
+                 type='sofa',side=-side,furniture=True,theme='park',model='park-bench')
         # One flower planter on each side of the entrance.
         for k,zz in enumerate((z0+.7,z1-.7)):
             part('planter-'+str(k),box(near+side*.6,zz-.42,near+side*2.7,zz+.42,.45),type='planter')

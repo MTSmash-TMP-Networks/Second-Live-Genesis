@@ -152,6 +152,9 @@ def chair_pose(part,slot=0):
         'toilet':(.065,0.,1.11,.60),
         'bed':(-.28*s[0],.23*s[2] if s[2]>=1.30 else 0.,.94,.76),
     }[kind]
+    if part.get('model')=='park-bench':
+        # 45 cm seat above the 3.75 cm slab, 3 cm below the other park benches.
+        eye,hip=1.14,.63
     return {'id':part['id'],'type':kind,'kind':'lie' if kind=='bed' else 'sit','slot':slot,'capacity':2 if spacing else 1,
             'position':[b[0]+s[0]/2+forward*offset,b[1],b[2]+s[2]/2+(2*slot-1)*spacing],
             'yaw':-forward*math.pi/2,'eye':eye,'hip':hip}
@@ -378,7 +381,7 @@ class FreeWorld:
             # Persist the migrated terrain once; subsequent player builds do
             # not move hills, lakes or trees on a server restart.
             legacy_boxes=[block_bounds(b) for b in self.blocks.values()]
-            self.terrain=coastal_district(load_terrain(db,legacy_boxes).doc,SOUTH)
+            self.terrain=coastal_district(load_terrain(db,legacy_boxes).doc,SOUTH,legacy_boxes)
             fire_reservation=load_reservation(db)
         self.village=Village(self.path,legacy_boxes,self.clock,terrain=self.terrain,native_profiles=self.native_buildings.get('village'))
         self.house_fires={};self.building_ruins={}
@@ -593,9 +596,16 @@ class FreeWorld:
         # must preserve the newer, intersecting hole and the original slope.
         for k,base,_ in self.ground_blasts['vertices']:terrain.heights[k]=base
         vertices={}
+        site=terrain.doc['frontier']['sites'].get('power')
         for _,changes,_ in self._blasts.values():
             for k,drop in changes:
                 if not 0<=k<len(terrain.heights) or not 1<=drop<=78:continue
+                if site:
+                    # Preserve old blast records but keep the new apron flush.
+                    j,i=divmod(k,TERRAIN_N)
+                    x,z=i*TERRAIN_STEP-TERRAIN_HALF,j*TERRAIN_STEP-TERRAIN_HALF
+                    b,s=site['bounds']
+                    if b[0]<=x<=b[0]+s[0] and b[2]<=z<=b[2]+s[2]:continue
                 vertices[k]=max(drop,vertices.get(k,0))
         edits=[]
         for k,drop in vertices.items():
@@ -908,8 +918,21 @@ class FreeWorld:
 
         service = self.traffic.service
         vehicle_keys = ('kind', 'assetModel', 'position', 'publicBus', 'serviceMachine', 'fireEngine')
+        # Send only the selected plots and model hints, never the collision
+        # geometry. The compact and full plans should request the same files.
+        sites = []
+        for row in self.village.rows.values():
+            if row.get('kind') == 'park':
+                hints = [{k: p[k] for k in ('type', 'model') if k in p}
+                         for p in row['colliders']
+                         if p.get('model') == 'park-bench' or p.get('type') in ('rowan', 'picnic-table')]
+                sites.append({'kind': 'park', 'id': row['id'], 'colliders': hints})
+            elif row.get('kind') == 'transit-stop' and row.get('platform', {}).get('shelter'):
+                sites.append({'kind': 'transit-stop', 'platform': {'shelter': True}})
         return {
             'assetPlan': True, 'revision': self.revision,
+            'siteScenery': sites,
+            'powerSite': bool(self.terrain.doc.get('frontier', {}).get('sites', {}).get('power')),
             'terrain': {'harbor': {'models': self.terrain.doc.get('harbor', {}).get('models', [])}},
             'scenery': [{k: row[k] for k in ('kind', 'modelKey', 'bounds') if k in row}
                         for row in self.village.rows.values() if row.get('modelKey') or row.get('kind') == 'beach'],
@@ -2271,6 +2294,8 @@ class FreeWorld:
         need(not self.medical.reserved(b,s),'Stellplatz des Krankenhauses reserviert',409)
         need(not self.police_station or not overlap(b,s,*self.police_station['bounds']),'Gelände der Polizei reserviert',409)
         need(not self.fire_station or not overlap(b,s,*self.fire_station['bounds']),'Gelände der Feuerwehr reserviert',409)
+        if 'power' in self.terrain.doc['frontier']['sites']:
+            need(not frontier.power_reserved((b,s)),'Kraftwerksgelände und Zufahrt freihalten',409)
         need(not any(overlap(b,s,*site['bounds']) for site in self.terrain.doc['frontier']['sites'].values()),
              'Flugplatz und Militärbasis bleiben frei',409)
         approach=self.terrain.doc['frontier']['sites'].get('base',{}).get('approach')

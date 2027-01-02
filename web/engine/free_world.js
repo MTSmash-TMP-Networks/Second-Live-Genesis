@@ -1,3 +1,4 @@
+import {PowerPlantView} from './power_plant.js';
 import {debrisEnvironment,setDebrisWorld,RestingDebris} from './debris_physics.js';
 import {stepFractures} from './structure_fracture.js';
 import {TownGrowthView} from './town_growth.js';
@@ -903,6 +904,9 @@ export class FreeWorldView{
   if((fullWorld||completeWorld)&&this.village.constructionRow)observe('Baustelle',()=>this.village.modelStatus.construction,()=>this.village.modelErrors.construction);
   if(completeWorld){
    const parks=this.village.parks;
+   if(parks.parkReady)promise('Parks und Haltestellen',parks.parkReady.then(()=>{if(parks.parkError)throw parks.parkError;}));
+   const power=this.powerPlant;
+   if(power)promise('Kernkraftwerk',power.ready.then(()=>{if(power.error)throw power.error;}));
    const harbor=this.harbor?.userData.details;if(harbor)promise('Hafenmodelle',harbor.prepare());
    const interiorReady=root=>{const u=root?.userData;if(!u)return;if(u.modelError)throw Error(u.modelError);return u.interiorReady||u.hospitalReady;};
    for(const view of [this.traffic.service,this.traffic.medical]){
@@ -1159,6 +1163,10 @@ export class FreeWorldView{
   this.roadWorks?.clear();
   if(this.terrain!==doc){
    this.coast?.dispose();
+   if(doc.frontier?.sites?.power){
+    this.powerPlant??=new PowerPlantView(this.scene,this.village.forest.snowCover);
+    this.powerPlant.set(doc.frontier.sites.power);
+   }else{this.powerPlant?.dispose();this.powerPlant=null;}
    this.coast=doc.frontier?new CoastView(this.scene,doc,this.aircraftReceivers):null;
    this.harbor?.userData.dispose();
    this.harbor=doc.harbor?buildHarbor(doc.harbor,this.village.forest.snowCover):null;
@@ -2023,6 +2031,7 @@ export class FreeWorldView{
   this.policeStation?.clear();
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
   this.constructionWork.clear();
+  this.powerPlant?.dispose();this.powerPlant=null;
   this.harbor?.userData.dispose();this.harbor=null;
   this.coast?.dispose();this.coast=null;this.traffic.aircraftEffects=null;
   this.fireStation?.clear();

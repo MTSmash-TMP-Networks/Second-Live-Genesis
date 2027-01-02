@@ -284,7 +284,7 @@ export async function normalizeTraffic(root, decode, folderName='vehicles') {
 // Same validated, CSP-safe conversion for the service fleet and buildings.
 export async function normalizeServiceModels(root,decode,folderName='service-models'){
   assert(['service-models','world-models'].includes(folderName),'Invalid model bank');
-  const city=folderName==='world-models',pattern=city?/^(house-a|house-b|shop-a|shop-b|traffic-light|street-lamp|prop-shelf|prop-checkout|prop-chiller|prop-fridge-row|prop-workbench|prop-wheelchair|construction-frame|construction-excavator|construction-fence|construction-cabin|hotel-radiator|hotel-tv-stand|hospital-ward|hospital-theatre|hospital-reception|hospital-corridor|hospital-corridor-doors|hospital-corridor-tee|hospital-stairs)\.glb$/:/^(fuel|workshop|hospital|ambulance|tow-truck)\.glb$/;
+  const city=folderName==='world-models',pattern=city?/^(glass-bus-shelter|power-(?:cooling-tower|factory-hall|substation)|park-(?:rowan|blue-hydrangea|lavender-clump|tulip-cluster|bench|picnic-table)|house-a|house-b|shop-a|shop-b|traffic-light|street-lamp|prop-shelf|prop-checkout|prop-chiller|prop-fridge-row|prop-workbench|prop-wheelchair|construction-frame|construction-excavator|construction-fence|construction-cabin|hotel-radiator|hotel-tv-stand|hospital-ward|hospital-theatre|hospital-reception|hospital-corridor|hospital-corridor-doors|hospital-corridor-tee|hospital-stairs)\.glb$/:/^(fuel|workshop|hospital|ambulance|tow-truck)\.glb$/;
   const folder=path.join(root,folderName),manifestPath=path.join(folder,'manifest.json');
   if(!fs.existsSync(manifestPath))return null;
   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8')),records=[],errors=Array.isArray(manifest.errors)?manifest.errors.slice():[];
@@ -312,6 +312,9 @@ export async function normalizeServiceModels(root,decode,folderName='service-mod
       console.log('Service model ready:',name);
     }catch(e){fs.rmSync(dest,{force:true});fs.rmSync(dest+'.tmp',{force:true});errors.push({model:record.file.replace(/\.glb$/,''),stage:'conversion',error:String(e.message||e).slice(0,240)});console.warn('Optional service model:',record.file,e.message);}
     finally{fs.rmSync(original,{force:true});}
+  }
+  if(city)for(const key of manifest.expected||[]){
+    if(/^(park-|power-|glass-bus-shelter$)/.test(key))assert(records.some(r=>r.file===key+'-png.glb'),'Missing converted site original: '+key);
   }
   manifest.files=records;manifest.compressed_files=verifiedVariants(compressed,records);manifest.errors=errors;manifest.ready=records.length;manifest.format=folderName+'-v1';
   console.log(folderName+' ready:',records.length,'/',(manifest.expected||[]).length||(city?25:5));
