@@ -13,7 +13,7 @@ export function withTownStreets(base,townGrowth,parking){
  for(const site of townGrowth||EMPTY)for(let i=0;i<site.roadCount;i++){
   const r=site.roads[i],p=prior?.[base.length+count];
   count++;
-  if(!p?.town||r.x!==p.x||r.z!==p.z||r.w!==p.w||r.d!==p.d)same=false;
+  if(!p?.town||r.x!==p.x||r.z!==p.z||r.w!==p.w||r.d!==p.d||r.joinZ!==p.joinZ)same=false;
  }
  // The server supplies cardinal, world-aligned footprints. Use the same
  // rectangles for the pavement, both prediction paths and vegetation.
@@ -26,8 +26,8 @@ export function withTownStreets(base,townGrowth,parking){
  if(same&&prior.length===base.length+count)return prior;
  const rows=base.slice();
  for(const site of townGrowth||EMPTY)for(let i=0;i<site.roadCount;i++){
-  const {x,z,w,d}=site.roads[i];
-  rows.push({x,z,w,d,kind:'street',town:true});
+  const {x,z,w,d,joinZ}=site.roads[i];
+  rows.push({x,z,w,d,kind:'street',town:true,...(joinZ==null?{}:{joinZ})});
  }
  for(const bay of parking||EMPTY){
   const [[x,,z],[w,,d]]=bay.bounds;
@@ -54,7 +54,8 @@ class Panels{
   for(let j=0;j<=m;j++)for(let i=0;i<=n;i++){
    const x=x0+(x1-x0)*i/n,z=z0+(z1-z0)*j/m,k=this.pos.length/3;
    const shade=typeof tint==='function'?tint(x,z):tint;
-   this.pos.push(x,(level??lift(x,z))+y,z);this.uv.push(x/5,-z/5);
+   const base=typeof level==='function'?level(x,z):level??lift(x,z);
+   this.pos.push(x,base+y,z);this.uv.push(x/5,-z/5);
    if(Array.isArray(shade))this.colors.push(...shade);
    else this.colors.push(shade,shade,shade);
    if(i<n&&j<m)this.indices.push(k,k+n+1,k+1,k+1,k+n+1,k+n+2);
@@ -91,7 +92,7 @@ function edge(trim,paint,horizontal,a,b,line,sign){
  }
 }
 
-// Share the existing three street batches even in the original village.
+// Share the three finish batches across all the parking spaces.
 // Paint in bay-local coordinates so the P faces the approaching driver.
 function parkingBay(bay,asphalt,trim,paint){
  const {x,z,w,d,yaw}=bay,c=Math.round(Math.cos(yaw)),s=Math.round(Math.sin(yaw));
@@ -133,55 +134,94 @@ function streetBatches(rows){
   const r=roads[at(x,z)];
   if(!r||(Math.abs(x-MAIN_X)<3&&z<9))continue;
   const horizontal=r.w>=r.d;
+  // Tuck new spurs under the existing asphalt (.085) but above its
+  // shoulder (.074). Do not stripe or kerb across the traffic lanes.
+  const join=r.joinZ;
+  const grade=join==null?null:(px,pz)=>lift(px,pz)-.006*THREE.MathUtils.clamp((6-Math.abs(pz-join))/2,0,1);
   asphalt.panel(x0,x1,z0,z1,0,(px,pz)=>{
    const cross=Math.abs(horizontal?pz-r.z:px-r.x),track=Math.abs(cross-1.26)-.75;
    return 1-.17*Math.exp(-track*track*23)-.3*Math.exp(-Math.abs(cross-2.6)*7);
-  });
+  },grade);
   for(const sign of [-1,1]){
    const X=sign<0?x0:x1,Z=sign<0?z0:z1;
-   if(at(x,Z+sign*.001)<0)edge(trim,paint,true,x0,x1,Z,sign);
+   if((join==null||Math.abs(Z-join)>4.8)&&at(x,Z+sign*.001)<0)edge(trim,paint,true,x0,x1,Z,sign);
    if(Math.abs(X-MAIN_X)===3&&z<9){
     // Give way at the main road, marking only the outgoing lane.
     const u=X-sign*.42,v=X-sign*.70;
     paint.panel(Math.min(u,v),Math.max(u,v),sign>0?z+.06:z0+.34,sign>0?z1-.34:z-.06,.005,.99);
-   }else if(at(X+sign*.001,z)<0)edge(trim,paint,false,z0,z1,X,sign);
+   }else if(at(X+sign*.001,z)<0){
+    const a=join!=null&&z>join?Math.max(z0,join+4.8):z0;
+    const b=join!=null&&z<join?Math.min(z1,join-4.8):z1;
+    if(b>a)edge(trim,paint,false,a,b,X,sign);
+   }
   }
  }
  return [asphalt,trim,paint];
 }
 
+// Only adjoining street segments affect each other's curbs. Keep unrelated
+// districts and parking meshes intact when the crew paves another section.
+function districts(rows){
+ const streets=[],parking=[];
+ const touches=(r,s)=>Math.abs(r.x-s.x)<(r.w+s.w)/2+.001&&Math.abs(r.z-s.z)<(r.d+s.d)/2+.001;
+ for(const r of rows){
+  if(r.garage)continue;
+  if(r.kind==='parking'){parking.push(r);continue;}
+  const group=[r];
+  for(let i=streets.length-1;i>=0;i--){
+   if(!streets[i].some(s=>touches(r,s)))continue;
+   group.push(...streets[i]);streets.splice(i,1);
+  }
+  streets.push(group);
+ }
+ if(parking.length)streets.push(parking);
+ return streets;
+}
+
 export class TownStreets{
  constructor(scene){
-  this.scene=scene;this.base=[];this.rows=this.base;this.grades=[];this.snow={value:0};
+  this.scene=scene;this.base=[];this.rows=this.base;this.grades=[];this.snow={value:0};this.batches=new Map();
  }
  sync(townGrowth,parking){
   const rows=withTownStreets(this.base,townGrowth,parking);
   if(this.rows===rows)return;
-  this.release();this.rows=rows;
-  if(!rows.length)return;
-  const root=this.root=new THREE.Group();
-  root.name='Residential streets';
-  const finishes=[this.asphalt=streetMaterial(),new THREE.MeshStandardMaterial({roughness:.89}),roadPaint()];
-  const panels=streetBatches(rows.filter(r=>!r.garage));
-  for(let i=0;i<panels.length;i++){
-   const material=finishes[i],batch=panels[i];
-   if(!batch.indices.length){material.dispose();continue;}
-   material.vertexColors=true;snowSurface(material,this.snow,i===0?'street':'ground');
-   const geometry=batch.finish(),mesh=new THREE.Mesh(geometry,material);
-   mesh.receiveShadow=true;mesh.userData.noImpact=i!==0;
-   root.add(mesh);this.grades.push(new RoadGrade(geometry));
+  this.rows=rows;
+  if(!rows.length){this.release();return;}
+  if(!this.root){
+   this.root=new THREE.Group();this.root.name='Residential streets';this.scene.add(this.root);
+   this.finishes=[this.asphalt=streetMaterial(),new THREE.MeshStandardMaterial({roughness:.89}),roadPaint()];
+   this.finishes.forEach((m,i)=>{m.vertexColors=true;snowSurface(m,this.snow,i===0?'street':'ground');});
   }
+  const remaining=this.batches,fresh=[];
+  this.batches=new Map();this.grades.length=0;
+  for(const district of districts(rows)){
+   const key=JSON.stringify(district);
+   let group=remaining.get(key);
+   if(group)remaining.delete(key);
+   else{
+    group=[];
+    streetBatches(district).forEach((panel,i)=>{
+     if(!panel.indices.length)return;
+     const geometry=panel.finish(),mesh=new THREE.Mesh(geometry,this.finishes[i]);
+     mesh.receiveShadow=true;mesh.userData.noImpact=i!==0;
+     const grade=new RoadGrade(geometry);
+     this.root.add(mesh);group.push({mesh,grade});fresh.push(grade);
+    });
+   }
+   this.batches.set(key,group);
+   for(const {grade} of group)this.grades.push(grade);
+  }
+  for(const group of remaining.values())for(const {mesh} of group){mesh.removeFromParent();mesh.geometry.dispose();}
   // The chosen sites are flat. On a stage change sample only pre-existing
   // edits under the new meshes, preserving damage during construction.
   if(this.doc){
    const heights=this.doc.heights,n=2*this.doc.half/this.doc.step+1;
    const changed=new Set();
-   for(const grade of this.grades)for(const k of grade.cells.keys()){
+   for(const grade of fresh)for(const k of grade.cells.keys()){
     if(heights[k]||heights[k+1]||heights[k+n]||heights[k+n+1])changed.add(k);
    }
-   if(changed.size)this.setTerrain(this.doc,changed);
+   if(changed.size)for(const grade of fresh)grade.update(this.doc,changed);
   }
-  this.scene.add(root);
  }
  setTerrain(doc,changed=null){
   this.doc=doc;
@@ -199,7 +239,9 @@ export class TownStreets{
  release(){
   if(!this.root)return;
   this.root.removeFromParent();
-  for(const mesh of this.root.children){mesh.geometry.dispose();mesh.material.dispose();}
+  for(const mesh of this.root.children)mesh.geometry.dispose();
+  for(const material of this.finishes)material.dispose();
+  this.batches.clear();this.finishes=null;
   this.grades.length=0;this.root=null;this.asphalt=null;
  }
  clear(){this.release();this.rows=this.base;this.doc=null;}

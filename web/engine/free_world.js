@@ -1,6 +1,7 @@
 import {PowerPlantView} from './power_plant.js';
 import {debrisEnvironment,setDebrisWorld,RestingDebris} from './debris_physics.js';
 import {stepFractures} from './structure_fracture.js';
+import {HomeExtensions} from './home_extensions.js';
 import {TownGrowthView} from './town_growth.js';
 import {ConstructionWorkView} from './construction_work.js';
 import {TownStreets,withTownStreets} from './town_streets.js';
@@ -905,6 +906,10 @@ export class FreeWorldView{
   if(completeWorld){
    const parks=this.village.parks;
    if(parks.parkReady)promise('Parks und Haltestellen',parks.parkReady.then(()=>{if(parks.parkError)throw parks.parkError;}));
+   // Prepare future rooms on full entry. An empty hotel preview needs no models.
+   if(this.hasAnnexPlan&&!this.annexes)this.annexes=new HomeExtensions(this.scene,this.village.forest.snowCover);
+   const annexes=this.annexes;
+   if(annexes)promise('Wohnanbauten',annexes.ready.then(()=>{if(annexes.error)throw annexes.error;}));
    const power=this.powerPlant;
    if(power)promise('Kernkraftwerk',power.ready.then(()=>{if(power.error)throw power.error;}));
    const harbor=this.harbor?.userData.details;if(harbor)promise('Hafenmodelle',harbor.prepare());
@@ -1152,7 +1157,12 @@ export class FreeWorldView{
   this.constructionWork.sync({...state,origin:site.bounds[0],bounds:site.bounds,
    parts:intact?site.workParts:[],equipment:site.equipment,active:intact&&state.active});
  }
- syncTownGrowth(rows,roads,parking){
+ syncTownGrowth(rows,roads,parking,annexes){
+  if(annexes)this.hasAnnexPlan=true;
+  if(annexes&&(annexes.length||this.annexes)){
+   this.annexes??=new HomeExtensions(this.scene,this.village.forest.snowCover);
+   this.annexes.sync(annexes);
+  }
   this.nature.updateTrails(rows);
   this.townGrowth.sync(rows);
   this.townStreets.sync(rows,parking);
@@ -1305,6 +1315,7 @@ export class FreeWorldView{
    this.coast.sites.userData.animate(now/1000);
   }
   this.townGrowth.update(player,now,view.radius,weather);
+  if(player)this.annexes?.update(player,view.radius);
   this.constructionWork.update(player,now,view.radius,weather);
   this.townStreets.update(player,now,view.radius,weather);
   this.nature.update(now,s.day,weather,horizon,d,player);
@@ -1448,13 +1459,14 @@ export class FreeWorldView{
    for(const passenger of [false,true]){
     // Officers change seats after a casualty, so track their actual NPC
     // slots. A police driver is never a player's vehicle lease.
-    const before=passenger?old?.passengerSlot:old?.driverSlot??old?.patrolDriverSlot;
-    const after=passenger?row.passengerSlot:row.driverSlot??row.patrolDriverSlot;
+    const before=passenger?old?.passengerSlot:old?.driverSlot??old?.patrolDriverSlot??old?.carpoolDriverSlot;
+    const after=passenger?row.passengerSlot:row.driverSlot??row.patrolDriverSlot??row.carpoolDriverSlot;
     if(before===after||!old&&passenger)continue;
     const entering=after!=null,slot=entering?after:before;
     const occupied=entering?row:old,custodySide=passenger&&occupied.custodySide;
     const officer=slot<0&&occupied.police&&!custodySide;
-    if(slot==null||slot===local||slot<0&&!custodySide&&!officer)continue;
+    const commute=slot<0&&occupied.carpoolDriverSlot!=null;
+    if(slot==null||slot===local||slot<0&&!custodySide&&!officer&&!commute)continue;
     const takeover=entering&&!passenger?row.takeover:null;
     let actor=entering&&this.peers.get(slot),p=actor?.target;
     if(!p&&takeover?.outside&&row.avatar){
@@ -1467,7 +1479,7 @@ export class FreeWorldView{
     const remote=this.remoteCabins??=new Map();
     if(remote.has(slot))endRemoteTransfer(remote.get(slot));
     remote.set(slot,{id:row.id,entering,slot,passenger,custodySide,start:now-(takeover?.age||0)*1000,actor,outside,takeover,
-      side:takeover?.side??(officer?(passenger?1:-1):null),duration:takeover?takeover.duration*1000:officer?(entering?880:680):1080});
+      side:takeover?.side??(officer||commute?(passenger?1:-1):null),duration:takeover?takeover.duration*1000:officer||commute?(entering?880:680):1080});
     if(actor){this.npcGait?.invalidate(actor.g);this.peers.delete(slot);}
    }
   }
@@ -2029,6 +2041,7 @@ export class FreeWorldView{
   this.vegetationObstacleKey=null;
   this.weather.clear();this.traffic.weather=this.weather.state;this.weather.terrain=null;this.terrain=null;this.traffic.terrain=null;this.nature.clear();this.traffic.clear();this.village.setConstruction(null);this.village.roads.setStreetObjects([]);
   this.policeStation?.clear();
+  this.annexes?.dispose();this.annexes=null;this.hasAnnexPlan=false;
   this.townGrowth.clear();this.townStreets.clear();this.nature.townLots=null;
   this.constructionWork.clear();
   this.powerPlant?.dispose();this.powerPlant=null;

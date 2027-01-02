@@ -609,3 +609,17 @@ body:has(#police-case[data-phase="arrest"]:not([hidden])) :is(#touch,#cross,#int
 /* Keep human/NPC counts inside the clock card on narrow displays. */
 #tactical-round{max-width:230px;white-space:normal;overflow-wrap:anywhere;line-height:1.35}
 @media(max-width:600px){#tactical-round{max-width:124px}}
+
+/* Live neighbourhood directory on the in-game phone */
+#phone .sl-app-icon.town{background:linear-gradient(145deg,#368477,#15504e);color:#fff}
+#phone-page-town .town-counts{display:grid;grid-template-columns:repeat(3,1fr);margin:18px 0;padding:14px 0;border-block:1px solid #ffffff29}
+.town-counts div{display:flex;flex-direction:column-reverse;align-items:center}
+.town-counts div+div{border-left:1px solid #ffffff29}
+.town-counts dt,#town-families small{font-size:12px;color:var(--sl-muted)}
+.town-counts dd{margin:0 0 4px;font-size:23px;font-weight:650;font-variant-numeric:tabular-nums}
+#town-news{font-size:14px;line-height:1.45;color:#abe7d4}
+#town-heading{margin:22px 0 6px;font-size:16px}
+#town-families details{padding:12px 0;border-bottom:1px solid #ffffff20;font-size:14px}
+#town-families summary{cursor:pointer;font-weight:600}
+#town-families summary span{float:right;color:var(--sl-muted);font-weight:400;font-variant-numeric:tabular-nums}
+#town-families p{font-size:13px;line-height:1.5;margin:10px 0 5px}

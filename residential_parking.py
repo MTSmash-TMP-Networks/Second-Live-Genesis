@@ -13,15 +13,19 @@ def _bay(key, x, y, z, yaw, *, house=None, slot=None, length=6.):
     return row
 
 
-def growth_bay(key):
+def growth_bay(key, plot=None):
     """Reserve this footprint while clearing the lot, before handing it over."""
     from town_growth import LOTS
-    front, z, lane, *_ = LOTS[key]
+    front, z, lane, *_ = plot or LOTS[key]
     side = 1 if front < lane else -1
     curb = lane-side*2.6
     # The front garden extends five metres either side of its centre.
     # Enter the short final lot past its garden to keep the junction clear.
     center = z-6.5 if z-8. >= 8.6 else z+6.5
+    if plot:
+        # New lanes may run either north or south. Put the bay on the
+        # arrival side of the garden and leave the lane tip free to grow.
+        center = z-math.copysign(6.5,plot[4]-z)
     return _bay(key, (front+curb)/2, 0., center, side*math.pi/2,
                 house=key, length=abs(curb-front))
 
@@ -56,5 +60,5 @@ def residential_bays(world):
         rows.append(row)
     for key, project in world.growth.projects.items():
         if project['phase'] in ('garden', 'done'):
-            rows.append(growth_bay(key))
+            rows.append(growth_bay(key, project.get('plot')))
     return rows

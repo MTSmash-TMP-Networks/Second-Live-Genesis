@@ -1,12 +1,12 @@
-import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.29';
-import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.29';
-import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.29';
-import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.29';
+import {assetTransferMonitor,avatarPreparationStats} from './engine/renderer.bundle.js?v=0.17.30';
+import {TacticalArena,tacticalDoorAt} from './engine/renderer.bundle.js?v=0.17.30';
+import {EXTRA_WEAPONS,PACK_WEAPONS,isAutomaticWeapon,weaponSoundVariant,startupHealth,startupError} from './engine/renderer.bundle.js?v=0.17.30';
+import { RoomRenderer, RoomPhysics, HOTEL_LAYOUT, DECOR, curtainBounds, LOBBY_LAYOUT, lobbyDoor, lobbyWalkable, lobbyDoorAt, hotelOpenings, CHARACTER_OPTIONS, DEFAULT_CHARACTER, normalizeCharacter, WALLS, REMOVED, cellBox, solidRuns, solidContains, solidRay, floorSupported, nearestCell, PORTAL_SIDES, FREE_LAYOUT, FreeWorldView, frontierSolids, splitSolids, harborSolids, HARBOR_HOTEL, aircraftBlocks, policeStationSolids, fireStationSolids, freeBounds, freeRay, freePlacement, freeModelPlacement, freeBlocked, freeGround, freeExitAt, freeSecretDoorAt, freeWorldDoorAt, villageParts, villageColliders, terrainHeight, terrainWater, vehicleBlocked, vehicleInReach, nearestVehicle, vehicleCameraPose, vehicleOrbitPose, freeNearbyObstacles, bindSceneIndex, updateTreeSlots, WorldPerformance, drivingWorldProfile, modelTextureStats } from './engine/renderer.bundle.js?v=0.17.30';
 import { GameAudio } from './audio.js';
 import { assetCacheMessage,assetStorageState,requestPersistentAssetStorage } from './asset-cache.js';
 import { WorldTransport } from './free-world-transport.js';
 import { restoreWorldGeometry } from './world-sync.js';
-import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.29';
+import { WorldPreloader, WorldLoadingOverlay, foregroundPreloadOptions, foregroundGraphicsOptions, worldAssetNeeds, boundsDistance, nextPaint, checkAbort, abortError, backgroundAllowed, fetchWorldPreparation, fetchHotelPreview } from './world-preload.js?v=0.17.30';
 const worldTransport=new WorldTransport();
 const audio=new GameAudio();
 const $=id=>document.getElementById(id), canvas=$('world');
@@ -203,6 +203,7 @@ function updatePerformanceHud(now,jsMs){
   })(),
   'Auflösung: '+(stats.width??0)+' × '+(stats.height??0),
   'Draw Calls: '+(stats.calls??0).toLocaleString('de-DE')+' | Dreiecke: '+(stats.triangles??0).toLocaleString('de-DE'),
+  ...(freeState.population?['Stadtleben · '+freeState.population.residents+' Einwohner · '+freeState.population.households+' Haushalte · '+freeState.population.births+' Geburten · '+freeState.population.homes+' Häuser · '+(freeState.cityLife?.carpools||0)+' Fahrgemeinschaften']:[]),
   'NPC/Spieler: '+activePeers+'/'+peers.length+' | Echtmodell: '+countStatus('ready')+' | Lädt: '+countStatus('loading'),
   'Distanz/Wartend: '+visiblePeers.filter(a=>!a.g.userData.realisticStatus).length+' | Ladefehler (alle): '+failed.length,
   ...visiblePeers.filter(a=>a.g.userData.realisticStatus==='loading').slice(0,3).map(a=>{
@@ -892,9 +893,10 @@ function applyRoomPreview(result){
  if(Array.isArray(result.blocks)){s.blocks=result.blocks;freeView.setBlocks(s.blocks,result.revision,loadFreeTexture,loadFreeModel);}
  if(Array.isArray(result.scenery)){s.scenery=result.scenery;s.roads=result.villageRoads||[];freeView.village.set(s.scenery,s.roads);}
  if(Array.isArray(result.townGrowth))s.townGrowth=result.townGrowth;
+ if(Array.isArray(result.annexes))s.annexes=result.annexes;
  if(Array.isArray(result.residentialParking))s.residentialParking=result.residentialParking;
- if(result.townGrowth||result.residentialParking||s.townGrowth&&result.villageRoads){
-  s.townRoads=freeView.syncTownGrowth(s.townGrowth||[],s.roads,s.residentialParking);
+ if(result.townGrowth||result.annexes||result.residentialParking||s.townGrowth&&result.villageRoads){
+  s.townRoads=freeView.syncTownGrowth(s.townGrowth||[],s.roads,s.residentialParking,s.annexes);
  }
  if(result.constructionWork||result.scenery)freeView.syncConstructionWork(result.constructionWork);
  if(Object.hasOwn(result,'serviceStation'))s.station=result.serviceStation;
@@ -902,7 +904,7 @@ function applyRoomPreview(result){
  if(result.terrain){s.police=result.terrain.policeStation;s.fireStation=result.terrain.fireStation;}
  if(Array.isArray(result.blocks)||Array.isArray(result.scenery)||result.residentialParking){
   const rows=s.blocks.concat(s.scenery,s.station?[s.station]:[],s.hospital?[s.hospital]:[],s.police?[s.police]:[],s.fireStation?[s.fireStation]:[],s.station?.taxiParking?[s.station.taxiParking]:[]);
-  freeView.setVegetationObstacles(rows.concat(s.townGrowth||[]),s.townRoads||s.roads);freeView.setWeatherObstacles([]);
+  freeView.setVegetationObstacles(rows.concat(s.townGrowth||[],s.annexes||[]),s.townRoads||s.roads);freeView.setWeatherObstacles([]);
  }
  if(result.terrain)freeView.setTerrain(result.terrain,result.terrainVisual);
  freeView.policeStation?.syncLocks(result.cellLocks);
@@ -1344,11 +1346,11 @@ $('character-save').onclick=async()=>{if(accountBusy||!studioOpen)return;void au
 $('edit-character').onclick=()=>{if(lobbyState||freeState){$('notice').textContent='Bitte zuerst in dein Zimmer zurückkehren.';return;}openStudio(true);};
 $('account-logout').onclick=async()=>{if(accountBusy||!confirm('Vom Spiel abmelden? Dein Zimmer und Charakter bleiben gespeichert.'))return;accountBusy=true;try{await api('/api/account',{action:'logout'});location.reload();}catch(e){$('notice').textContent=e.message;accountBusy=false;}};
 $('start').onclick=()=>enterGame();
-const phonePages={welcome:'welcome',character:'character-editor',home:'phone-page-home',world:'phone-page-world',settings:'phone-page-settings',models:'phone-page-models',inventory:'arsenal',free:'phone-page-free',flashlight:'phone-page-flashlight',sms:'phone-page-sms'};
+const phonePages={welcome:'welcome',character:'character-editor',home:'phone-page-home',world:'phone-page-world',settings:'phone-page-settings',models:'phone-page-models',inventory:'arsenal',free:'phone-page-free',flashlight:'phone-page-flashlight',sms:'phone-page-sms',town:'phone-page-town'};
 function allowedPhonePage(page,playing,editing){
  if(editing)return 'character';
  if(!playing)return 'welcome';
- return ['home','world','settings','models','inventory','free','flashlight','sms'].includes(page)?page:'home';
+ return ['home','world','settings','models','inventory','free','flashlight','sms','town'].includes(page)?page:'home';
 }
 let assetCacheBusy=false,assetCacheReady=false,assetPersistence=null;
 const formatAssetBytes=n=>Number.isFinite(n)?(n>=1024**3?(n/1024**3).toLocaleString('de-DE',{maximumFractionDigits:2})+' GiB':(n/1024**2).toLocaleString('de-DE',{maximumFractionDigits:1})+' MiB'):'–';
@@ -1394,8 +1396,57 @@ $('asset-storage-persist').onclick=async()=>{
  try{renderAssetPersistence(await requestPersistentAssetStorage());}
  finally{assetCacheBusy=false;renderAssetCacheControls();}
 };
+const townPhases={clear:'Rodung',road:'Straßenbau',foundation:'Fundament',frame:'Rohbau',garden:'Garten',base:'Bodenplatte',walls:'Wände',roof:'Dach'};
+function refreshNeighbourhood(){
+ const s=freeState,p=s?.population;
+ if(!p)return;
+ const lots=s.townGrowth||[],annexes=s.annexes||[],active=lots.find(l=>l.phase!=='done'),extension=annexes.find(l=>l.phase!=='done');
+ $('town-residents').textContent=p.residents;
+ $('town-homes').textContent=p.homes;
+ $('town-children').textContent=p.children;
+ $('town-news').textContent=p.lastEvent||'Die ersten Familien haben ihre Häuser bezogen.';
+ const work=active||extension;
+ $('town-work').textContent=work?(active?'Neubau':'Wohnanbau')+' · '+townPhases[work.phase]:'Keine aktive Baustelle';
+ const finished=annexes.filter(a=>a.phase==='done').length,rides=s.cityLife?.carpools||0;
+ const space=p.demand?('Wohnbedarf für '+p.demand+(p.demand===1?' Haushalt':' Haushalte')):'Wohnbedarf gedeckt';
+ const riding=rides===1?'1 Fahrgemeinschaft unterwegs':rides+' Fahrgemeinschaften unterwegs';
+ $('town-stats').textContent=space+' · '+finished+(finished===1?' Anbau':' Anbauten')+' · '+riding;
+ $('town-heading').textContent='Haushalte ('+p.households+')';
+ const list=$('town-families'),open=new Set([...list.querySelectorAll('details[open]')].map(e=>e.dataset.home));
+ const positions=new Map((s.scenery||[]).filter(row=>row.kind==='house').map(row=>[row.id,row.bounds]));
+ const meters=home=>{
+  const bounds=positions.get(home);
+  if(!bounds)return null;
+  const [[x,,z],[w,,d]]=bounds;
+  return Math.round(Math.hypot(x+w/2-player.x,z+d/2-player.z));
+ };
+ const addresses=p.families.map(f=>({...f,distance:meters(f.home)})).sort((a,b)=>(a.distance??Infinity)-(b.distance??Infinity));
+ const signature=JSON.stringify(addresses);
+ if(list.townSignature===signature)return;
+ list.townSignature=signature;
+ const fragment=document.createDocumentFragment();
+ for(const family of addresses){
+  const row=document.createElement('details'),head=document.createElement('summary'),distance=document.createElement('span');
+  row.dataset.home=family.home;row.open=open.has(family.home);
+  head.textContent=family.name;
+  distance.textContent=family.distance===null?'':family.distance+' m';
+  head.append(distance);row.append(head);
+  const people=document.createElement('p'),rooms=document.createElement('small');
+  people.textContent=family.members.map((name,i)=>{
+   const child=i-family.members.length+family.children.length;
+   return name+(child>=0?' ('+family.stages[child]+')':'');
+  }).join(' · ');
+  rooms.textContent=family.members.length+' von '+family.capacity+' Plätzen belegt'+(family.capacity>3?' · Anbau':'');
+  row.append(people,rooms);fragment.append(row);
+ }
+ list.replaceChildren(fragment);
+}
 function showPhonePage(page){
  page=allowedPhonePage(page,started,studioOpen);
+ $('phone-app-town').hidden=!freeState?.population;
+ if(page==='town'){
+  if(freeState?.population)refreshNeighbourhood();else page='home';
+ }
  if(page==='inventory'){
   $('unarmed-help').textContent=mobile?'Mit freien Händen kannst du Schlag und Tritt antippen.':'Schlag mit Linksklick oder J · Tritt mit Rechtsklick oder K';
   $('equip-none').textContent=freeState?'Unbewaffnet · 0':'Ablegen / Auswahl abbrechen · 0';
@@ -1408,7 +1459,7 @@ function showPhonePage(page){
   }
  }
  for(const [key,id] of Object.entries(phonePages))$(id).hidden=key!==page;
- $('phone').hidden=false;$('phone').dataset.page=page;$('phone-nav-title').textContent=({welcome:'',character:'',home:'',world:'Welt',settings:'Einstellungen',models:'3D-Modelle',inventory:'Inventar',free:'Free World',flashlight:'Licht',sms:'SMS'})[page]||'';
+ $('phone').hidden=false;$('phone').dataset.page=page;$('phone-nav-title').textContent=({welcome:'',character:'',home:'',world:'Welt',settings:'Einstellungen',models:'3D-Modelle',inventory:'Inventar',free:'Free World',flashlight:'Licht',sms:'SMS',town:'Stadtleben'})[page]||'';
  $('closephone').hidden=!started||studioOpen;$('phone-home').hidden=!started||studioOpen;
  if(page==='settings'||page==='welcome')$(page==='settings'?'settings-graphics':'login-graphics').append($('phone-graphics'));
  if(page==='settings')void refreshAssetStorage();
@@ -1486,6 +1537,7 @@ async function smsPoll(){
   if(messages.length)await smsRequest('read',{slot,through:messages[messages.length-1].id});
  }
 }
+$('phone-app-town').onclick=()=>showPhonePage('town');
 $('phone-app-sms').onclick=()=>showPhonePage('sms');
 $('sms-contact').onchange=()=>{renderSms();void smsPoll();};
 $('sms-text').oninput=renderSms;
@@ -1912,6 +1964,7 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  }
  const snapshotStart=performance.now();
  if(result.cityLife)s.cityLife=result.cityLife;
+ if(result.population)s.population=result.population;
  const freshPosition=!Number.isFinite(result.positionSyncTime)||result.positionSyncTime>=(s.lastPositionSyncTime??-Infinity);
  if(Number.isFinite(result.positionSyncTime)&&freshPosition&&(!observing||result.corrected))s.lastPositionSyncTime=result.positionSyncTime;
  const corrected=result.corrected&&freshPosition;
@@ -2019,9 +2072,10 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
  if(Number.isSafeInteger(result.revision))s.revision=result.revision;
  if(Array.isArray(result.villageRoads))s.villageRoads=result.villageRoads;
  if(Array.isArray(result.townGrowth))s.townGrowth=result.townGrowth;
+ if(Array.isArray(result.annexes))s.annexes=result.annexes;
  if(Array.isArray(result.residentialParking))s.residentialParking=result.residentialParking;
- if(result.townGrowth||result.residentialParking||s.townGrowth&&result.villageRoads){
-  s.townRoads=freeView.syncTownGrowth(s.townGrowth||[],s.villageRoads,s.residentialParking);
+ if(result.townGrowth||result.annexes||result.residentialParking||s.townGrowth&&result.villageRoads){
+  s.townRoads=freeView.syncTownGrowth(s.townGrowth||[],s.villageRoads,s.residentialParking,s.annexes);
  }
  if(result.treeUpdates)applyTreeUpdates(s,result.treeUpdates);
  if(Array.isArray(result.scenery))s.scenery=result.scenery;
@@ -2048,9 +2102,9 @@ function applyFreeSnapshot(s,result,initial=false,observing=false){
   // A cosmetic impact does not invalidate the rain/roof spatial cache.
   if(!s.collisionPacket||s.weatherCollisionPacket!==s.collisionPacket){freeView.setWeatherObstacles(s.obstacles);s.weatherCollisionPacket=s.collisionPacket;}
  }
- if(result.townGrowth||result.residentialParking||result.scenery||result.blocks||result.sceneCollision||!s.vegetationReady){
+ if(result.townGrowth||result.annexes||result.residentialParking||result.scenery||result.blocks||result.sceneCollision||!s.vegetationReady){
   s.vegetationReady=true;
-  freeView.setVegetationObstacles(s.blocks.concat(s.townGrowth||[],s.scenery||[],s.serviceStation?[s.serviceStation]:[],s.hospital?[s.hospital]:[],s.terrain?.policeStation?[s.terrain.policeStation]:[],s.terrain?.fireStation?[s.terrain.fireStation]:[],s.serviceStation?.taxiParking?[s.serviceStation.taxiParking]:[]),s.townRoads||s.villageRoads||[]);
+  freeView.setVegetationObstacles(s.blocks.concat(s.townGrowth||[],s.annexes||[],s.scenery||[],s.serviceStation?[s.serviceStation]:[],s.hospital?[s.hospital]:[],s.terrain?.policeStation?[s.terrain.policeStation]:[],s.terrain?.fireStation?[s.terrain.fireStation]:[],s.serviceStation?.taxiParking?[s.serviceStation.taxiParking]:[]),s.townRoads||s.villageRoads||[]);
  }
  // Set obstacles before terrain: vegetation is generated once on entry.
  syncFreeTerrain(s,result,terrain);
@@ -2262,8 +2316,8 @@ function prepareWorldView(snapshot,needs){
  if(snapshot.constructionWork)freeView.syncConstructionWork(snapshot.constructionWork);
  const obstacles=blocks.concat(scenery,snapshot.serviceStation?[snapshot.serviceStation]:[],snapshot.hospital?[snapshot.hospital]:[],snapshot.terrain?.policeStation?[snapshot.terrain.policeStation]:[],snapshot.terrain?.fireStation?[snapshot.terrain.fireStation]:[],snapshot.serviceStation?.taxiParking?[snapshot.serviceStation.taxiParking]:[]);
  const streets=snapshot.townGrowth||snapshot.residentialParking?
-  freeView.syncTownGrowth(snapshot.townGrowth||[],snapshot.villageRoads,snapshot.residentialParking):snapshot.villageRoads;
- freeView.setVegetationObstacles(obstacles.concat(snapshot.townGrowth||[]),streets||[]);freeView.setWeatherObstacles([]);
+  freeView.syncTownGrowth(snapshot.townGrowth||[],snapshot.villageRoads,snapshot.residentialParking,snapshot.annexes):snapshot.villageRoads;
+ freeView.setVegetationObstacles(obstacles.concat(snapshot.townGrowth||[],snapshot.annexes||[]),streets||[]);freeView.setWeatherObstacles([]);
  syncFreeTerrain(worldPreparation,snapshot,selectFreeTerrain(snapshot));
  freeView.policeStation?.syncLocks(snapshot.cellLocks);
  freeView.roadWorks?.sync(snapshot.maintenance,freeView.blastSerial);
@@ -3111,6 +3165,13 @@ function updateFreeUI(){
   }
  }
  for(const park of s.parkRows||[]){const [[x,,z],[w,,d]]=park.bounds;const dist=Math.hypot(player.x-x-w/2,player.z-z-d/2);if(dist<closestDistance){closestDistance=dist;closest=park.label;}}
+ for(const lot of [...(s.townGrowth||[]),...(s.annexes||[])]){
+  const [[x,,z],[w,,d]]=lot.bounds,dist=Math.hypot(player.x-x-w/2,player.z-z-d/2);
+  if(dist>=closestDistance)continue;
+  const family=s.population?.families.find(f=>f.home===(lot.home||lot.id));
+  const name=family?'Familie '+family.name:'Wohnhaus';
+  closest=lot.phase==='done'?name:(lot.home?'Anbau':'Neubau')+' · '+townPhases[lot.phase];closestDistance=dist;
+ }
  s.nearShop=closest;
  const cityTitle=[s.cityLife?.weekday,...hoursText].filter(Boolean).join(' · ');
  if($('free-time').title!==cityTitle)$('free-time').title=cityTitle;
@@ -3548,6 +3609,7 @@ setInterval(()=>{if(!$('phone').hidden&&!$('phone-page-models').hidden)updateRoo
 
 $('phone-sound').onchange=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);if(audio.enabled)void audio.unlock();updatePhone();};$('phone-volume').oninput=()=>{audio.configure($('phone-sound').checked,Number($('phone-volume').value)/100);$('phone-volume-label').textContent=$('phone-volume').value+' %';};$('phone-audio-test').onclick=async()=>{await audio.unlock();audio.play('phone');};
 setInterval(()=>{if(!$('phone').hidden)updatePhone();},15000);
+setInterval(()=>{if(!$('phone').hidden&&!$('phone-page-town').hidden)refreshNeighbourhood();},2500);
 window.addEventListener('keydown',e=>{if(e.code==='Escape'&&!$('phone').hidden&&$('updater').hidden){$('closephone').onclick();}});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)audio.stopAll();});
 $('restore-hotel').onclick=async()=>{if(lobbyState||freeState||lobbyTransition){$('notice').textContent='Bitte zuerst in dein Zimmer zurückkehren.';return;}if(busy||!confirm('Möbel auf Hotel-Standardpositionen zurücksetzen? Schäden und Fortschritt bleiben erhalten.'))return;if(posture&&!leavePosture())return;if(held){bodies[held]=savedBody(state,held);held=null;}if(await action('reset_hotel_layout',null,null,{confirm:true})){for(const id of Object.keys(spec))if(id!=='window'&&!spec[id].imported)bodies[id]=savedBody(state,id);const p=HOTEL_LAYOUT.spawn.p;player.x=p[0];player.y=0;player.z=p[2];player.vy=0;player.yaw=HOTEL_LAYOUT.spawn.yaw;player.pitch=0;updatePhone();}};
@@ -3700,7 +3762,7 @@ function minimapRoomShapes(walls,objects,layout,bodies,held){
 let lastMinimap=-Infinity;
 function freeMinimapLayer(s,dpr){
  const cached=s.minimapLayer;
- if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.parking===s.residentialParking&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
+ if(cached&&cached.terrain===s.terrain&&cached.blocks===s.blocks&&cached.roads===s.villageRoads&&cached.town===s.townGrowth&&cached.annexes===s.annexes&&cached.parking===s.residentialParking&&cached.parks===s.parkMapKey&&cached.dpr===dpr)return cached;
  // Cache a square map around the extended world's midpoint. Limit the
  // backing canvas to 16 MiB even at high pixel ratios.
  const half=FREE_LAYOUT.half,east=s.terrain?.frontier?.east??half,south=s.terrain?.south??half;
@@ -3746,6 +3808,10 @@ function freeMinimapLayer(s,dpr){
     box([x,0,z],[w,0,d],h>30?'#9aacba':'#c6b8a8');
     ctx.strokeStyle='#4c575c';ctx.lineWidth=.4;ctx.strokeRect(x-w/2,z-d/2,w,d);
    }
+   for(const annex of s.annexes||[]){
+    const [[x,,z],[w,,d]]=annex.bounds;
+    box([x+w/2,0,z+d/2],[w,0,d],annex.phase==='done'?'#dca58a':'#f2ab4a');
+   }
    for(const lot of s.townGrowth||[]){
     const [[x,,z],[w,,d]]=lot.bounds,ready=lot.phase==='done',front=lot.side===1?x+w:x;
     box([front+lot.side*2.5,0,z+d/2],[5,0,d],ready?'#7eaf51':'#966943');
@@ -3762,7 +3828,7 @@ function freeMinimapLayer(s,dpr){
   for(const x of [-half,east])box([x,0,cz],[.2,0,south+half],'#abb8bf');
   for(const z of [-half,south])box([cx,0,z],[east+half,0,.2],'#abb8bf');
   box([HARBOR_HOTEL.x,0,HARBOR_HOTEL.doorZ],[HARBOR_HOTEL.doorWidth,0,.5],'#ffc779');
- return s.minimapLayer={canvas,half:margin,cx,cz,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,parking:s.residentialParking,parks:s.parkMapKey};
+ return s.minimapLayer={canvas,half:margin,cx,cz,dpr,terrain:s.terrain,blocks:s.blocks,roads:s.villageRoads,town:s.townGrowth,annexes:s.annexes,parking:s.residentialParking,parks:s.parkMapKey};
 }
 function hotelMarker(ctx,x,y){
  // A bed distinguishes the hotel from the clinic's red H.

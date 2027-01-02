@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.30
+
+- Das Bauteam erschließt auch nach den ersten drei Projekten neue Grundstücke, nutzt Baulücken und legt Wohnstraßen sowie Stellplätze an. Bestehende Spielstände behalten ihre Grundstücke und Baufortschritte.
+- Wohnhäuser können ein zusätzliches Zimmer mit Außeneingang, Bett und Regal erhalten. Zehn geprüfte Tevy-Originale bilden die Bauphasen vom Gerüst bis zum fertigen Anbau ab.
+- Die Free World speichert Haushalte, Eltern, Nachwuchs, Auszüge und die Weitergabe von Wohnraum. Erwachsene Nachbarn führen Gespräche über aktuelle Familienereignisse. Zwei Pendlerpaare können gemeinsam zur Arbeit und wieder heimfahren.
+- Die Handy-App Stadtleben zeigt Wohnbedarf, Bauphase, aktive Fahrgemeinschaften und Haushalte in der Nähe. Die Minikarte berücksichtigt die Anbauten.
+- Die Grundstückssuche verteilt sich auf mehrere Simulationsschritte. Wohnstraßen werden abschnittsweise aktualisiert. Gleichzeitig sind bis zu zehn zusätzliche erwachsene Nachbarn aktiv.
+
 ## 0.17.29
 
 - Sechs Tevy-Modelle ergänzen die vier Parks. Die vier neuen Bänke haben je zwei Sitzplätze. Pflanzgruppen, Bäume und Picknicktisch teilen sich Geometrien und reagieren auf Schäden und Reparaturen.

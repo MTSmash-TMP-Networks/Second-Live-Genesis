@@ -26,6 +26,16 @@ ASSETS = {
 # Pinned Tevy CC0 originals, checked against https://tevy.dev/models.json.
 # Placement and collision coordinates depend on these exact meshes.
 SITE_MODELS = {
+    'annex-wall': ('nordic-house-wall', 1, 223240, 134, 'a06ee8c7cf8278036cd01e847aa782f926a0a9af134eb47a5633da18640de4dc'),
+    'annex-window': ('nordic-house-wall-window', 1, 808944, 486, '49ef771dcc1b98e811f8e28325d86fb980a7f2df1969e58a43bd5dbd2161e15f'),
+    'annex-door': ('nordic-house-wall-door', 1, 301052, 390, '760cee8a12089a4688a31504a52f03bc02c2f3f20dc8b03c4cb59a60fc431067'),
+    'annex-pine': ('red-wooden-house-pine-floor', 1, 81396, 76, '3e8b3c44aa97d9e91e8951621404a83f493f574935b46d830df3ec364825a66e'),
+    'annex-gable': ('red-wooden-house-gable-wall', 1, 185008, 444, '22fce2cacc3558104ce728fe6bca1906714ac2f2144ba099de251092bd0055d9'),
+    'annex-roof': ('red-wooden-house-roof-end', 1, 200152, 248, '45fdbf345e29174d3e9ede9c33a9989dbd96c9dccdda47b5a0e233fb8469d66f'),
+    'annex-corner': ('red-wooden-house-outer-corner', 1, 78512, 26, 'a72df749f73ef0c84372def276a16f4e156daa34c7d43be2cbe6ff6044066509'),
+    'annex-scaffold': ('scaffolding-boarded-lift', 1, 520784, 3020, '57b6ebf66ba05d04830064067bbf9a505012753fb419b830ec45f60552b4d56e'),
+    'annex-bed': ('wooden-bed', 1, 982100, 15308, '40ed1965826f59b82d617a7886efde31d55f0ad348e8f136797750ebd60f1635'),
+    'annex-shelf': ('bookshelf', 1, 943552, 4960, 'f844243be4969ba8e918601e6d6899556dd4c1143714aa713a68a2b0219200bf'),
     'park-rowan': ('rowan', 1, 1145464, 18988, 'c336865012797f9c59f0455704f6f562fd19d2313334c44e8b923c1892133ca7'),
     'park-blue-hydrangea': ('blue-hydrangea', 1, 371724, 5772, 'b9d2899e3907b27fa12dec6811ea043d0ffd6a6b829dd35ef98c520fc9b94073'),
     'park-lavender-clump': ('lavender-clump', 1, 184004, 2520, '488c37de06ca62cf60d2ae332247769d9985098cbb4656ca17a6e8870f26d9f8'),

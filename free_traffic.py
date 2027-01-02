@@ -1535,7 +1535,7 @@ class Traffic:
         if signal_time is None:signal_time=self.last
         rows=[];now=self.last
         for c in self.cars.values():
-            owner=players.get(c['owner']);passenger=players.get(c.get('passenger'))
+            owner=players.get(c['owner']);passenger=players.get(c.get('passenger')) or c.get('carpool')
             crew=c.get('fireCrew') if c.get('npc') else None
             rows.append({**{k:c[k] for k in ('id','kind','assetModel','color','position','yaw','speed','steer','brake','indicator','npc','hp','spawnSeq')},'damage':c['damage'][:],
                          **({'crash':c['crash'].copy()} if 'crash' in c else {}),
@@ -1552,6 +1552,7 @@ class Traffic:
                                        'outside':c['takeoverOutside'][:]}}
                             if owner and signal_time<c.get('takeoverUntil',0.) else {}),
                          'driverSlot':owner['slot'] if owner else None,'avatar':owner['avatar'] if owner else c.get('eventAvatar',c.get('serviceAvatar',c['avatar'])) if c['npc'] or c.get('driverDefeatedAt') is not None else None,
+                         **({'carpoolDriverSlot':c['commuterSlot']} if c.get('carpool') and c.get('npc') and 'commuterSlot' in c else {}),
                           'specialDriver':owner is None and bool(c.get('eventAvatar')),
                          **({k:c[k] for k in ('maintenanceService','maintenancePhase','maintenanceCrew')} if c.get('maintenanceService') else {}),
                          **({'maintenanceDig':c['maintenanceDig']} if c.get('maintenanceDig') else {}),
@@ -2432,7 +2433,7 @@ class Traffic:
         c=self.cars[key]
         need(c.get('sinkingAt') is None,'Fahrzeug hat Wasserschaden - keine Reparatur im Wasser')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
-        need(c['owner'] is None and not c.get('passenger') and not c.get('eventDriver') and abs(c['speed'])<.5
+        need(c['owner'] is None and not c.get('passenger') and not c.get('carpool') and not c.get('eventDriver') and abs(c['speed'])<.5
              and not c.get('contactVelocity'),'Fahrzeug muss unbesetzt und angehalten sein')
         now=self.last
         need(c.get('fireAt') is None or c.get('explodedAt') is not None and now-c['explodedAt']>=WRECK_FIRE_SECONDS,'Fahrzeug brennt - Abstand halten')
@@ -2674,7 +2675,7 @@ class Traffic:
             return True
         return any(not c.get('towed') and not (allow_lift and c.get('serviceState')=='repairing')
                    and intersects(c['position'],c['yaw'],(b,s),c) for c in self.cars.values())
-    def safe_exit(self,world,c,player=None):
+    def safe_exit(self,world,c,player=None,*,reserved=None):
         points=[(-2.,.15),(2.,.15),(-2.2,1.5),(2.2,1.5),(0.,3.2),(0.,-3.2),(-3.2,0.),(3.2,0.)]
         if c.get('publicBus'):
             points=[(2.,.15),(2.,-1.1),(2.,1.5),(-2.,.15),(-2.2,1.5),(0.,3.5),(0.,-3.5)]
@@ -2686,6 +2687,7 @@ class Traffic:
             points=[(x,z) for x in (-side,side) for z in (0.,-l*.22,l*.22)]+[(0.,end),(0.,-end),(-side-.5,0.),(side+.5,0.)]
         for x,z in points:
             p=local_point(c['position'],c['yaw'],x,z);p[1]=world.village.walk_height(p[0],p[2])
+            if reserved is not None and math.dist(p,reserved)<.8:continue
             if world.blocked(p) or self.walk_blocked(p,ignore=c['id']) or self.terrain.water(p[0],p[2])>max(0.,p[1]+.1):continue
             if any(key!=player and not row.get('vehicle') and math.dist(row['position'],p)<.8 for key,row in world.players.items()):continue
             if any(n['hp']>0 and math.dist(n['position'],p)<.65 for n in world.village.npcs):continue
@@ -2794,7 +2796,7 @@ class Traffic:
         bus=c.get('publicBus') and c.get('npc') and c.get('busAtStop')
         need(bus or taxi or (c.get('owner') is not None and c.get('kind') in ('sedan','hatchback','suv','taxi')),
              'Kein freier Mitfahrplatz')
-        need(not c.get('passenger') and not c.get('eventPassenger'),'Beifahrersitz besetzt')
+        need(not c.get('passenger') and not c.get('eventPassenger') and not c.get('carpool'),'Beifahrersitz besetzt')
         need(c['hp']>0 and c.get('fireAt') is None and c.get('sinkingAt') is None and
              not c.get('towed') and not c.get('serviceState'),'Fahrzeug nicht verfuegbar')
         hailing=taxi and abs(c['speed'])>.5
@@ -2903,7 +2905,7 @@ class Traffic:
         need(not (c.get('patrolTarget') or c.get('stationDuty')),'Streifenwagen im Einsatz')
         need(c.get('sinkingAt') is None,'Fahrzeug ist im Wasser versunken')
         need(not c.get('towed') and not c.get('serviceState'),'Fahrzeug wird vom Abschleppdienst betreut')
-        need(c['owner'] is None and not c.get('passenger'),'Fahrzeug ist bereits besetzt')
+        need(c['owner'] is None and not c.get('passenger') and not c.get('carpool'),'Fahrzeug ist bereits besetzt')
         need(not c.get('eventDriver') or c.get('driverHp',100)<=0,'Fahrzeug wird gerade vom Sonder-NPC gefahren')
         need(c['hp']>0 and c.get('fireAt') is None,'Fahrzeug brennt oder ist defekt - zuerst reparieren')
         need(self.in_reach(c,row['position']),'Fahrzeug ausser Reichweite')

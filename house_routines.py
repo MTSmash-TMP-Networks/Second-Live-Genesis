@@ -573,7 +573,8 @@ class WorldLife:
 
     Expensive geometry work is done once during world preparation. Decisions
     are sampled once per second per actor; only nearby actors invoke the
-    normal 20 Hz pedestrian solver. No new actor, thread, database or asset.
+    normal 20 Hz pedestrian solver. The household register attaches newcomers
+    incrementally to the same schedule and route-search budget.
     """
     RADIUS = 65.
     VISIBLE_RADIUS = 120.  # Match the largest normal browser NPC radius.
@@ -586,6 +587,9 @@ class WorldLife:
         self.slots = tuple(self.journeys)
         self.slot_index = {slot:i for i,slot in enumerate(self.slots)}
         self.nav_turn = -1
+        # Never modify the founding assignments shared between worlds.
+        self.assignments = HOUSEHOLDS.copy()
+        self.schedule = HOUSEHOLD_INDEX.copy()
         self.homes = {slot: HOUSEHOLDS[slot][0] for slot in self.journeys}
         self.routes = {}
         self.home_stops = {}
@@ -658,6 +662,65 @@ class WorldLife:
             if len(points)==2:
                 self.workposts[slot]=tuple(points)
 
+    def move_in(self, npc, home, second):
+        """Join a finished plot using its actual door, frontage and furniture."""
+        key,door = home['id'],home['door']
+        slot = npc['slot']
+        lane = npc['home'][0]
+        z = door['z']
+        side = -1 if second else 1
+        shop = 'building-0-1' if lane < -65 else 'building-1-1'
+        if key not in self.routes:
+            probe = dict(home=npc['home'], visit_building=key, visit_index=-1, dailyRouteProbe=True)
+            _, route = self.village.visit_route(probe)
+            if not route:return False
+            self.routes[key] = (tuple(tuple(q) for q in route), dict(probe['visitActions']))
+        # Each partner has a distinct position beside the entrance. During
+        # leisure they can meet face to face, clear of the doorway itself.
+        edge = home['bounds'][0][2]+home['bounds'][1][2]*.5
+        points = []
+        for offset in (.84, 3.8):
+            at = edge + offset*side
+            q = (lane,self.village.walk_height(lane,at),at)
+            if not self.world.blocked(q):points.append(q)
+        if len(points)<2:return False
+        self.workposts[slot] = self.promenades[slot] = tuple(points)
+        self.assignments[slot] = key,shop,'garden'
+        self.schedule[slot] = abs(slot)%7
+        self.homes[slot] = key
+        self.actors[slot] = npc
+        self.journeys[slot] = DailyJourney()
+        self.slot_index[slot] = len(self.slots)
+        self.slots += (slot,)
+        self.village.npcs.append(npc)
+        paths = house_routes(self.village,home)
+        if paths:
+            self.village.residents[slot] = Resident(self.world,npc,home,paths,int(second))
+            self.link_housemates(home)
+        elif second:
+            x,_,at = self.routes[key][0][3]
+            alt = 2*z-at
+            q = (x,self.village.walk_height(x,alt),alt)
+            if not self.world.blocked(q):self.home_stops[slot]=q
+        return True
+
+    def link_housemates(self, home):
+        group = [r for r in self.village.residents.values() if r.building is home]
+        for r in group:r.housemates = tuple(m for m in group if m is not r)
+
+    def suspend(self, npc):
+        """Release an off-screen, idle actor. Its household stays in the ledger."""
+        slot = npc['slot']
+        self.village.npcs.remove(npc)
+        resident = self.village.residents.pop(slot,None)
+        if resident:self.link_housemates(resident.building)
+        for table in (self.actors,self.assignments,self.schedule,self.homes,self.journeys,
+                      self.promenades,self.workposts,self.home_stops):
+            table.pop(slot,None)
+        self.slots = tuple(self.journeys)
+        self.slot_index = {s:i for i,s in enumerate(self.slots)}
+        self.nav_turn %= len(self.slots) or 1
+
     def begin_step(self):
         if self.slots:
             self.nav_turn = (self.nav_turn+1)%len(self.slots)
@@ -697,12 +760,14 @@ class WorldLife:
             j.agenda = j.done = None
             j.decision_at = -math.inf
         if j.recheck or now >= j.decision_at:
-            agenda = daily_routine(hours, HOUSEHOLD_INDEX[slot], showers)
+            agenda = daily_routine(hours, self.schedule[slot], showers)
+            city = getattr(self.world,'city_life',None)
+            if city:agenda = city.shared_agenda(slot,agenda,hours,showers,now)
             parks=getattr(self.world,'park_life',None)
             if parks and slot==-103 and agenda[0] in ('leisure','evening'):
                 original=daily_routine(hours,HOUSEHOLD_INDEX[slot]) if showers>=.45 else agenda
                 agenda=parks.cafe_agenda(slot,agenda,original,hours,showers)
-            if agenda[0] in ('work','shopping','lunch','cafe') and not shop_open(HOUSEHOLDS[slot][1],hours):
+            if agenda[0] in ('work','shopping','lunch','cafe') and not shop_open(self.assignments[slot][1],hours):
                 agenda = ('evening' if showers>=.45 else 'leisure',agenda[1],agenda[2])
             j.decision_at = now + .85 + (abs(slot)%5)*.045
             if agenda != j.agenda or j.recheck:
@@ -727,9 +792,10 @@ class WorldLife:
     def start(self, npc, j, agenda, now):
         slot = npc['slot']
         j.waiting = None
-        home, workplace, role = HOUSEHOLDS[slot]
+        home, workplace, role = self.assignments[slot]
         kind = agenda[0]
-        key = home if kind in HOME_ACTIVITIES else workplace
+        garden = kind=='work' and role=='garden'
+        key = home if garden or kind in HOME_ACTIVITIES else workplace
         npc['dailyPlace'] = key
         parks=getattr(self.world,'park_life',None)
         if kind=='leisure' and parks and parks.visit(npc,j,agenda):
@@ -750,7 +816,12 @@ class WorldLife:
             if slot in self.workposts:j.waiting = self.workposts[slot][0]
             j.retry = now+1.5+(abs(slot)%7)*.15
             return
-        if kind == 'work' and (role == 'frontage' or not route or busy):
+        if garden:
+            j.route = self.workposts[slot]
+            j.loop = True
+            door = self.village.structure.rows[home]['door']
+            j.actions = {i:('plant',(door['front'],q[2])) for i,q in enumerate(j.route)}
+        elif kind == 'work' and (role == 'frontage' or not route or busy):
             points = self.workposts.get(slot)
             if points:
                 j.route = points
@@ -951,7 +1022,7 @@ class WorldLife:
         return True
 
     def follow(self, npc, j, agenda, now, dt, hours, showers):
-        home, workplace, _ = HOUSEHOLDS[npc['slot']]
+        home, workplace, _ = self.assignments[npc['slot']]
         resident = self.village.residents.get(npc['slot'])
         p = npc['position']
         due = agenda[:2] if agenda[0] in HOME_ACTIVITIES else None

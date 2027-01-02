@@ -115,7 +115,7 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
  if(needs.completeWorld){
   // Furniture, construction parts and hospital modules share the world
   // manifest. Download their originals once, before the first movement.
-  for(const record of manifests.world?.files||[])if(/^(prop-|hospital-|construction-).*?-png\.glb$/.test(record.file))addModel('world-models',manifests.world,record,record.file,2);
+  for(const record of manifests.world?.files||[])if(/^(prop-|hospital-|construction-|annex-).*?-png\.glb$/.test(record.file))addModel('world-models',manifests.world,record,record.file,2);
   if(snapshot.scenery?.some(r=>r.kind==='beach'))for(const file of ['tiki-bar.glb?v=bae1973c678a','lounger.glb?v=38c3f339f1e7','umbrella.glb?v=a6e0fb69f0b3'])add(PREFIX+'beach/'+file,null,'Strand · '+file.split('?')[0],2);
   if(snapshot.vehicles?.some(r=>r.publicBus))add(PREFIX+'vehicles/school-bus.glb?v=59f9c1f65806',null,'Schulbus',1);
   // The original tank is a standalone file outside the vehicle manifest.

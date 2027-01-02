@@ -68,7 +68,10 @@ function roadworks(b,road,front,z0,side){
  if(!road)return;
  const {block,solid,bud,random}=b;
  // Leave the central lane open when a new segment joins the main road.
- const d=road.d,z=road.z-z0;
+ // The first spur starts under the country road. Keep gravel and cones
+ // outside its carriageway, in line with the crew's approach.
+ const inset=road.joinZ==null?0:4.8;
+ const d=road.d-inset,z=road.z-z0+(inset?Math.sign(road.z-road.joinZ)*inset/2:0);
  let lo=road.x-road.w/2,hi=road.x+road.w/2;
  if(road.z<9){
   if(road.x<-65)hi=Math.min(-68.7,hi);
@@ -323,7 +326,7 @@ function plot(b,lot,rebuild){
   projectBoard(b,storage,phase);
   if(phase==='clear'||phase==='road'||phase==='foundation')timber(b,storage,lot.wood);
  }
- if(phase==='road')roadworks(b,lot.roads[lot.roadCount],front,center,side);
+ if(phase==='road')roadworks(b,lot.roads[lot.roadCount]??lot.driveway,front,center,side);
  if(phase==='clear'||phase==='road'){
   // Two lengths of striped survey tape along the sides of the footprint.
   for(const z of [-d/2+.1,d/2-.1]){

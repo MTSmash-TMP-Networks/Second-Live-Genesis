@@ -1,7 +1,7 @@
 """Small, server-authoritative urban calendar and bounded civilian commutes.
 
 The ordinary traffic fleet and emergency services are never resized or reset.
-Two existing residents may use private cars. Fixed parking access paths are
+Two households may share private cars. Fixed parking access paths are
 validated at world preparation and checked against live obstacles while driving.
 """
 import math
@@ -116,6 +116,8 @@ class CityLife:
         # A player can take a car and cancel its commute. Keep only the
         # surveyed parking coordinates, independent of the live vehicle.
         self.parking={}
+        self.rider_trips={}
+        self.seated={}
         self.hours=self.game_hours()
         self.checked=-math.inf
         self._day_key=None
@@ -145,7 +147,7 @@ class CityLife:
     def snapshot(self):
         self.refresh(self.world.clock())
         return {**self._public,'commuters':sum(t['phase'] in ('depart','road','arrive') for t in self.trips.values()),
-                'commuteCars':len(self.trips)}
+                'commuteCars':len(self.trips),'carpools':len(self.seated)}
 
     def open(self,key):
         return shop_open(key,self.hours)
@@ -210,6 +212,145 @@ class CityLife:
                   'destination':None,'phase':'parked','progress':0.,'attempt':None,
                   'deadline':0.,'actor':npc,'life':npc['life']}
             self.trips[slot]=trip;self.cars[car['id']]=trip
+            # Match people who actually share a home and workplace. No
+            # second walker, new vehicle or extra traffic route is created.
+            assignments=w.village.life.assignments
+            mate=next((k for k in w.village.life.actors if k!=slot and k not in self.rider_trips and
+                       assignments[k][:2]==assignments[slot][:2]),None)
+            if mate is not None:
+                trip['mate']=w.village.life.actors[mate]
+                self.rider_trips[mate]=trip
+
+    def shared_agenda(self,slot,agenda,hours,showers,now):
+        """Coordinate only the two departure windows, not the whole day."""
+        trip=self.rider_trips.get(slot)
+        if not trip or trip['phase']!='parked' or weekday(hours)>=5 or now-self.world.traffic.last>.15:
+            return agenda
+        from house_routines import daily_routine,HOME_ACTIVITIES
+        driver=trip['actor']
+        if driver['hp']<=0 or driver.get('medicalState') or driver.get('life')!=trip['life']:
+            return agenda
+        shift=daily_routine(hours,self.world.village.life.schedule[trip['slot']],showers)
+        # A partner with a later start must not turn round for breakfast
+        # immediately after a short ride to work (likewise on returning).
+        if trip.get('sharedShift')==shift and agenda!=shift:return shift
+        trip.pop('sharedShift',None)
+        if (trip['location']=='home' and shift[0]=='work' or
+                trip['location']=='work' and shift[0] in HOME_ACTIVITIES):
+            # A passenger might leave the shop before the driver. Set up
+            # their meeting on the next normal agenda check in either order.
+            if trip['attempt']!=shift:self.invite(trip,shift,now)
+            meeting=trip.get('meeting')
+            if meeting and meeting['agenda']==shift and now<meeting['until']:return shift
+        return agenda
+
+    def invite(self,t,agenda,now):
+        n=t.get('mate');bay=t[t['location']]
+        family=getattr(self.world,'households',None)
+        if (not n or n['hp']<=0 or n.get('medicalState') or n not in self.world.village.npcs
+                or family and family.partner(t['slot'])!=n['slot']
+                or math.dist(n['position'],bay['board'])>32.
+                or t.get('meeting',{}).get('agenda')==agenda):return
+        path=self.rider_path(self.world,bay,t['car'],n['position'])
+        t['meeting']=dict(path=path,index=2 if math.dist(n['position'],path[-1])<.3 else 0,
+                          agenda=agenda,until=now+36.,life=n['life'])
+
+    @staticmethod
+    def rider_path(w,bay,car,p):
+        # Walk around the nearer end of the actual chassis to the right
+        # door. Keep both people outside the swept hull until both arrive.
+        from free_traffic import local_point,vehicle_dimensions
+        width,_,length=vehicle_dimensions(car)
+        z=math.copysign(length*.5+.85,(p[2]-bay['p'][2])*math.cos(bay['yaw']))
+        x=width*.5+.70
+        path=[]
+        for u,v in ((-1.85,z),(x,z),(x,.35)):
+            q=local_point(bay['p'],bay['yaw'],u,v)
+            q[1]=w.village.walk_height(q[0],q[2])
+            path.append(q)
+        return path
+
+    @staticmethod
+    def available(n,now):
+        return (n['hp']>0 and not any(n.get(k) for k in ('medicalState','seat','target','gunfire',
+                'vehicleEvadeGoal','vehicleDownAt','driverEjection','homeRoutine'))
+                and now>=n['stagger_until'] and now>=n.get('socialUntil',0.))
+
+    def walk_to_ride(self,t,n,agenda,now,dt):
+        # A pedestrian removed by the driver may still be in the village's
+        # copied iteration list for the current tick.
+        if n['slot'] in self.seated:return True
+        meeting=t.get('meeting')
+        if (not meeting or t['phase']!='parked' or agenda!=meeting['agenda']
+                or now>=meeting['until']
+                or now-self.world.traffic.last>.15 or not self.available(n,now)):return False
+        from house_routines import daily_walk
+        path=meeting['path'];index=meeting['index'];goal=path[index]
+        if math.dist(n['position'],goal)>.21:
+            daily_walk(self.world,n,goal,dt,now)
+        elif index<len(path)-1:meeting['index']+=1
+        else:
+            n['yaw']=t['car']['yaw']+math.pi/2
+            meeting['ready']=now
+            age=now-meeting.get('start',now)
+            if 1.65<=age<3.35:
+                n['activity']='talk'
+                n['dialogue']='Ja, danke fürs Mitnehmen!' if t['location']=='home' else 'Ja, ich freue mich auf zu Hause.'
+        return True
+
+    def meet(self,t,now):
+        """Return True to wait at the bay. A late partner can still walk."""
+        meeting=t.get('meeting')
+        if not meeting:return False
+        n=t['mate'];driver=t['actor']
+        if (now>=meeting['until']-.1 or n['hp']<=0 or n.get('medicalState') or
+                n['life']!=meeting['life'] or n not in self.world.village.npcs):
+            t.pop('meeting',None)
+            return False
+        driver['yaw']=t['car']['yaw']-math.pi/2
+        if (now-meeting.get('ready',-math.inf)>.3 or math.dist(n['position'],meeting['path'][-1])>.24
+                or not self.available(n,now)):
+            meeting.pop('start',None)
+            return True
+        age=now-meeting.setdefault('start',now)
+        if age<1.6:
+            driver['activity']='talk'
+            driver['dialogue']='Fahren wir zusammen zur Arbeit?' if t['location']=='home' else 'Bereit für den Heimweg?'
+        return age<3.5
+
+    def board_rider(self,t,now):
+        n=t['mate'];w=self.world;c=t['car']
+        w.village.life.journeys[n['slot']].clear(n)
+        w.village.npcs.remove(n)
+        self.seated[n['slot']]=t
+        c['carpool']={'slot':n['slot'],'avatar':dict(n['avatar'])}
+        t['pullAwayAt']=now+.95
+        t['sharedShift']=t.pop('meeting')['agenda']
+
+    def drop_rider(self,t,now,emergency=False):
+        c=t['car']
+        if 'carpool' not in c:return True
+        w=self.world;n=t['mate']
+        if emergency:
+            q=w.traffic.safe_exit(w,c)
+        else:
+            bay=t[t['destination']]
+            q=self.rider_path(w,bay,c,c['position'])[-1]
+            if not w.seat_space_clear(n,q):
+                q=None
+                if now-t.setdefault('exitBlockedAt',now)>6.:
+                    q=w.traffic.safe_exit(w,c,reserved=bay['board'])
+        if q is None:
+            t['retryExit']=now+.35
+            return False
+        c.pop('carpool');self.seated.pop(n['slot'])
+        t.pop('retryExit',None)
+        t.pop('exitBlockedAt',None)
+        n.update(position=q[:],yaw=c['yaw']-math.pi/2,navSafe=q[:],trail=[],velocity=[0.,0.,0.],
+                 moving=False,activity=None,dialogue=None,motionReset=n.get('motionReset',0)+1)
+        w.village.life.journeys[n['slot']].clear(n)
+        w.village.npcs.append(n)
+        return True
 
     def prepare_hotel(self):
         """One legal pull-off per direction on the existing waterfront loop."""
@@ -358,6 +499,12 @@ class CityLife:
         from free_combat import active_fires,near_fire
         from vehicle_service import driver_index
         w=self.world;t=w.traffic
+        if self.seated:
+            for ride in tuple(self.seated.values()):
+                c=ride['car']
+                if (now>=ride.get('retryExit',0.) and
+                        (c['driverAway'] or not c['npc'] or c['hp']<=0 or c.get('towed') or c.get('serviceState'))):
+                    self.drop_rider(ride,now,emergency=True)
         visits=self.all_visits()
         reserved={v['bay_key'] for v in visits if v['phase']!='cruise'}
         occupied_sites={v.get('site') for v in visits if v.get('regional') and v['phase']!='cruise'}
@@ -475,6 +622,9 @@ class CityLife:
 
     def cancel(self,trip):
         car=trip['car']
+        if 'mate' in trip:
+            self.rider_trips.pop(trip['mate']['slot'],None)
+            self.drop_rider(trip,self.world.clock(),emergency=True)
         for k in ('commuteConnector','commuteStopD','commuterSlot'):car.pop(k,None)
         self.cars.pop(car['id'],None)
         self.trips.pop(trip['slot'],None)
@@ -504,6 +654,8 @@ class CityLife:
         """One short walk to the door; fall back to ordinary work on foot."""
         from house_routines import HOME_ACTIVITIES, HOUSEHOLDS, daily_walk
         from free_traffic import reset_motion
+        ride=self.rider_trips.get(n['slot'])
+        if ride:return self.walk_to_ride(ride,n,agenda,now,dt)
         trip=self.trips.get(n['slot'])
         if not trip:return False
         c=trip['car'];bay=trip[trip['location']]
@@ -524,11 +676,16 @@ class CityLife:
         if c.get('passenger') is not None:return False
         if trip['attempt']!=agenda:
             trip['attempt']=agenda;trip['deadline']=now+30.
+            if trip.get('meeting',{}).get('agenda')!=agenda:trip.pop('meeting',None)
+            if j.agenda==agenda:self.invite(trip,agenda,now)
+            if 'meeting' in trip:trip['meeting']['until']=trip['deadline']-.75
         if now>=trip['deadline']:return False
         if math.dist(n['position'],bay['board'])>.22:
             daily_walk(self.world,n,bay['board'],dt,now)
             return True
+        if self.meet(trip,now):return True
         if self.world.traffic.occupied(self.world,c,c['position'],c['yaw'],self.world.traffic.static(self.world),walkers=False):return False
+        if 'meeting' in trip:self.board_rider(trip,now)
         j.clear(n)
         self.world.village.npcs.remove(n)
         c.update(npc=True,parked=False,driverAway=False,driverHp=n['hp'],commuteConnector=True,
@@ -547,6 +704,7 @@ class CityLife:
         # authoritative. Never restore a displaced car to an old access pose.
         if not c['npc'] or c.get('driverAway') or c.get('owner') is not None or c.get('towed') or c.get('serviceState') or c['hp']<=0:return False
         phase=trip['phase'];dest=trip[trip['destination']]
+        if phase=='depart' and now<trip.get('pullAwayAt',0.):return True
         if phase=='road':
             t.flow.npc_step(w,c,dt,static,now)
             route=t.routes[c['route']]
@@ -572,7 +730,7 @@ class CityLife:
         probe,body=suspension_step(c,t.terrain,c['position'],q[0],q[2],a,dt,(speed-old)/dt,-speed*wrap(a-c['yaw'])/dt)
         c.update(body)
         if (phase=='depart' and not trip['progress'] and (path.crossing_in_use(w,t.travel_pace)
-                or trip.get('regional') and not path.merge_gap(w,c,t.travel_pace))
+                or (trip.get('regional') or c.get('carpool')) and not path.merge_gap(w,c,t.travel_pace))
                 or t.occupied(w,c,probe,a,static,walkers=True)):
             restore_body(c,before);c.update(speed=0.,brake=True);transmission(c,0.,0.,dt)
             if trip.get('blocked_since') is None:trip['blocked_since']=now
@@ -581,6 +739,9 @@ class CityLife:
             # safe disembark, and the vehicle recovery service can take over.
             elif now-trip['blocked_since']>35. and (not trip.get('regional') or phase!='depart' or trip['progress']>0.):
                 c.update(driverFlee=True,driverFleeAt=now)
+            elif (c.get('carpool') and now-trip['blocked_since']>.8 and now>=trip.get('nextYield',0.)):
+                trip['nextYield']=now+1.
+                self.clear_driveway(c,probe,a,now)
             return True
         trip['blocked_since']=None
         c.update(position=probe,yaw=a,speed=speed,brake=speed<old-.01,steer=0.,indicator=1 if phase=='arrive' else -1)
@@ -605,8 +766,30 @@ class CityLife:
                 n=t.disembark_npc(w,c,q,now)
                 trip.update(phase='walk',actor=n,index=1,deadline=now+55.)
             else:
+                if now<trip.get('retryExit',0.) or not self.drop_rider(trip,now):return True
                 self.reinsert(trip,q,c['yaw'],now)
                 trip.update(location=trip['destination'],destination=None,phase='parked',attempt=None)
             c.update(npc=False,parked=True,driverAway=True,abandoned=None)
             c.pop('commuteConnector',None);reset_motion(c)
         return True
+
+    def clear_driveway(self,c,probe,yaw,now):
+        # A stopped car is too slow to trigger the moving-vehicle detector.
+        # Let one blocking pedestrian walk aside via the regular collision-
+        # checked evade step. Never move a player or disable the hull test.
+        from free_traffic import intersects
+        w=self.world
+        for n in w.village.npcs:
+            p=n['position']
+            if (math.dist(probe,p)>4. or n['moving'] or not self.available(n,now)
+                    or not intersects(probe,yaw,w.body_box(p),c)):continue
+            x,z=math.cos(yaw),-math.sin(yaw)
+            lateral=(p[0]-probe[0])*x+(p[2]-probe[2])*z
+            for side in sorted((-2.,2.),key=lambda side:abs(side-lateral)):
+                q=[p[0]+x*(side-lateral),0.,p[2]+z*(side-lateral)]
+                q[1]=w.village.walk_height(q[0],q[2],p[1])
+                if abs(q[1]-p[1])>.30 or not w.seat_space_clear(n,q):continue
+                n.update(vehicleEvadeGoal=q,vehicleEvadeAt=now,vehicleEvadeUntil=now+3.,
+                         socialUntil=0.,socialPartner=None,dialogue=None)
+                return
+            return
