@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.32
+
+- Die Seen spiegeln das Ufer auch jenseits der bisherigen Umschaltgrenze von 40 bzw. 42 Metern und im Performance-Profil. Beide Seen behalten ihre eigene Ufergeometrie und teilen sich bei gleichem Wasserspiegel eine Spiegelung mit 256 × 256 Pixeln.
+- Die Spiegelkamera erfasst den sichtbaren Wasserbereich mit etwas Platz für Bewegung. Die Aufnahme wird frühestens nach 400 ms erneuert, im Performance-Profil nach 800 ms. Bei einer unterbrochenen Aufnahme versucht das Spiel es später erneut.
+- WebGL-Tests prüfen die gespiegelten Ufer, Profilwechsel, Schwimmen, das Ausblenden eines Sees, die Wiederherstellung nach einer Störung und die Freigabe des gemeinsamen Speichers.
+
 ## 0.17.31
 
 - Die Wiese läuft an Straßen, Wegen und befestigten Plätzen weich aus. Die Halme folgen der Fahrbahnschulter und den gerundeten Straßenverläufen. Haltestellen und Hafenpromenade bleiben ausgespart.

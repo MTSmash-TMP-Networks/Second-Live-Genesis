@@ -1319,7 +1319,7 @@ export class FreeWorldView{
   if(player)this.annexes?.update(player,view.radius);
   this.constructionWork.update(player,now,view.radius,weather);
   this.townStreets.update(player,now,view.radius,weather);
-  this.nature.update(now,s.day,weather,horizon,d,player);
+  this.nature.update(now,s.day,weather,horizon,d,player,top);
   this.trafficNight=darkness;
   this.village.forest.update(player,this.performance,now,view.landscapeRadius,view.scoped);
   this.village.updateRange(player,view.radius);
