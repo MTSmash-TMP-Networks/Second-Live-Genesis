@@ -745,7 +745,7 @@ function npcSeatBlend(a,now){
 }
 
 export class FreeWorldView{
- constructor({deferModels=false}={}){
+ constructor({deferModels=false,natureManifest}={}){
   this.scene=new THREE.Scene();this.worldOcclusion=new WorldOcclusion();
   this.scene.userData.cullStaticWorld=camera=>this.worldOcclusion.apply(camera,this.harbor?.userData.occlusionWalls,this.village?.forest,this.harbor?.userData.occlusionMeshes);
   this.scene.userData.restoreStaticWorld=()=>this.worldOcclusion.restore();
@@ -804,7 +804,7 @@ export class FreeWorldView{
   this.cube=new THREE.BoxGeometry(1,1,1);this.materials=new Map();this.textures=new Map();this.textureJobs=new Map();this.meshes=[];this.peers=new Map();this.local=null;this.revision=-1;this.generation=0;
   const box=(p,s,m)=>{const o=new THREE.Mesh(this.cube,m);o.position.set(...p);o.scale.set(...s);this.scene.add(o);return o;};
   this.impactMarks=new FreeWorldImpactMarks();this.impactProxies=new Map();this.impactProxyMaterial=new THREE.MeshBasicMaterial({visible:false});
-  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest,this.village.parks.materials.lawn);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
+  this.terrainRoot=new THREE.Group();this.terrainRoot.worldRenderClass='Gelaende';this.scene.add(this.terrainRoot);this.ground=grassSurface();this.terrainRoot.add(this.ground);this.village=new VillageView(this.scene,{stableLighting:true,deferModels});this.nature=new NatureSurface(this.terrainRoot,this.ground,this.village.forest,this.village.parks.materials.lawn,natureManifest);this.terrain=null;this.traffic=new TrafficView(this.scene,{streaming:true});this.trafficNight=0;this.performance=null;this.detailAt=-Infinity;this.setPerformance(WORLD_PERFORMANCE_PROFILES[1]);
   // Register only architectural/terrain receivers, not every NPC, car or
   // vegetation instance. New streamed GLBs are registered at attachment.
   this.aircraftReceivers=new AircraftReceivers();
@@ -866,8 +866,18 @@ export class FreeWorldView{
   const player={x:position[0],y:position[1],z:position[2]},radius=needs?.radius??55,fullWorld=!!needs?.fullWorld,completeWorld=!!needs?.completeWorld;
   const aborted=()=>{if(signal?.aborted)throw new DOMException('Laden abgebrochen','AbortError');};
   const tasks=[],observe=(label,status,error,retryable=false,streamable=false)=>tasks.push({label,status,error,retryable,streamable});
-  const promise=(label,job)=>{const entry={value:'loading',error:null};Promise.resolve(job).then(()=>entry.value='ready',e=>{entry.value='error';entry.error=e;});observe(label,()=>entry.value,()=>entry.error);};
-  promise('Geländetexturen',this.nature.assetReady);promise('Vegetationsmodelle',this.nature.vegetation.assetReady);
+  const promise=(label,job,retryable=false)=>{const entry={value:'loading',error:null};Promise.resolve(job).then(()=>entry.value='ready',e=>{entry.value='error';entry.error=e;});observe(label,()=>entry.value,()=>entry.error,retryable);};
+  const observedInteriors=new Set();
+  const observeInterior=root=>{
+   const u=root?.userData;
+   if(!(u?.interiorReady||u?.hospitalReady)||observedInteriors.has(root))return;
+   observedInteriors.add(root);
+   root.retryInterior?.();
+   promise(root.name,(u.interiorReady||u.hospitalReady).then(()=>{
+    if(u.modelError)throw Object.assign(Error(u.modelError),{preloadRetryable:!!root.retryInterior});
+   }));
+  };
+  promise('Gelände und Gras',this.nature.assetReady,true);promise('Vegetationsmodelle',this.nature.vegetation.assetReady);
   for(const name of needs?.service||[]){
    const view=['hospital','ambulance'].includes(name)?this.traffic.medical:this.traffic.service;
    observe(name,()=>view.modelStatus[name],()=>view.modelErrors[name]);
@@ -913,11 +923,9 @@ export class FreeWorldView{
    const power=this.powerPlant;
    if(power)promise('Kernkraftwerk',power.ready.then(()=>{if(power.error)throw power.error;}));
    const harbor=this.harbor?.userData.details;if(harbor)promise('Hafenmodelle',harbor.prepare());
-   const interiorReady=root=>{const u=root?.userData;if(!u)return;if(u.modelError)throw Error(u.modelError);return u.interiorReady||u.hospitalReady;};
    for(const view of [this.traffic.service,this.traffic.medical]){
-    for(const root of [...(view?.interiorModules?.values()||[]),...[...(view?.partMeshes?.values()||[])].map(p=>p.mesh)]){
-     const job=interiorReady(root);if(job)promise(root.name,job.then(()=>{if(root.userData.modelError)throw Error(root.userData.modelError);}));
-    }
+    for(const root of view?.interiorModules?.values()||[])observeInterior(root);
+    for(const part of view?.partMeshes?.values()||[])observeInterior(part.mesh);
    }
    promise('Strandausstattung',parks.beachReady.then(()=>{
     for(const [name,asset] of parks.beachModels)if(!asset.model)throw Error('Strandmodell fehlt: '+name);
@@ -946,7 +954,7 @@ export class FreeWorldView{
    const job=this.textureJobs.get(key);job?.promise.finally(()=>signal?.removeEventListener('abort',cancel)).catch(()=>{});
    observe('Eigene Blocktextur',()=>this.textureJobs.get(key)?.status||'error',()=>this.textureJobs.get(key)?.error||'Textur nicht verfügbar',true);
   }
-  const started=performance.now(),observedInteriors=new Set(),observedBuildings=new Set();let essentialReadyAt=null;
+  const started=performance.now(),observedBuildings=new Set();let essentialReadyAt=null;
   // The initial loading screen may wait for slow original bytes without
   // aborting a healthy transfer. The explicit post-join lease stays bounded.
   let progressAt=started,lastReady=-1,lastTransfer=modelTransferProgress();
@@ -954,7 +962,7 @@ export class FreeWorldView{
   while(true){
    aborted();const now=performance.now();
    const failed=tasks.find(t=>['fallback','error','profile-mismatch','degraded'].some(v=>String(t.status()).startsWith(v)));
-   if(failed){const error=Error(failed.label+': '+(failed.error()||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable;throw error;}
+   if(failed){const cause=failed.error(),error=Error(failed.label+': '+(cause||'Originalmodell konnte nicht vorbereitet werden.'));error.preloadRetryable=failed.retryable||cause?.preloadRetryable===true;throw error;}
    const isReady=t=>String(t.status()).startsWith('ready')||t.status()==='legacy';
    if(completeWorld){
     // A cached template is not yet a playable building. Wait for every
@@ -971,11 +979,7 @@ export class FreeWorldView{
      },()=>entry.installationError||this.village.modelErrors[entry.key]);
     }
     // Houses create their furniture only after the facade has been installed.
-    for(const {root} of this.village.interior?.entries?.values()||[]){
-     const u=root.userData;if(!u.interiorReady||observedInteriors.has(root))continue;
-     // Register by root, not by asset: each clone must have landed.
-     observedInteriors.add(root);promise(root.name,u.interiorReady.then(()=>{if(u.modelError)throw Error(u.modelError);}));
-    }
+    for(const {root} of this.village.interior?.entries?.values()||[])observeInterior(root);
    }
    const pending=tasks.filter(t=>!isReady(t)),ready=tasks.length-pending.length;
    const transfer=modelTransferProgress();

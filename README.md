@@ -1,8 +1,12 @@
 # Second Live – World Genesis
 
-**V0.17.32 · Durchgehende Seespiegelungen**
+**V0.17.33 · Zuverlässigeres Laden von Möbeln und Gras**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.33 – Möbel und Gras beim Welteintritt
+
+Nach einem kurzen Serverausfall versucht das Spiel, die Modellverzeichnisse und das Graspaket erneut zu laden. Beim Betreten der Free World kann es fehlende Möbel, Krankenhausmodule und Gras aus der Hotelvorschau nachladen. Bleibt der Abruf gestört, zeigt der Ladebildschirm den Fehler an und bietet „Erneut versuchen“ an. Ein bereits installiertes Graspaket bleibt gültig.
 
 ## Neu in 0.17.32 – Durchgehende Seespiegelungen
 

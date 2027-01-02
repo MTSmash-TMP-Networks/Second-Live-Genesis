@@ -16,7 +16,7 @@ export async function waterBrowser(renderer){
  const fetch=globalThis.fetch,descriptor=Object.getOwnPropertyDescriptor(performance,'now');
  let now=1000,passes=0,disposed=0,nature;
  try{
-  globalThis.fetch=async()=>new Response(null,{status:404});
+  globalThis.fetch=async()=>Response.json({textures:{},files:[]});
   nature=new NatureSurface(scene,ground,{},null);
   await Promise.all([nature.assetReady,nature.vegetation.assetReady]);
  }finally{globalThis.fetch=fetch;}

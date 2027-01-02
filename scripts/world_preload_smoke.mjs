@@ -306,8 +306,17 @@ assert.ok(!plan.some(a=>/hospital|ambulance|shop-b|suv/.test(a.url)),'far-away w
  for(const key of ['hospital','ambulance','shop-b','suv','hatchback'])assert.ok(assets.some(a=>a.label===key),'full foreground missing '+key);
  assert.ok(!worldAssetNeeds(whole).cars.some(c=>c.model==='hatchback'),'hotel background stays local');
  const byPath={'service-models':full.service,'world-models':full.world,vehicles:full.vehicles,'premium-vehicles':full.premium,nature:full.nature};
- const loader=new WorldPreloader({fetcher:async url=>new Response(JSON.stringify(byPath[url.split('/').at(-2)]))});
+ let reads=0;
+ const loader=new WorldPreloader({fetcher:async(url,{cache})=>{
+  assert.equal(cache,'no-store');
+  if(url.endsWith('/world-models/manifest.json')&&++reads===1)return new Response(null,{status:502});
+  return Response.json(byPath[url.split('/').at(-2)]);
+ }});
  assert.deepEqual(await loader.plan(whole,{fullWorld:true}),assets);
+ assert.equal(reads,2);
+ assert.deepEqual(loader.directories,{world:full.world,nature:full.nature});
+ assert.deepEqual(await loader.plan(whole,selection),assets);
+ assert.equal(reads,3,'Every new preparation must revalidate the directory');
 }
 
 {
@@ -425,6 +434,21 @@ const ticking=new WorldPreloader({inactivityMs:50,fetcher:async()=>new Response(
 await ticking.download(single);assert.equal(ticking.completed.size,1,'an active transfer may exceed the inactivity duration');
 const stalledManifest=new WorldPreloader({inactivityMs:15,fetcher:(_url,{signal})=>new Promise((resolve,reject)=>signal.addEventListener('abort',()=>reject(abortError()),{once:true}))});
 await assert.rejects(stalledManifest.plan(snapshot),/Kein Ladefortschritt/);
+{
+ const controller=new AbortController(),caches=[];
+ const loader=new WorldPreloader({fetcher:async(url,{cache})=>{
+  caches.push(cache);
+  return caches.length===1?new Response(null,{status:502}):new Response(new Uint8Array(4));
+ }});
+ const grass=[{url:'/assets/polyhaven/nature/grass-field.bin?v=123456789abc',bytes:4,label:'Grasflächen'}];
+ await loader.download(grass);
+ assert.deepEqual(caches,['default','no-store']);
+ caches.length=0;
+ const loading=loader.download(grass,{signal:controller.signal});
+ await pause(5);controller.abort();
+ await assert.rejects(loading,e=>e.name==='AbortError');
+ assert.deepEqual(caches,['default'],'Cancel during backoff must not launch another request');
+}
 
 // Simulate a queued fetch before headers, including a service worker waiting
 // for the same URL. Neither case may extend the clock of a stalled body.
@@ -678,6 +702,29 @@ const prepareSource='(()=>{const modelTransferProgress=typeof modelProgress==="f
   }
  }});
  assert.ok(stages>=4);
+ // A shared hotel preview can already contain an error. Retry each retained
+ // root once per entry, and wait for the replacement promises before joining.
+ let retries=0;
+ const failedRoot=field=>{
+  const u={[field]:Promise.resolve(),modelError:'HTTP 502'};
+  const root={name:field,userData:u,retryInterior(){
+   retries++;
+   u[field]=pause(100).then(()=>{delete u.modelError;delete root.retryInterior;});
+  }};
+  return root;
+ };
+ const counter=failedRoot('interiorReady'),ward=failedRoot('hospitalReady');
+ view.village.interior.entries.set(2,{root:counter});
+ view.traffic.medical={interiorModules:new Map([[1,ward]]),partMeshes:new Map([[1,{mesh:counter}]])};
+ await prepare.call(view,entry);
+ assert.equal(retries,2);
+ assert.ok(!ward.userData.modelError&&!counter.userData.modelError);
+ const offline=failedRoot('interiorReady');
+ offline.retryInterior=()=>{retries++;};
+ view.village.interior.entries.set(3,{root:offline});
+ await assert.rejects(prepare.call(view,entry),e=>e.preloadRetryable&&/502/.test(e.message));
+ assert.equal(retries,3);
+ view.village.interior.entries.delete(3);
  plot.installationError='Original shop unavailable';
  await assert.rejects(prepare.call(view,entry),/Original shop unavailable/);
  delete plot.installationError;

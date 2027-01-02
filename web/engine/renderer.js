@@ -27,6 +27,8 @@ import { isolateDisplayProp } from './display_prop.js';
 import { buildRoomDecor, fitDecor, fitOriginalHotelFurniture, findHotelTVScreen } from './room_decor.js';
 import { withAssetDeadline } from './optional_asset.js';
 import {startupAsset,startupFetch,startupError,startupProgress} from './startup_assets.js';
+import {rememberInteriorManifest} from './village_interior.js';
+export {rememberInteriorManifest};
 export {startupHealth,startupError,assetTransferMonitor} from './startup_assets.js';
 import {EXTRA_WEAPONS,STANDARD_WEAPON_MODELS,PACK_WEAPONS,isOneHandedWeapon,fitPackWeapon} from './weapon_pack.js';
 import WEAPON_ASSETS from './weapon_pack_assets.json';
@@ -881,8 +883,9 @@ export class RoomRenderer {
     this.camera.add(this.meleeView.group);
     if(this.viewHands.pistol?.userData.importedHands===1&&this.viewHands.rifle?.userData.importedHands===2&&this.viewHands.m16?.userData.importedHands===2)this.realismStatus.hands='ready';
     // Required local original assets. No procedural or photo substitute.
-    const hotelOriginalManifest=await startupFetch(BASE+'world-models/manifest.json',r=>r.json(),{label:'Originale Hotelmöbel: Manifest',onRetry:()=>this.status('Hotelmöbel-Manifest wird erneut geladen …')});
+    const hotelOriginalManifest=await startupFetch(BASE+'world-models/manifest.json',r=>r.json(),{label:'Originale Hotelmöbel: Manifest',attempts:3,onRetry:()=>this.status('Hotelmöbel-Manifest wird erneut geladen …')});
     if(hotelOriginalManifest.format!=='world-models-v1')throw Error('Ungültiges Hotelmöbel-Manifest');
+    rememberInteriorManifest(hotelOriginalManifest);
     const originalHotel=async id=>{
       const slot=HOTEL_LAYOUT[id],file=slot.asset+'-png.glb';
       const record=hotelOriginalManifest.files?.find(f=>f.file===file);

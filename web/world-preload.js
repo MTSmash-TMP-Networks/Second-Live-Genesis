@@ -298,8 +298,25 @@ export class DownloadConcurrency{
   return this.target;
  }
 }
+// Retry small directories and the installed grass pack. Keep the existing inactivity
+// deadline and let leaving the loading screen interrupt the backoff.
+async function assetResponse(fetcher,url,{signal,cache='no-store',...options}){
+ const retry=url.endsWith('.json')||url.startsWith(PREFIX+'nature/grass-field.bin?v=');
+ for(let attempt=0;;attempt++){
+  checkAbort(signal);
+  const response=await fetcher(url,{credentials:'same-origin',cache:attempt?'no-store':cache,signal,...options});
+  if(!retry||attempt>=2||![502,503,504].includes(response.status))return response;
+  response.body?.cancel().catch(()=>{});
+  checkAbort(signal);
+  await new Promise((resolve,reject)=>{
+   const cancel=()=>{clearTimeout(timer);reject(abortError());};
+   const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve();},650*(attempt+1));
+   signal.addEventListener('abort',cancel,{once:true});
+  });
+ }
+}
 export class WorldPreloader{
- constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false,monitor=null}={}){this.monitor=monitor;this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
+ constructor({fetcher=(...args)=>fetch(...args),onBackground=()=>{},inactivityMs=30000,preferCompressed=()=>false,monitor=null}={}){this.monitor=monitor;this.preferCompressed=preferCompressed;this.fetcher=fetcher;this.onBackground=onBackground;this.directories={};this.inactivityMs=inactivityMs;this.completed=new Map();this.background=null;this.backgroundAt=-Infinity;}
  async plan(snapshot,{signal,fullWorld=false,completeWorld=false,publicRadius,radius}={}){
   const selection={fullWorld,completeWorld,publicRadius,radius};
   const needs=worldAssetNeeds(snapshot,selection),kinds=['nature'];
@@ -313,12 +330,15 @@ export class WorldPreloader{
   // uses exactly the URL later requested by the existing model loaders.
   await Promise.all(kinds.map(async kind=>{
    checkAbort(signal);const watch=activityWatch(signal,this.inactivityMs,'Asset-Verzeichnis '+kind);
-   try{const r=await this.fetcher(manifestPaths[kind],{credentials:'same-origin',cache:'no-store',signal:watch.signal});watch.touch();
+   try{const r=await assetResponse(this.fetcher,manifestPaths[kind],{signal:watch.signal});watch.touch();
     if(kind==='npcOverrides'&&r.status===404)return;
     if(!r.ok)throw Error('Asset-Verzeichnis nicht erreichbar: '+kind+' (HTTP '+r.status+')');manifests[kind]=await r.json();checkAbort(watch.signal);
    }catch(error){throw watch.error(error);}finally{watch.stop();}
   }));
-  return buildWorldAssetPlan(snapshot,manifests,{...selection,preferCompressed:this.preferCompressed()});
+  const plan=buildWorldAssetPlan(snapshot,manifests,{...selection,preferCompressed:this.preferCompressed()});
+  checkAbort(signal);
+  this.directories={world:manifests.world,nature:manifests.nature};
+  return plan;
  }
  async download(plan,{signal,onProgress=()=>{},background=false,completeWorld=false}={}){
   checkAbort(signal);
@@ -357,7 +377,7 @@ export class WorldPreloader{
     });
     const stopReader=()=>{reader?.cancel().catch(()=>{});};
     try{
-     const r=await this.fetcher(asset.url,{credentials:'same-origin',cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});
+     const r=await assetResponse(this.fetcher,asset.url,{cache:'default',signal:watch.signal,priority:background?'low':'high',...(background?{headers:{'X-SecondLive-Preload':'background'}}:{})});
      waiting=false;checkAbort(watch.signal);watch.touch();
      if(!r.ok)throw Error(asset.label+' konnte nicht geladen werden (HTTP '+r.status+').');
      transfer?.response(r);p.cached=r.headers?.get?.('X-SecondLive-Asset-Cache')==='hit';if(state)state.receiving=!p.cached;

@@ -7,6 +7,7 @@ import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
 import {grassBrowser} from './grass_browser.mjs';
 import {waterBrowser} from './world_visibility_water.mjs';
+import {furnitureRecovery} from './world_visibility_furniture.mjs';
 import {FireStationView,fireStationSolids} from '../web/engine/fire_station.js';
 import {VillageInterior} from '../web/engine/village_interior.js';
 import {PoliceStationView,policeStationSolids} from '../web/engine/police_station.js';
@@ -214,6 +215,7 @@ function checkPoliceVerge(station){
 }
 
 window.runWorldVisibility=async ({rows,station,fire,homes})=>{
+ await furnitureRecovery();
  checkStopClearance();checkPoliceVerge(station);
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
