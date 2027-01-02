@@ -49,7 +49,7 @@ export async function grassBrowser(renderer){
  scene.add(floor);
  const wind={plantTime:{value:0},plantWind:{value:1}},snow={value:0};
  const field=new GrassField(scene,pack,wind,snow),player={x:1,z:1};
- const doc={half:96,step:2,heights:new Array(97**2).fill(0)};
+ const doc={half:160,step:2,heights:new Array(161**2).fill(0)};
  field.reset(doc,()=>false);
  await field.prepare(player);
  const gl=renderer.getContext(),pixels=new Uint8Array(240*135*4);
@@ -64,21 +64,21 @@ export async function grassBrowser(renderer){
   return n;
  };
  const green=greenPixels(),{calls,triangles}=renderer.info.render;
- check(green>120&&triangles>100&&triangles<190000&&calls<=82,'Visible original grass and bounded draw count');
+ check(green>120&&triangles>100&&triangles<140000&&calls<=70,'Visible original grass and bounded draw count');
  // Isolate actual blade pixels. Keep the player fixed as a probe camera
- // inspects patches from above, even past the old 15 m cutoff.
+ // inspects patches from above, including the new range past 48 m.
  floor.visible=false;
  const probe=distance=>{
-  camera.position.set(1,2,1-distance);camera.lookAt(1,0,.99-distance);
+  camera.position.set(1,4,1-distance);camera.lookAt(1,0,.98-distance);
   read();return greenPixels();
  };
- const near=probe(0),distant=probe(34);
- check(near>240*135*.65&&distant>600&&distant<near&&probe(56)===0,
-  'Unexpected grass coverage at 0 / 34 m: '+near+' / '+distant);
+ const near=probe(0),distant=probe(34),outerGrass=probe(72);
+ check(near>240*135*.65&&distant>600&&distant<near&&outerGrass>120&&outerGrass<distant&&probe(104)===0,
+  'Unexpected grass coverage at 0 / 34 / 72 m: '+near+' / '+distant+' / '+outerGrass);
  floor.visible=true;
  camera.position.set(1,1,1);camera.lookAt(1,0,-1);
- const [close,,far]=field.layers,slots=field.root.children.length;
- check(slots<=210&&far.reach===48,'Residency must be bounded');
+ const close=field.layers[0],far=field.layers.at(-1),slots=field.root.children.length;
+ check(slots<=207&&far.reach===96,'Residency must be bounded');
  const resident=close.tiles.get(0).mesh,version=resident.instanceMatrix.version;
  const outer=far.tiles.get(-2).mesh,outerVersion=outer.instanceMatrix.version;
  for(let i=0;i<25;i++){
@@ -91,14 +91,29 @@ export async function grassBrowser(renderer){
   check(field.root.children.length===slots&&field.root.children.every(m=>m.geometry===pack.geometry),'Tile pool or original geometry changed');
  }
  check(far.tiles.get(-2).mesh===outer&&outer.instanceMatrix.version===outerVersion,'Rebuilt a resident distant plant');
+ // Exercise all mirrored half-tile windows, including travel through zero.
+ for(const x of [18,37,-35,-16.2,1]){
+  await field.prepare({x,z:2-x});
+  check(field.root.children.length===slots,'Travelling grew the grass buffer pool');
+  for(const layer of field.layers){
+   const {size,reach}=layer;
+   for(const tile of layer.tiles.values()){
+    const dx=Math.max(0,Math.abs((tile.x+.5)*size-x)-size*.5);
+    const dz=Math.max(0,Math.abs((tile.z+.5)*size-(2-x))-size*.5);
+    const distance=Math.hypot(dx,dz);
+    if(distance<.9*reach)check(tile.mesh.visible,'Visible grass was prematurely culled');
+    if(distance>reach)check(!tile.mesh.visible,'Grass outside the fade range submitted for drawing');
+   }
+  }
+ }
  const kept=close.tiles.get(-4096).mesh,keptVersion=kept.instanceMatrix.version;
  const changed=field.layers.map(layer=>layer.tiles.get(0));
- const index=48*97+48;doc.heights[index]=20;field.invalidate([index],doc);
+ const index=80*161+80;doc.heights[index]=20;field.invalidate([index],doc);
  await field.prepare(player);
  check(kept.instanceMatrix.version===keptVersion&&close.tiles.get(0).mesh.instanceMatrix.array[13]>.1,'Only edited ground should move');
  check(field.layers.every((layer,i)=>layer.tiles.get(0)!==changed[i]),'Terrain edits missed a distance');
  field.clear();
  check(!field.root.children.length&&field.layers.every(layer=>!layer.tiles.size),'Stale grass after leaving world');
  floor.dispose();floor.geometry.dispose();lawn.dispose();pack.map.dispose();pack.ground.dispose();pack.geometry.dispose();for(const layer of field.layers)layer.material.dispose();
- return {green,near,distant,triangles,calls,slots};
+ return {green,near,distant,outerGrass,triangles,calls,slots};
 }

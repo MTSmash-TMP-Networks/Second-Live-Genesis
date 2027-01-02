@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.26
+
+- Die Wiese reicht mit unveränderter Nahdichte weiter in die Ferne. Die äußere Ausblendung reicht rechnerisch bis 96 Meter. Auf ebenem Boden sind Halme bis rund 88 Meter sichtbar. Die Grafikpuffer werden während der Fahrt wiederverwendet.
+- Die Polizeiwache erhält eine eigene Klinkerfassade, einen überdachten Eingang mit Sichtschutz, einen neuen Empfang, eine Wartezone und beleuchtete Schilder. Das Gebäude entsteht lokal aus dem vorhandenen Grundriss und benötigt keinen zusätzlichen Download.
+- Am Empfang und in den Seitengängen beleuchten drei der vorhandenen sechs Innenleuchten die Einsatzkräfte. Die Wache gibt die Leuchten bei Zerstörung und mit zunehmender Entfernung wieder frei.
+
 ## 0.17.25
 
 - Die drei Flächen eines Grasbüschels stehen aufgefächert im Boden. Die Büschel bedecken die Wiese gleichmäßig und lassen die geraden Unterkanten im Boden verschwinden.

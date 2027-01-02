@@ -5,6 +5,43 @@ import {vegetationClearance} from '../web/engine/free_vegetation.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
 import {grassBrowser} from './grass_browser.mjs';
+import {PoliceStationView,policeStationSolids} from '../web/engine/police_station.js';
+
+function stationBrowser(renderer,station){
+ const scene=new THREE.Scene(),view=new PoliceStationView(scene),gl=renderer.getContext();
+ const camera=new THREE.PerspectiveCamera(63,240/135,.02,134);
+ const [x,,z]=station.origin,plan=JSON.stringify(policeStationSolids(station));
+ scene.add(new THREE.HemisphereLight(0xfffaff,0x69716a,1.8));
+ view.set(station);
+ const {facade,doors,gates}=view.model,materials=new Set();
+ let calls=0,triangles=0;
+ view.root.traverse(o=>{
+  if(!o.isMesh)return;
+  calls++;materials.add(o.material);
+  triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*(o.isInstancedMesh?o.count:1);
+ });
+ check(calls<=14&&triangles<12000&&facade.material.map&&gates.length===2,'Station draw budget or fixtures');
+ const render=(time,offset,night)=>{
+  view.update(time,{x:x+offset,y:.06,z},null,100,night);
+  camera.position.set(x+offset,1.64,z);camera.lookAt(x,1.53,z);
+  renderer.render(scene,camera);
+  check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls>0,'Station WebGL error');
+ };
+ render(0,15,0);
+ check(!view.open&&!facade.material.emissiveIntensity,'Day facade or closed entrance');
+ view.syncLocks(1);render(750,4,1);
+ check(doors.every(d=>Math.abs(d.leaf.position.x)>1.2)&&gates[0].open===0&&gates[1].open===1,'Entry and custody must operate independently');
+ check(facade.material.emissiveIntensity>0&&plan===JSON.stringify(policeStationSolids(station)),'Night facade or changed station footprint');
+ view.root.visible=false;view.setRuined(true);
+ check(!facade.visible&&view.model.exterior.count===view.model.apronCount,'Ruin left a facade or lost its apron');
+ view.setRuined(false);render(1600,12,0);
+ check(facade.visible&&view.model.facade===facade,'Repair replaced facade');
+ const maps=new Set([...materials].map(m=>m.map).filter(Boolean));
+ for(const map of maps)map.addEventListener('dispose',()=>maps.delete(map));
+ view.clear();
+ check(!maps.size&&!view.root,'Station retained textures on exit');
+ return {calls,triangles};
+}
 
 function checkStopClearance(){
  const doc={},roads=Object.freeze([{kind:'parking',yaw:Math.PI/2,x:12,z:12,w:2,d:6}]);
@@ -29,7 +66,7 @@ function checkStopClearance(){
  }
 }
 
-window.runWorldVisibility=async rows=>{
+window.runWorldVisibility=async ({rows,station})=>{
  checkStopClearance();
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
@@ -55,5 +92,6 @@ window.runWorldVisibility=async rows=>{
  check(renderer.getContext().getError()===0,'no WebGL errors');
  const advanced=advancedVisibility(renderer);
  const grass=await grassBrowser(renderer);
- renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass};
+ const police=stationBrowser(renderer,station);
+ renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass,police};
 };

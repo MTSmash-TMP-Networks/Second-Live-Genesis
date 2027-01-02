@@ -723,7 +723,7 @@ export class VillageInterior{
   for(const [id,e] of this.roomEntries)if(!roomIds.has(id)){releaseRoomLighting(e);this.roomEntries.delete(id);}
  }
  get(id){return this.entries.get(id);}
- setNight(night,player,radius=Infinity,maxLights=4){
+ setNight(night,player,radius=Infinity,maxLights=4,fixtures=null){
   const lights=[];for(const [id,e] of this.entries){
    if(e.item.houseRoom!=null){
     const p=e.root.position,dx=p.x-player.x,dz=p.z-player.z,limit=Math.min(radius,10)+(e.inRange?2:0);
@@ -760,11 +760,24 @@ export class VillageInterior{
   // Calibrated on the original shop materials at the game's ACES exposure.
   // Keep shelf labels and tile joints visible under overlapping ceiling lights.
   for(const e of selected)lights.push({shop:e,position:e.position,distance:e.inside?-.1:e.distance});
+  // Nearby civic interiors borrow existing slots. Never grow the light
+  // count or displace lamps while the viewer occupies a house or shop.
+  if(this.lightPool.length&&fixtures&&!occupied&&!localShop)for(const e of fixtures){
+   const p=e.position,d2=(p.x-player.x)**2+(p.y-(player.y??0))**2+(p.z-player.z)**2;
+   if(d2>=24*24)continue;
+   e.distance=Math.sqrt(d2);lights.push(e);
+  }
   lights.sort((a,b)=>a.distance-b.distance);
   const level=Math.max(0,Math.min(1,Number.isFinite(night)?night:0));
   if(this.lightPool.length){
    for(let i=0;i<this.lightPool.length;i++){
     const slot=this.lightPool[i],entry=i<maxLights&&lights[i]?.distance<100?lights[i]:null,source=entry?.light;
+    if(entry?.fixture){
+     slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));
+     slot.color.set(0xfff8ee);slot.distance=5.5;
+     slot.intensity=(16+3*level)*THREE.MathUtils.smoothstep(24-entry.distance,0,12);
+     continue;
+    }
     if(entry?.shop){slot.position.copy(this.root.worldToLocal(this.lightPosition.copy(entry.position)));slot.color.set(0xfff5e5);slot.distance=8.5;slot.intensity=entry.shop.intensity*THREE.MathUtils.smoothstep(100-entry.shop.distance,0,45);continue;}
     slot.color.set(0xffe6c2);
     if(source){source.getWorldPosition(this.lightPosition);slot.position.copy(this.root.worldToLocal(this.lightPosition));}

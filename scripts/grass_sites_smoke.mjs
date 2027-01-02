@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {grassSampler} from '../web/engine/grass_sites.js';
+import {grassSampler,grassScales} from '../web/engine/grass_sites.js';
 import {terrainHeight} from '../web/engine/world_collision_math.js';
 
 const open=()=>false;
@@ -28,26 +28,29 @@ function read(sample,tx=0,tz=0,scale=1){
 const doc=terrain(),sample=grassSampler(doc,open);
 const first=read(sample,-1,0);
 assert.equal(first.length,300);
-// Every open 20 cm cell has exactly one root, including across world zero,
-// and every 80 cm block keeps one of those plants to the furthest distance.
-const plain=grassSampler({half:32,step:2,heights:new Array(33**2).fill(0)},open);
+// A 32 m patch represents a complete outer tile. Verify the partition
+// for negative tile indices too, with no gaps or duplicate plants.
+const plain=grassSampler({half:64,step:2,heights:new Array(65**2).fill(0)},open);
+assert.deepEqual(grassScales,[1,2,4,8]);
 for(const tx of [-1,0]){
- const occupied=new Set();
- for(const scale of [1,2,4]){
-  const batch=read(plain,tx,0,scale);
-  assert.equal(batch.length,scale===4?400:300);
-  const blocks=new Set();
-  for(const {x,z} of batch){
-   const key=Math.floor(x*5)+':'+Math.floor(z*5);
-   if(x>=tx*4&&x<(tx+1)*4&&z<4){
+ const occupied=new Set(),outer=new Set(),mid=new Set();
+ for(const scale of grassScales){
+  const n=8/scale;
+  for(let i=tx*n;i<(tx+1)*n;i++)for(let j=0;j<n;j++){
+   const batch=read(plain,i,j,scale);
+   assert.equal(batch.length,scale===8?400:300);
+   for(const {x,z} of batch){
+    const key=Math.floor(x*5)+':'+Math.floor(z*5);
     assert.ok(!occupied.has(key),'No duplicate plants at different ranges');
     occupied.add(key);
+    if(scale>=4)mid.add(Math.floor(x/.8)+':'+Math.floor(z/.8));
+    if(scale===8)outer.add(Math.floor(x/1.6)+':'+Math.floor(z/1.6));
    }
-   blocks.add(Math.floor(x/.8)+':'+Math.floor(z/.8));
   }
-  assert.equal(blocks.size,25*scale*scale);
  }
- assert.equal(occupied.size,400,'No bare cells in the full meadow');
+ assert.equal(occupied.size,160**2,'Every 20 cm cell keeps its plant');
+ assert.equal(mid.size,40**2,'Every 80 cm block keeps a plant out to 48 m');
+ assert.equal(outer.size,20**2,'Every 1.6 m block keeps a plant in the longest batch');
 }
 assert.ok(new Set(first.map(r=>r.color[1])).size>100);
 assert.ok(read(sample,1,7).length>200,'include the southern extension');

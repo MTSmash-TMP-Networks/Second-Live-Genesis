@@ -8,14 +8,15 @@ function mix(n){
  return n^(n>>>16);
 }
 
-// Partition each 4×4 block of cells once. Twelve plants stay close, three
-// reach the middle distance and one reaches the horizon of the grass field.
-// Coarser batches span more ground but never contain more than 400 plants.
+// Partition each 8×8 block of 20 cm cells once, keeping 48 plants close,
+// 12 at medium range, three out to 48 m, and one out to 96 m. All plants
+// share the same mesh. No tile contains more than 400 plants.
+export const grassScales=[1,2,4,8];
 const cells=new Map();
-for(const scale of [1,2,4]){
+for(const scale of grassScales){
  const list=[];
  for(let j=0;j<20*scale;j++)for(let i=0;i<20*scale;i++){
-  const rank=(i|j)&1?1:(i|j)&2?2:4;
+  const rank=(i|j)&1?1:(i|j)&2?2:(i|j)&4?4:8;
   if(rank===scale)list.push(i,j);
  }
  cells.set(scale,list);
@@ -49,7 +50,13 @@ export function grassSampler(doc,blocked,parks=[]){
   for(let n=0;n<sites.length;n+=2){
    // Shuffle *within* a world block so the longer-lived roots don't form
    // rows. Tile recycling, new paths and camera motion never reseed a plant.
-   const a0=x0+sites[n],b0=z0+sites[n+1];
+   let a0=x0+sites[n],b0=z0+sites[n+1];
+   // Pass one of each four 48 m plants to the outermost batch. Shuffle
+   // the selected quadrant without moving any of the original roots.
+   if(scale>=4){
+    const quadrant=mix((a0>>3)+(b0>>3)*65536+101);
+    a0^=quadrant&4;b0^=(quadrant>>>1)&4;
+   }
    const shuffle=mix((a0>>2)+(b0>>2)*65536);
    const i=a0^(shuffle&3),j=b0^((shuffle>>>2)&3);
    const bits=mix(i+j*65536);

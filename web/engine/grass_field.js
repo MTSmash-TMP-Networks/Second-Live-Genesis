@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {grassSampler} from './grass_sites.js';
+import {grassSampler,grassScales} from './grass_sites.js';
 import {snowSurface} from './street_finish.js';
 import {startupFetch} from './startup_assets.js';
 
@@ -100,15 +100,29 @@ export function grassLawn(material,map){
  material.customProgramCacheKey=()=>key+'-grass-lawn-v2';
 }
 
-// Allow half a tile of lead time for filling the pool at driving speed.
-// All three sets share the same tuft and textures. A plant stays in its
-// original set for life, even when crossing a tile or a fade boundary.
-const offsets=[];
-for(let i=-4;i<=4;i++)for(let j=-4;j<=4;j++){
- const d=Math.max(0,Math.abs(i)-1)**2+Math.max(0,Math.abs(j)-1)**2;
- if(d<3.5**2)offsets.push([i,j,i*i+j*j,d<3**2]);
+// By 92% of the fade range, smoothstep(.54, 1, distance / reach) exceeds
+// .91 and even the tallest tips have sunk below the .09 planting depth.
+const visibleFraction=.92;
+
+// Reflect a half-tile window about the player to preload at least 2 m
+// of travel in each direction without a complete extra ring of tiles.
+function windowOffsets(size){
+ const offsets=[],radius=Math.max(3,3*visibleFraction+2/size);
+ for(let i=-4;i<=4;i++)for(let j=-4;j<=4;j++){
+  const d=Math.max(0,i-.5,-1-i)**2+Math.max(0,j-.5,-1-j)**2;
+  if(d<=radius*radius)offsets.push([i,j,d]);
+ }
+ return offsets.sort((a,b)=>a[2]-b[2]);
 }
-offsets.sort((a,b)=>a[2]-b[2]);
+
+// A tile is drawn only once at least one root could be in range. Three.js
+// also culls off-screen batches using their terrain-aware bounding sphere.
+function inRange(tile,player){
+ const {size,reach}=tile.layer;
+ const dx=Math.max(0,Math.abs((tile.x+.5)*size-player.x)-size*.5);
+ const dz=Math.max(0,Math.abs((tile.z+.5)*size-player.z)-size*.5);
+ return dx*dx+dz*dz<(visibleFraction*reach)**2;
+}
 
 function grassMaterial(map,wind,snow,eye,reach){
  const material=new THREE.MeshStandardMaterial({map,roughness:.96,alphaTest:.32,side:THREE.DoubleSide});
@@ -129,7 +143,7 @@ function grassMaterial(map,wind,snow,eye,reach){
    transformed.x+=wave*min(plantWind,2.)*.046*position.y*position.y*growth;
    // Bury straight lower edges. Lower the tips without narrowing each tuft.
    transformed.y=position.y*growth-.09;
-   if(growth<=0.)transformed=vec3(0.);
+   if(growth<=.09)transformed=vec3(0.);
    #include <project_vertex>`);
   shader.fragmentShader='varying vec2 vGrassLocal;\n'+shader.fragmentShader
    .replace('#include <map_fragment>',`#include <map_fragment>
@@ -139,7 +153,7 @@ function grassMaterial(map,wind,snow,eye,reach){
    .replace('#include <normal_fragment_begin>',`#include <normal_fragment_begin>
     if(!gl_FrontFacing)normal=-normal;`);
  };
- material.customProgramCacheKey=()=> 'free-grass-v2';
+ material.customProgramCacheKey=()=> 'free-grass-v3';
  snowSurface(material,snow,'leaf');
  return material;
 }
@@ -149,8 +163,8 @@ export class GrassField{
   this.root=new THREE.Group();this.root.name='Meadow grass';parent.add(this.root);
   this.geometry=geometry;this.pool=[];this.pending=[];
   this.eye=new THREE.Vector2();
-  this.layers=[1,2,4].map(scale=>({
-   scale,size:4*scale,reach:12*scale,tiles:new Map(),cell:null,
+  this.layers=grassScales.map(scale=>({
+   scale,size:4*scale,reach:12*scale,tiles:new Map(),cell:null,offsets:windowOffsets(4*scale),
    material:grassMaterial(map,wind,snow,this.eye,12*scale)
   }));
  }
@@ -191,25 +205,28 @@ export class GrassField{
   mesh.boundingSphere=new THREE.Sphere();mesh.visible=false;
   this.root.add(mesh);return mesh;
  }
- // Only replace tiles that left a window. Skip the entire residency scan
- // while driving inside one 4 m cell. Keep partially filled queues on moves.
+ // Only replace tiles that left a window. Inside a half tile the range
+ // check can toggle visibility, but no residency changes are necessary.
  update(player,budget=1.2){
   if(!this.sample||!player)return;
+  const moved=this.eye.x!==player.x||this.eye.y!==player.z;
   this.eye.set(player.x,player.z);
   for(const layer of this.layers){
-   const {size,tiles}=layer,x=Math.floor(player.x/size),z=Math.floor(player.z/size),key=x*4096+z;
+   const {size,tiles}=layer,hx=Math.floor(player.x*2/size),hz=Math.floor(player.z*2/size),key=hx*4096+hz;
+   if(moved)for(const tile of tiles.values())if(tile.mesh)tile.mesh.visible=inRange(tile,player);
    if(layer.cell===key)continue;
    layer.cell=key;
-   this.pending=this.pending.filter(tile=>tile.layer!==layer);
-   for(const [dx,dz,,visible] of offsets){
+   if(this.pending.length)this.pending=this.pending.filter(tile=>tile.layer!==layer);
+   const x=hx>>1,z=hz>>1;
+   for(const [i,j] of layer.offsets){
+    const dx=(hx&1)?-i:i,dz=(hz&1)?-j:j;
     const id=(x+dx)*4096+z+dz;
     let tile=tiles.get(id);
-    if(!tile){tile={x:x+dx,z:z+dz,layer};tiles.set(id,tile);}
-    tile.cell=key;tile.visible=visible;
-    if(tile.mesh)tile.mesh.visible=visible;
+    if(!tile){tile={id,x:x+dx,z:z+dz,layer};tiles.set(id,tile);}
+    tile.cell=key;
     if(!tile.ready)this.pending.push(tile);
    }
-   for(const [id,tile] of tiles)if(tile.cell!==key){this.recycle(tile);tiles.delete(id);}
+   for(const tile of tiles.values())if(tile.cell!==key){this.recycle(tile);tiles.delete(tile.id);}
   }
   if(!this.pending.length)return;
   const start=performance.now();
@@ -225,7 +242,7 @@ export class GrassField{
     mesh.boundingSphere.center.set((tile.x+.5)*size,(hi+lo)/2,(tile.z+.5)*size);
     mesh.boundingSphere.radius=Math.hypot(size*Math.SQRT1_2+.38,(hi-lo)/2+.5);
     mesh.instanceMatrix.needsUpdate=mesh.instanceColor.needsUpdate=true;
-    mesh.visible=tile.visible;tile.mesh=mesh;
+    mesh.visible=inRange(tile,player);tile.mesh=mesh;
    }else this.pool.push(mesh);
   }while(this.pending.length&&performance.now()-start<budget);
  }

@@ -6,7 +6,46 @@ import {BeachBall} from '../web/engine/beach_volley.js';
 import {AircraftReceivers} from '../web/engine/aircraft_receivers.js';
 import {windowRoom,windowLightLevel} from '../web/engine/village.js';
 import {TrafficView,publicShuttleModel,taxiPassengerSeat,importedVehicleSatisfied} from '../web/engine/free_traffic.js';
-import {foregroundAvatarStatus} from '../web/engine/free_world.js';
+import {foregroundAvatarStatus,policeLobbyLights} from '../web/engine/free_world.js';
+import {VillageInterior} from '../web/engine/village_interior.js';
+import {skipZeroNpcLight} from '../web/engine/npc_pbr_lighting.js';
+
+function policeReception(renderer,assert){
+ const scene=new THREE.Scene(),root=new THREE.Group(),interior=new VillageInterior(scene,{stableLighting:true});
+ root.position.set(-20,0,85);root.rotation.y=Math.PI/2;scene.add(root);
+ const view={root,model:{collapsed:false}},player={x:-17,y:.06,z:85},slots=interior.lightPool.slice();
+ const anchors=policeLobbyLights(view);
+ const select=(night,eye=player)=>interior.setNight(night,eye,32,6,policeLobbyLights(view));
+ const active=()=>slots.filter(l=>l.intensity>0);
+ const camera=new THREE.OrthographicCamera(-.2,.2,.2,-.2,.1,10);
+ // Check reflected light on front-facing PBR surfaces at the server's
+ // reception and patrol posts, isolated from the time-of-day sky.
+ const material=new THREE.MeshStandardMaterial({color:0x91674f,roughness:.65});
+ material.onBeforeCompile=skipZeroNpcLight;
+ const probe=new THREE.Mesh(new THREE.PlaneGeometry(.5,.5),material);
+ probe.rotation.y=Math.PI/2;scene.add(probe);
+ const gl=renderer.getContext(),pixel=new Uint8Array(4);
+ const read=(x,z)=>{
+  probe.position.set(x,1.56,z);camera.position.set(x+3,1.56,z);camera.lookAt(probe.position);
+  renderer.render(scene,camera);gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
+  assert(gl.getError()===gl.NO_ERROR,'Station lighting WebGL');
+  return pixel[0];
+ };
+ for(const night of [0,.5,1]){
+  select(night);
+  assert(active().length===3&&policeLobbyLights(view)===anchors,'Station lost lights or rebuilt anchors');
+  assert(read(-20.83,85)>65&&read(-18.35,82.15)>35&&read(-18.35,90.2)>35,'Dark police staff');
+ }
+ const full=active()[0].intensity;
+ select(1,{...player,x:0});
+ assert(active().length===3&&active().every(l=>l.intensity<full),'Station approach fade');
+ select(1,{...player,x:20});assert(!active().length,'Distant lobby consumed slots');
+ view.model.collapsed=true;select(1);assert(!active().length&&read(-20.83,85)===0,'Ruin still emits light');
+ view.model.collapsed=false;select(1);
+ assert(active().length===3&&slots.length===6&&slots.every((l,i)=>l===interior.lightPool[i]&&!l.castShadow),'Repair changed the light budget');
+ view.model=null;select(1);assert(!active().length,'Removed station kept its lights');
+ probe.geometry.dispose();material.dispose();
+}
 // Exercise the real TrafficView handoff for both the occupied car and bus.
 // Only the module anchors matter here, so no remote model bank is needed.
 function hospitalDriveBy(assert){
@@ -59,6 +98,7 @@ export async function run(offline=false){
  ground.rotation.x=-Math.PI/2;scene.add(ground);
  const camera=new THREE.OrthographicCamera(-8,8,8,-8,.1,30);camera.position.set(0,10,0);camera.up.set(0,0,-1);camera.lookAt(0,0,0);
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});renderer.setSize(128,128);document.body.appendChild(renderer.domElement);
+ policeReception(renderer,assert);
  const batch=new GroundLightBatch(root,2);
  batch.begin();batch.add(0,0,0,4,4,new THREE.Color(0xffdfac),.5,()=>.14);batch.end();
  const read=()=>{renderer.render(scene,camera);const gl=renderer.getContext(),pixel=new Uint8Array(4);gl.readPixels(64,64,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);assert(gl.getError()===0,'WebGL error');return pixel[0];};

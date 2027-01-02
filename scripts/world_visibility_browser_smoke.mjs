@@ -4,12 +4,14 @@ import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 const bundle=process.argv[2];if(!bundle)throw Error('Missing test bundle');
-const rows=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`import json
+const fixture=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`import json
 from tempfile import TemporaryDirectory
 from free_world import FreeWorld
+from police_station import station_at
 with TemporaryDirectory() as path:
     world=FreeWorld(path,lambda:100.,wall=lambda:0.)
-    print(json.dumps([row for row in world.window_snapshot()['scenery'] if row['kind']=='tree']))
+    rows=[row for row in world.window_snapshot()['scenery'] if row['kind']=='tree']
+    print(json.dumps(dict(rows=rows,station=station_at(85.))))
 `],{maxBuffer:16*1024*1024,timeout:120000}).toString());
 const server=createServer(async(req,res)=>{
  if(req.url==='/test.js'){res.setHeader('content-type','text/javascript');res.end(await readFile(bundle));return;}
@@ -24,6 +26,6 @@ try{
  page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error'&&m.text().includes('THREE.WebGLProgram'))errors.push(m.text());});
  await page.goto('http://127.0.0.1:'+server.address().port+'/');
  await page.waitForFunction(()=>window.runWorldVisibility);
- console.log('Clear visibility and original forest WebGL:',JSON.stringify(await page.evaluate(rows=>window.runWorldVisibility(rows),rows)));
+ console.log('Clear visibility and original forest WebGL:',JSON.stringify(await page.evaluate(data=>window.runWorldVisibility(data),fixture)));
  assert.deepEqual(errors,[]);
 }finally{await browser?.close();await new Promise(r=>server.close(r));}
