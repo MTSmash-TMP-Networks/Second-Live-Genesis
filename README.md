@@ -1,8 +1,12 @@
 # Second Live – World Genesis
 
-**V0.17.31 · Natürliche Wiesenränder und Reifenspuren**
+**V0.17.32 · Durchgehende Seespiegelungen**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.32 – Durchgehende Seespiegelungen
+
+Auf beiden Seen bleibt die Spiegelung der Umgebung beim Annähern, Fahren und Schwimmen erhalten. Auch beim Wechsel des Grafikprofils behält die Wasserfläche dasselbe Material. Im Performance-Profil aktualisiert das Spiel das Spiegelbild seltener. Wellen, Licht und Regen reagieren weiterhin in jedem Bild.
 
 ## Neu in 0.17.31 – Wiesenränder und Reifenspuren
 

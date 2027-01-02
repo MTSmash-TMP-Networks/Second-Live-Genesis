@@ -4,7 +4,8 @@ import {aircraftReceiverUniforms,aircraftReceiverGLSL} from './aircraft_receiver
 export function lakeShader(){
  const uniforms=THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
   color:{value:new THREE.Color(0xffffff)},tDiffuse:{value:null},textureMatrix:{value:new THREE.Matrix4()},
-  clock:{value:0},daylight:{value:1},storm:{value:0},rain:{value:0},reflectReady:{value:0},
+  clock:{value:0},daylight:{value:1},storm:{value:0},rain:{value:0},
+  skyTop:{value:new THREE.Color(0x448cca)},
   skyColor:{value:new THREE.Color(0xb0cfe0)},lightDir:{value:new THREE.Vector3(0,1,0)}
  }]);
  Object.assign(uniforms,aircraftReceiverUniforms());
@@ -28,8 +29,8 @@ export function lakeShader(){
  varying vec4 vReflection;
  varying float vDepth;
  uniform sampler2D tDiffuse;
- uniform float clock,daylight,storm,rain,reflectReady;
- uniform vec3 skyColor,lightDir;
+ uniform float clock,daylight,storm,rain;
+ uniform vec3 skyColor,skyTop,lightDir;
  #include <fog_pars_fragment>
  ${aircraftReceiverGLSL}
  float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
@@ -38,7 +39,8 @@ export function lakeShader(){
   vec2 center=vec2(hash(cell+vec2(6.2,1.9)),hash(cell+vec2(4.7,8.1)))*.64+.18;
   vec2 d=fract(g)-center;
   float dist=length(d),age=fract(clock*.83+hash(cell+offset)),r=age*.66;
-  float envelope=exp(-pow((dist-r)*20.0,2.0))*(1.0-age)*smoothstep(.02,.08,dist);
+  float ring=(dist-r)*20.0;
+  float envelope=exp(-ring*ring)*(1.0-age)*smoothstep(.02,.08,dist);
   return d/max(.001,dist)*sin((dist-r)*83.0)*envelope;
  }
  void main(){
@@ -53,12 +55,16 @@ export function lakeShader(){
   vec3 v=normalize(cameraPosition-vWorld);
   float facing=clamp(dot(n,v),0.0,1.0);
   float fresnel=.025+.975*pow(1.0-facing,4.0);
+  // Reflect the same horizon and zenith as the sky dome. Restrict the
+  // projected scene to its footprint, so motion between captures never
+  // smears the last row of pixels over the rest of the lake.
+  float elevation=clamp(reflect(-v,n).y,0.,1.);
+  vec3 sky=mix(skyColor,skyTop,pow(elevation,.58)*smoothstep(.085,.42,elevation));
   vec2 proj=vReflection.xy/max(.0001,vReflection.w)+slope*.22;
-  vec3 reflected=skyColor*.82;
-  if(reflectReady>.5&&vReflection.w>0.0){
-   vec3 image=texture2D(tDiffuse,clamp(proj,vec2(.003),vec2(.997))).rgb;
-   reflected=mix(reflected,image,.92);
-  }
+  vec2 edgeUV=min(proj,1.-proj);
+  float coverage=step(.0001,vReflection.w)*smoothstep(0.,.04,min(edgeUV.x,edgeUV.y));
+  vec3 image=texture2D(tDiffuse,clamp(proj,vec2(.003),vec2(.997))).rgb;
+  vec3 reflected=mix(sky,image,.92*coverage);
   float depth=max(vDepth,0.0),absorb=1.0-exp(-depth*4.8);
   vec3 shallow=mix(vec3(.033,.047,.041),vec3(.115,.166,.098),daylight);
   vec3 deep=mix(vec3(.008,.022,.029),vec3(.020,.092,.079),daylight);

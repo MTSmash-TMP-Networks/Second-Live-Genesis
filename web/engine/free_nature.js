@@ -23,40 +23,105 @@ function edgeTexture(){
  for(let x=0;x<n;x++){const a=Math.round(255*Math.min(1,x/9,(n-1-x)/9));data.set([a,a,a,255],x*4);}
  const t=new THREE.DataTexture(data,n,1);t.wrapT=THREE.RepeatWrapping;t.magFilter=THREE.LinearFilter;t.minFilter=THREE.LinearFilter;t.needsUpdate=true;return t;
 }
-// Reflect the actual landscape in a small render target. The reflection
-// is distorted by fine, multi-directional wave normals and rain impacts,
-// not by wide alternating color bands.
-// Shared render budget for all lakes.
-export function lakeReflectionDue(now,last,sharedLast){return now-last>=400&&now-sharedLast>=200;}
-function lakeReflector(geo,lake,all,budget,vegetation,aircraft){
- // Reflector's plane is local XY with a +Z normal. Align the clipped
- // heightfield geometry to this plane, preserving every world coordinate.
- geo.translate(0,-lake.level-.006,0);geo.rotateX(Math.PI/2);
- const mesh=new Reflector(geo,{textureWidth:256,textureHeight:256,multisample:0,clipBias:.002,shader:lakeShader()});
- // Reflector clones uniforms; bind the live shared wrappers afterwards.
- if(aircraft)Object.assign(mesh.material.uniforms,aircraft.uniforms);
- mesh.rotation.x=-Math.PI/2;mesh.position.y=lake.level+.006;
- mesh.material.transparent=true;mesh.material.depthWrite=false;mesh.material.side=THREE.DoubleSide;mesh.material.fog=true;
- mesh.name='Freshwater lake';mesh.renderOrder=3;mesh.userData.noImpact=true;
- const renderReflection=mesh.onBeforeRender,worldCamera=new THREE.Vector3();
- let last=-Infinity;
- mesh.onBeforeRender=function(renderer,scene,camera,...args){
-  const u=mesh.material.uniforms;camera.getWorldPosition(worldCamera);
-  const distance=Math.hypot(worldCamera.x-lake.x,worldCamera.z-lake.z);
-  if(mesh.userData.reflectionsEnabled===false||!camera.isPerspectiveCamera||renderer.xr?.isPresenting||worldCamera.y<lake.level+.025||distance>Math.max(lake.rx,lake.rz)+25){
-   u.reflectReady.value=0;return;
+// Planar reflections depend on the water height, not the shore outline.
+// Keep separate clipped meshes for frustum culling, but share one capture
+// and projection for all the lakes on the same plane.
+export function lakeReflectionDue(now,last,sharedLast,economy=false){
+ return now-last>=(economy?800:400)&&now-sharedLast>=200;
+}
+
+// Fit the reflected camera to the visible water, with room for waves and
+// camera motion between captures. Reflector mirrors view-space X. A lake
+// straddling the eye plane needs the whole viewport (e.g. while swimming).
+function reflectionWindow(camera,view,banks,y,corner,fogFar){
+ let left=Infinity,right=-Infinity,bottom=Infinity,top=-Infinity;
+ for(const {x,z,rx,rz} of banks){
+  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity,near=Infinity,far=-Infinity;
+  for(let i=0;i<4;i++){
+   corner.set(x+(i&1?rx:-rx),y,z+(i&2?rz:-rz)).applyMatrix4(camera.matrixWorldInverse);
+   near=Math.min(near,-corner.z);far=Math.max(far,-corner.z);
+   if(-corner.z<=camera.near)continue;
+   corner.x=-corner.x;corner.applyMatrix4(camera.projectionMatrix);
+   x0=Math.min(x0,corner.x);x1=Math.max(x1,corner.x);
+   y0=Math.min(y0,corner.y);y1=Math.max(y1,corner.y);
   }
-  const now=performance.now();if(!lakeReflectionDue(now,last,budget.last))return;
-  budget.last=now;
-  // Avoid recursive reflections and skip tiny ground plants only in the
-  // reflected pass; real trees, terrain and buildings remain visible.
-  const others=all.filter(o=>o!==mesh).map(o=>[o,o.visible]);others.push([vegetation,vegetation.visible]);
-  for(const [o] of others)o.visible=false;
+  if(far<=camera.near||near>=fogFar)continue;
+  if(near<=camera.near){left=bottom=-1;right=top=1;break;}
+  if(x0>1||x1< -1||y0>1||y1< -1)continue;
+  left=Math.min(left,x0);right=Math.max(right,x1);
+  bottom=Math.min(bottom,y0);top=Math.max(top,y1);
+ }
+ if(left===Infinity)return false;
+ left=Math.max(-1,left-.24);right=Math.min(1,right+.24);
+ bottom=Math.max(-1,bottom-.24);top=Math.min(1,top+.24);
+ view.matrixWorld.copy(camera.matrixWorld);
+ view.far=camera.far;view.viewport=camera.viewport;
+ const p=view.projectionMatrix.copy(camera.projectionMatrix).elements;
+ p[0]*=2/(right-left);p[8]=(2*p[8]+right+left)/(right-left);
+ p[5]*=2/(top-bottom);p[9]=(2*p[9]+top+bottom)/(top-bottom);
+ return true;
+}
+
+function lakeReflector(geo,lake,planes,budget,nature){
+ const height=lake.level+.006;
+ geo.computeBoundingBox();
+ const bounds=geo.boundingBox,bank={x:(bounds.min.x+bounds.max.x)/2,z:(bounds.min.z+bounds.max.z)/2,
+  rx:(bounds.max.x-bounds.min.x)/2,rz:(bounds.max.z-bounds.min.z)/2};
+ // Reflector uses local XY with a +Z normal. Every mesh keeps the same
+ // world alignment so a single texture matrix works for the entire plane.
+ geo.translate(0,-height,0);geo.rotateX(Math.PI/2);
+ const plane=planes.get(height);
+ const mesh=plane?new THREE.Mesh(geo,plane.material):new Reflector(geo,{
+  textureWidth:256,textureHeight:256,multisample:0,clipBias:.002,shader:lakeShader()
+ });
+ mesh.rotation.x=-Math.PI/2;mesh.position.y=height;
+ mesh.name='Freshwater lake';mesh.renderOrder=3;mesh.userData.noImpact=true;
+ if(plane){
+  plane.banks.push(bank);
+  mesh.onBeforeRender=plane.capture;
+  return mesh;
+ }
+ const material=mesh.material,u=material.uniforms;
+ if(nature.aircraftReceivers)Object.assign(u,nature.aircraftReceivers.uniforms);
+ material.transparent=true;material.depthWrite=false;material.side=THREE.DoubleSide;material.fog=true;
+ material.forceSinglePass=true; // No overlapping faces in a clipped water plane.
+ const reflect=mesh.onBeforeRender,banks=[bank],view=new THREE.PerspectiveCamera(),corner=new THREE.Vector3();
+ const hidden=[],vegetation=nature.vegetation.root;
+ // An empty projection has no footprint until the first valid capture.
+ u.textureMatrix.value.elements.fill(0);
+ const previousProjection=new THREE.Matrix4();
+ let last=-Infinity,warned=false;
+ const capture=(renderer,scene,camera)=>{
+  if(!camera.isPerspectiveCamera||camera.matrixWorld.elements[13]<=height)return;
+  // Lower-cost profiles refresh less often. They never replace the water
+  // material, clear its reflection, or change its geometry.
+  if(!lakeReflectionDue(performance.now(),last,budget.last,nature.performance?.reflections===false))return;
+  if(!reflectionWindow(camera,view,banks,height,corner,scene.fog?.far??camera.far))return;
   const target=renderer.getRenderTarget(),xr=renderer.xr.enabled,shadows=renderer.shadowMap.autoUpdate;
-  try{renderReflection.call(mesh,renderer,scene,camera,...args);u.reflectReady.value=1;last=now;}
-  catch(e){u.reflectReady.value=0;mesh.visible=true;renderer.xr.enabled=xr;renderer.shadowMap.autoUpdate=shadows;renderer.setRenderTarget(target);console.warn('Lake reflection disabled:',e.message||e);mesh.onBeforeRender=()=>{};}
-  finally{for(const [o,visible] of others)o.visible=visible;}
+  const plants=vegetation.visible,autoUpdate=scene.matrixWorldAutoUpdate;
+  previousProjection.copy(u.textureMatrix.value);
+  for(const other of nature.lakes){hidden.push(other.visible);other.visible=false;}
+  vegetation.visible=false;
+  // The main pass already propagated the scene transforms this frame.
+  scene.matrixWorldAutoUpdate=false;
+  try{
+   reflect.call(mesh,renderer,scene,view);
+  }catch(error){
+   // A lost target must not permanently disable future captures.
+   u.textureMatrix.value.copy(previousProjection);
+   renderer.xr.enabled=xr;renderer.shadowMap.autoUpdate=shadows;renderer.setRenderTarget(target);
+   if(camera.viewport)renderer.state.viewport(camera.viewport);
+   if(!warned){console.warn('Lake reflection update failed:',error);warned=true;}
+  }finally{
+   last=budget.last=performance.now();
+   scene.matrixWorldAutoUpdate=autoUpdate;
+   vegetation.visible=plants;
+   for(let i=0;i<hidden.length;i++)nature.lakes[i].visible=hidden[i];
+   hidden.length=0;
+  }
  };
+ mesh.onBeforeRender=capture;
+ planes.set(height,{material,banks,capture});
  return mesh;
 }
 function noImpact(mesh){mesh.userData.noImpact=true;return mesh;}
@@ -403,10 +468,10 @@ export class NatureSurface{
     }
    }
   }
-  const reflectionBudget={last:-Infinity};
+  const planes=new Map(),reflectionBudget={last:-Infinity};
   for(const lake of doc.lakes||[]){
    const geo=lakeGeometry(doc,lake);if(!geo.attributes.position.count){geo.dispose();continue;}
-   const mesh=lakeReflector(geo,lake,this.lakes,reflectionBudget,this.vegetation.root,this.aircraftReceivers);this.lakes.push(mesh);this.details.add(mesh);
+   const mesh=lakeReflector(geo,lake,planes,reflectionBudget,this);this.lakes.push(mesh);this.details.add(mesh);
   }
  }
  // Clip hiking paths against newly paved lanes and gardens, including
@@ -456,8 +521,13 @@ export class NatureSurface{
   const boxes=this.vegetation.boxes.filter(box=>!plots.has(box)).concat(clear);
   this.grassField.reset(this.doc,meadowClearance(this.doc,boxes,this.vegetation.roads),lawns);
  }
- update(now,day,weather,horizon,lightDir,player){
-  for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}
+ update(now,day,weather,horizon,lightDir,player,skyTop=horizon){
+  for(const lake of this.lakes){
+   if(!lake.isReflector)continue;
+   const u=lake.material.uniforms;
+   u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;
+   u.skyColor.value.copy(horizon);u.skyTop.value.copy(skyTop);u.lightDir.value.copy(lightDir);
+  }
   this.vegetation.update(now,player,weather,this.performance?.vegetation??1);
   this.snowCover.value=weather.cover||0;
   this.grassField?.update(player);

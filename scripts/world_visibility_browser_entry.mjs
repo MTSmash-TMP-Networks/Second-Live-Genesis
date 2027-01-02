@@ -6,6 +6,7 @@ import {vegetationClearance} from '../web/engine/free_vegetation.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
 import {grassBrowser} from './grass_browser.mjs';
+import {waterBrowser} from './world_visibility_water.mjs';
 import {FireStationView,fireStationSolids} from '../web/engine/fire_station.js';
 import {VillageInterior} from '../web/engine/village_interior.js';
 import {PoliceStationView,policeStationSolids} from '../web/engine/police_station.js';
@@ -237,7 +238,7 @@ window.runWorldVisibility=async ({rows,station,fire,homes})=>{
  });
  check(renderer.getContext().getError()===0,'no WebGL errors');
  const advanced=advancedVisibility(renderer);
- const grass=await grassBrowser(renderer);
+ const grass=await grassBrowser(renderer),water=await waterBrowser(renderer);
  const police=stationBrowser(renderer,station),firehouse=fireBrowser(renderer,fire),houses=checkHouses(homes);
- renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass,police,firehouse,houses};
+ renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass,water,police,firehouse,houses};
 };
