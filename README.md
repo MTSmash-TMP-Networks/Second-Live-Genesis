@@ -1,8 +1,16 @@
 # Second Live – World Genesis
 
-**V0.17.27 · Gewahrsamszellen aus der Nähe**
+**V0.17.28 · Einrichtung und Stadtmöbel aus der Nähe**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.28 – Einrichtung und Stadtmöbel aus der Nähe
+
+In der Polizeiwache und bei der Feuerwehr stehen jetzt geformte Sitzschalen auf Stahlträgern. An den Arbeitsplätzen sind Tastaturen und Telefone zu sehen, in den offenen Feuerwehrspinden hängen Einsatzjacken. Die Anzeigen und die Sprechanlage am Eingang sind feste Ausstattungsdetails.
+
+In den Wohnhäusern haben Betten und Sofas weichere Konturen. Waschbecken, Spülen und WCs sind innen ausgeformt. Auch die Einrichtung für Markt, Café und taktisches Büro sowie Bänke, Pflanzkübel, Haltestellen und Hafenausstattung sind überarbeitet.
+
+Die Details entstehen beim Aufbau der Objekte. Dafür ist kein zusätzliches Grafikpaket nötig. Die Modelle bleiben beim Annähern dieselben. Die Free World unterstützt weiterhin Desktop und Touch.
 
 ## Neu in 0.17.27 – Gewahrsamszellen aus der Nähe
 

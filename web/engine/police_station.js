@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {stationFurnishings} from './station_furnishings.js';
 import {custodyRoom} from './custody_room.js';
 import {restoreCuts,splitSolids,stopSections} from './structure_fracture.js';
 import {syncStationDamage} from './structure_damage.js';
@@ -86,6 +87,21 @@ function lobbyFloor(parts,furniture){
    ctx.fillStyle='#09192408';ctx.fillRect(u-r,v-r,width*1024/w+2*r,depth*512/d+2*r);
   }
  }
+ // Contact below the metal feet. No extra light, shadow map or draw.
+ if(ctx.createRadialGradient){
+  const contact=(x,z,r)=>{
+   const u=512+x*1024/w,v=256+z*512/d,g=ctx.createRadialGradient(u,v,1,u,v,r);
+   g.addColorStop(0,'#06101ad6');g.addColorStop(1,'#06101a00');ctx.fillStyle=g;
+   ctx.fillRect(u-r,v-r,2*r,2*r);
+  };
+  for(const [role,x,,z,width] of parts){
+   if(role==='chair')contact(x,z,24);
+   for(const side of [-1,1]){
+    if(role==='bench')for(const dz of [-.243,.243])contact(x+side*1.93*(width-.1)/5,z+dz,10);
+    if(role==='desk')for(const dz of [-.25,0,.25])contact(x+side*(width/2-.097),z+dz,12);
+   }
+  }
+ }
  const material=new THREE.MeshBasicMaterial({map});material.color=furniture.color;
  const floor=new THREE.Mesh(new THREE.PlaneGeometry(w,d,18,10).rotateX(-Math.PI/2),material);
  floor.position.y=.066;floor.name='Steinboden';return floor;
@@ -120,8 +136,7 @@ function signage(planes){
   }
   ctx.restore();
  }
- // Blue district map. A single static graphic also serves the visitor
- // information board and the two workstation displays.
+ // Blue district map for the visitor information board.
  ctx.save();ctx.translate(0,1280);
  rect(0,0,1024,768,'#183b59');rect(0,0,1024,101,'#0f2a40');
  text('REVIER    /    01',190,53,42);text('STADTGEBIET',812,53,36,'#94d4ed');
@@ -164,15 +179,6 @@ function architecture(root,station){
    frame(list,x+(i/gaps-.5)*(w-.055),y,z,post?.055:.027,h,post?d:.034,post?0x243447:metal);
   }
   for(const height of [0,.83,1.96,h-.06])frame(list,x,y+height,z,w,.06,d*.88,0x26374a);
- }
- function monitor(x,y,z){
-  room(x,y,z,.29,.021,.19,metal);room(x,y+.021,z,.063,.20,.058,metal);
-  room(x,y+.13,z,.59,.35,.043,0x263344);
-  signs.push([10,x,y+.31,z-.022,.565,.32,Math.PI]);
-  // The visitor sees the enclosure and stand, not the operator's display.
-  room(x,y+.209,z+.026,.16,.069,.015,0x536372);
-  for(let i=0;i<3;i++)room(x,y+.38+.018*i,z+.023,.38,.008,.004,0x121f2b);
-  room(x,y+.005,z-.22,.43,.018,.128,0x344452);
  }
  let apronCount=0;
  for(const [role,x,y,z,w,h,d] of station.parts){
@@ -235,31 +241,10 @@ function architecture(root,station){
     for(const edge of [2.83,6.03])wall(side*edge,.06,5,.078,2.74,.24,metal);
     break;
    }
-   case 'counter':{
-    const front=z+d/2,top=y+h;
-    room(x,y,z,w-.17,.13,d-.1,metal);
-    room(x,y+.13,z,w,.736,d,0x162e46);
-    room(x,top-.184,z,w-.035,.095,d-.025,0x273443);
-    room(x,top-.089,z,w+.055,.089,d+.075,0xe6e1d8);
-    strip(x,top-.129,front+.008,w-.06,.021,.045,0xffd69a);
-    // Stone centre panel and recessed oak ends, all below the countertop.
-    room(x,.195,front+.012,2.38,.726,.034,0xe1e4e3);
-    signs.push([2,0,.57,front+.031,2.09,.29]);
-    for(const side of [-1,1]){
-     for(let i=0;i<12;i++)room(side*(1.243+i*.081),.2,front+.01,.065,.713,.053,
-      [0xc38f5b,0xbc8453,0xd19b63][i%3]);
-     monitor(side*1.31,top,z);
-    }
-    // Document tray, forms, pen block and a visitor-facing district map.
-    room(-.69,top,z+.17,.31,.026,.23,metal);
-    room(-.69,top+.026,z+.17,.285,.016,.205,white);
-    room(-.49,top,z+.18,.061,.084,.061,navy);
-    for(let i=0;i<3;i++)room(-.51+i*.018,top+.084,z+.18,.011,.078+i*.014,.011,i===1?white:blue);
-    room(.69,top,z+.12,.29,.024,.17,navy);
-    room(.69,top+.024,z+.12,.29,.225,.025,metal);
-    signs.push([10,.69,top+.136,z+.134,.269,.20]);
+   case 'counter':
+    strip(x,y+h-.129,z+d/2+.008,w-.06,.021,.045,0xffd69a);
+    signs.push([2,0,.57,z+d/2+.031,2.09,.29]);
     break;
-   }
    case 'office':{
     piece(0x513b30);
     const front=z+d/2;
@@ -320,47 +305,6 @@ function architecture(root,station){
     root.add(leaf);
     break;
    }
-   case 'bench':
-    room(x,.416,z,w,.08,.54,metal);
-    for(const s of [-1,1])room(x+1.25*s,y,z,.075,.36,.48,metal);
-    for(let i=-2;i<=2;i++){
-     room(x+i*.65,.495,z,.61,.082,.55,0x205c7e);
-     room(x+i*.65,.575,z+.245,.61,.38,.08,0x226283);
-     room(x+i*.65,.95,z+.245,.60,.031,.081,metal);
-    }
-    for(const offset of [-1.6,-.65,.65,1.6]){
-     room(x+offset,.496,z+.12,.039,.232,.053,metal);
-     room(x+offset,.728,z,.058,.033,.41,oak);
-    }
-    break;
-   case 'desk':
-    room(x,y+h-.062,z,w,.062,d,oak);
-    for(const side of [-1,1])room(x+side*(w/2-.12),y,z,.17,h-.06,d-.06,metal);
-    monitor(x-.31,y+h,z);monitor(x+.31,y+h,z);
-    break;
-   case 'chair':
-    room(x,y,z,.1,.45,.1,metal);room(x,y,z,.64,.06,.12,metal);
-    room(x,y+.45,z,w,.14,.56,navy);room(x,y+.58,z-.24,w,.56,.12,navy);
-    break;
-   case 'files':case 'lockers':{
-    piece(0x697f92);
-    const count=Math.round(w/.58);
-    for(let j=0;j<count;j++){
-     const cx=x+w*((j+.5)/count-.5);
-     room(cx,.13,z+d/2,w/count-.025,h-.13,.035,role==='files'?0xc1cccd:0x36678e);
-     if(role==='files'){
-      for(let shelf=0;shelf<4;shelf++)room(cx,.5+shelf*.43,z+d/2+.03,.18,.036,.035,metal);
-     }else{
-      room(cx+.17,1.02,z+d/2+.03,.054,.148,.055,metal);
-      for(let l=0;l<3;l++)room(cx,1.74+.05*l,z+d/2+.026,.27,.014,.01,navy);
-     }
-    }
-    break;
-   }
-   case 'bollard':
-    wall(x,y,z,w,h,d,metal);
-    for(const level of [.12,.76,.82])strip(x,level,z,w+.006,.036,d+.006,white);
-    break;
    case 'planter':
     wall(x,y,z,w,h,d,0x687683);wall(x,y+h-.064,z,w+.045,.064,d+.044,metal);
     wall(x,y+h,z,w-.08,.012,d-.08,0x513f33);
@@ -400,10 +344,7 @@ function architecture(root,station){
   frame(clear,side*.6,.06,5.028,1.2,2.42,.028,0x71afc8);
   doors.push({side,leaf,slats,clear});root.add(leaf);
  }
- room(1.43,1.08,5.169,.197,.366,.069,metal);
- for(let i=0;i<4;i++)room(1.43,1.297+.028*i,5.205,.129,.009,.006,navy);
- strip(1.43,1.134,5.206,.072,.069,.01,0xffc465);
- room(0,.069,4.09,2.26,.006,1.42,metal);
+ room(0,.068,4.09,2.26,.006,1.42,metal);
  for(let i=-6;i<=6;i++)room(0,.075,4.09+i*.099,2.20,.002,.033,0x485864);
  room(0,3.53,0,17.56,.017,9.65,0xd3dce2);
  // Oak ceiling raft and suspended luminaires over reception and the aisles.
@@ -452,12 +393,14 @@ function architecture(root,station){
  for(const {leaf,slats,clear} of doors){batch(leaf,slats,furniture);batch(leaf,clear,lens);}
  for(const {leaf,slats} of gates)batch(leaf,slats,furniture);
  root.add(signage(signs));
+ const furnishings=stationFurnishings(station.parts,'police');
+ if(furnishings)root.add(furnishings);
  const cells=[];
  for(const side of [-1,1]){
   const cell=custodyRoom(station.parts,side,cells[0]?.material);
   if(cell){cells.push(cell);root.add(cell);}
  }
- return {exterior,apronCount,doors,furniture,gates,lights,facade,cells};
+ return {exterior,apronCount,doors,furniture,gates,lights,facade,cells,furnishings};
 }
 
 function nearDoor(p,x,z){
@@ -496,6 +439,7 @@ export class PoliceStationView{
   this.root.visible=dx*dx+dz*dz<(radius+18)**2;
   if(!this.root.visible||this.model.collapsed)return;
   this.model.furniture.color.setScalar(.96-.27*darkness);
+  this.model.furnishings?.material.color.setScalar(1-.17*darkness);
   this.model.cells[0]?.material.color.setScalar(1-.17*darkness);
   if(this.model.facade)this.model.facade.material.emissiveIntensity=.9*darkness;
   const [x,,z]=this.station.entrance;

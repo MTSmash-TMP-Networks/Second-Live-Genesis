@@ -12,14 +12,25 @@ import {snowSurface} from './street_finish.js';
 function street(batch,{kind,x,z}){
  const steel=0x203b47,brass=0xc9a160,oak=0xab6742;
  const box=(u,y,v,w,h,d,c)=>batch.box(x+u,y+.02,z+v,w,h,d,c);
- const band=([lo,r,hi,s,n],color)=>{
-  const at=(a,h,r)=>[x+Math.sin(a)*r,h+.019,z+Math.cos(a)*r];
+ const at=(a,h,r)=>[x+Math.sin(a)*r,h+.019,z+Math.cos(a)*r];
+ // Close exposed shoulders only. Adjacent rings already meet, so interior
+ // discs can be spent on the seating frames and recessed bin openings.
+ const bands=profiles.harbor[kind];
+ function band([lo,r,hi,s,n],color,index){
+  const next=bands[index+1],aperture=kind==='bin'&&!next;
   for(let i=0;i<n;i++){
    const a=2*Math.PI*i/n,b=2*Math.PI*(i+1)/n;
    batch.face(at(a,lo,r),at(b,lo,r),at(b,hi,s),at(a,hi,s),56,color);
-   batch.face([x,hi+.019,z],at(a,hi,s),at(b,hi,s),[x,hi+.019,z],56,color);
+   if(aperture){
+    batch.face(at(a,hi,.19),at(a,hi,s),at(b,hi,s),at(b,hi,.19),56,color);
+    batch.face(at(a,.61,.19),at(a,hi,.19),at(b,hi,.19),at(b,.61,.19),56,steel,.48);
+    batch.face(at(a,.61,0),at(a,.61,.19),at(b,.61,.19),at(b,.61,0),56,steel,.28);
+   }else if(!next||next[1]!==s){
+    const inner=next?.[1]??0;
+    batch.face(at(a,hi,inner),at(a,hi,s),at(b,hi,s),at(b,hi,inner),56,color);
+   }
   }
- };
+ }
  if(kind==='shelter'){
   for(const s of [-1,1]){
    for(const v of [-.64,.91])box(1.72*s,1.12,v,.09,2.24,.09,steel);
@@ -31,20 +42,27 @@ function street(batch,{kind,x,z}){
   box(0,2.41,0,3.55,.09,2.18,0x6a8390);
   box(0,1.39,.94,3.42,1.6,.09,0x74939b);
   for(const u of [-1,0,1])box(u,1.35,.86,.06,1.8,.08,steel);
-  box(0,.52,.7,3.26,.11,.44,oak);
-  box(0,.84,.83,3.26,.33,.09,oak);
+  for(let j=0;j<4;j++)box(0,.517,.534+j*.111,3.26,.072,.097,j%2?oak:0xa86138);
+  for(const height of [.74,.921])box(0,height,.83,3.26,.153,.074,oak);
   for(const u of [-1.4,1.4])box(u,.24,.71,.12,.48,.4,steel);
+  for(const side of [-1,1])box(1.72*side,1.21,.14,.085,.081,1.47,brass);
  }else if(kind==='bench'){
-  for(const u of [-.78,.78])box(u,.26,.02,.1,.52,.9,steel);
-  for(let i=0;i<5;i++)box(0,.49,-.41+i*.17,1.9,.09,.15,oak);
-  for(const y of [.72,.93])box(0,y,.38,1.9,.16,.09,oak);
+  for(const u of [-.78,.78]){
+   box(u,.229,0,.068,.418,.73,steel);
+   box(u,.684,.428,.067,.65,.056,steel);
+   box(u,.576,-.207,.044,.314,.044,steel);
+   box(u,.737,.054,.072,.044,.603,steel);
+   box(u,.028,0,.108,.056,.758,steel);
+  }
+  for(let i=0;i<5;i++)box(0,i===0?.464:.48,-.41+i*.17,1.9,.083,.15,i%2?0xa66038:oak);
+  for(const y of [.677,.812,.947])box(0,y,.371,1.9,.115,.07,oak);
  }else if(kind==='lamp'){
-  profiles.harbor.lamp.forEach((b,i)=>band(b,i===5?0xffe6aa:steel));
+  bands.forEach((b,i)=>band(b,i===5?0xffe6aa:i===3?brass:steel,i));
  }else if(kind==='bin'){
-  profiles.harbor.bin.forEach((b,i)=>band(b,i===2?brass:steel));
+  bands.forEach((b,i)=>band(b,i===2?brass:steel,i));
  }else if(kind==='hydrant'){
-  profiles.harbor.hydrant.forEach((b,i)=>band(b,i===6?0x932423:0xb33e28));
-  box(0,.69,0,.48,.16,.17,0xb33e28);
+  bands.forEach((b,i)=>band(b,i===1||i===5?0x932423:0xb33e28,i));
+  for(const side of [-1,1])box(side*.22,.699,0,.079,.153,.148,brass);
  }
 }
 function restaurant(batch,site){

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.28
+
+- Polizei und Feuerwehr erhalten neue Wartebänke, Schreibtische, Empfangs- und Schrankmöbel. Die Feuerwehr zeigt zusätzlich Helme, Schutzkleidung, Stiefel und Schlauchrollen. Die feste Einrichtung nutzt pro Wache eine gebündelte Geometrie mit gemeinsam genutzten Oberflächen.
+- Wohnmöbel, Sanitärkeramik, Küchen, Verkaufs- und Caféausstattung sowie das taktische Büro bekommen räumlich ausgearbeitete Details. Die bisherigen Interaktionspunkte und Kollisionsflächen bleiben erhalten.
+- Parkbänke, Blumen, Haltestellen, Volleyballnetze und die vor Ort erzeugte Hafenausstattung erhalten feinere Formen und Materialien. Vorhandene importierte Modelle bleiben erhalten.
+- Die Grafiktests prüfen zusätzlich die Abmessungen der Wohnmöbel, die Tiefe der Becken, die Ausstattung der Wachen, deren Grafikbudget und die Wiederherstellung nach Schäden.
+
 ## 0.17.27
 
 - Beide Gewahrsamszellen erhalten geformte Edelstahlbecken mit Armaturen, neue Liegen mit textiler Bettwäsche, Fliesen, Bodenabläufe und detaillierte Sprechanlagen. Die Maße der Kollisionskörper und die Wege durch die Wache bleiben gleich.
