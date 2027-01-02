@@ -443,6 +443,24 @@ def clip(poly,n,k):
             t=da/(da-db);out.append((a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t))
     return out
 
+@lru_cache(maxsize=64)
+def face_pattern(width,height,cols,rows):
+    """Local Voronoi polygons depend on a facade's size, not its address.
+
+    Reuse the clipping work across identical houses. Always translate into
+    fresh world-space lists so damage never changes a neighbour's cells.
+    """
+    w={'axis':0,'verticalAxis':1,'s':[width,height,0.],'cols':cols,'rows':rows}
+    sites=[site(w,c,r) for r in range(rows) for c in range(cols)]
+    cells=[]
+    for j,p in enumerate(sites):
+        poly=[(-width/2,-height/2),(width/2,-height/2),(width/2,height/2),(-width/2,height/2)]
+        for k,q in enumerate(sites):
+            if k!=j:poly=clip(poly,(q[0]-p[0],q[1]-p[1]),(q[0]**2+q[1]**2-p[0]**2-p[1]**2)/2)
+        cells.append((p,tuple(poly)))
+    return tuple(cells)
+
+
 @lru_cache(maxsize=48)
 def faces_for(origin,size,native_floor=None):
     result=[]
@@ -458,20 +476,18 @@ def faces_for(origin,size,native_floor=None):
         a=[0.]*3;b=[0.]*3
         for j,start,end in ((axis,layer,layer+1),(u,cs,ce),(v,rs,re)):
             a[j]=origin[j]+size[j]*edges[j][start];b[j]=origin[j]+size[j]*edges[j][end]
-        w={'axis':u,'verticalAxis':v,'p':[(x+y)/2 for x,y in zip(a,b)],'s':[y-x for x,y in zip(a,b)],'cols':ce-cs,'rows':re-rs}
-        sites=[site(w,c,r) for r in range(w['rows']) for c in range(w['cols'])]
+        width=size[u]*(edges[u][ce]-edges[u][cs])
+        height=size[v]*(edges[v][re]-edges[v][rs])
+        cx,cy=(a[u]+b[u])/2,(a[v]+b[v])/2
         parts=[]
-        for j,p in enumerate(sites):
-            c,r=j%w['cols'],j//w['cols'];cell=[0]*3;cell[axis]=layer;cell[u]=cs+c;cell[v]=rs+r
-            poly=[(-w['s'][u]/2,-w['s'][v]/2),(w['s'][u]/2,-w['s'][v]/2),(w['s'][u]/2,w['s'][v]/2),(-w['s'][u]/2,w['s'][v]/2)]
-            for k,q in enumerate(sites):
-                if k!=j:poly=clip(poly,(q[0]-p[0],q[1]-p[1]),(q[0]**2+q[1]**2-p[0]**2-p[1]**2)/2)
-            poly=[(x+w['p'][u],y+w['p'][v]) for x,y in poly]
+        for j,(p,local) in enumerate(face_pattern(width,height,ce-cs,re-rs)):
+            r,c=divmod(j,ce-cs);cell=[0]*3;cell[axis]=layer;cell[u]=cs+c;cell[v]=rs+r
+            poly=[(x+cx,y+cy) for x,y in local]
             lo=a[:];hi=b[:]
             for dim,i in ((u,0),(v,1)):
                 lo[dim]=min(p[i] for p in poly);hi[dim]=max(p[i] for p in poly)
             parts.append({'index':part_index(*cell),'bounds':[lo,[y-x for x,y in zip(lo,hi)]],
-                          'axes':[u,v,axis],'poly':poly,'site':[p[0]+w['p'][u],p[1]+w['p'][v]]})
+                          'axes':[u,v,axis],'poly':poly,'site':[p[0]+cx,p[1]+cy]})
         result.append(([a,[y-x for x,y in zip(a,b)]],parts))
     return result
 

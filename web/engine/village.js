@@ -291,7 +291,7 @@ export class VillageView{
   // No extra 32 cm slab crossing a walkable door threshold.
   this.box(group,[0,h-.13,0],[w+.32,.26,d+.32],this.roof);
   this.box(group,[0,h-.48,0],[w+.18,.18,d+.18],this.trim);
-  const front=p[0]<-65?1:-1,fx=front*w/2;
+  const front=row.door?.side??(p[0]<-65?1:-1),fx=front*w/2;
   for(const side of [-1,1]){
    for(let floor=1;floor<Math.floor(h/2.5)+1;floor++){
     const y=1.5+floor*2.25;if(y+.62>=h-.4)continue;

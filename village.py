@@ -794,6 +794,8 @@ class Village:
                        ('Schön, dich im Park zu sehen!', 'Ja, lass uns eine Runde gehen.') if together and parks.friend(a['slot'],b['slot']) else
                        ('Ein schöner Platz für eine Pause.', 'Hier ist es wirklich angenehm.') if together else
                        GREETINGS[(int(now//11)+a['slot']+b['slot'])%len(GREETINGS)])
+                households=getattr(world,'households',None)
+                if households:lines=households.conversation(a,b,lines,now)
                 a.update(socialPartner=b['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=True,socialLine=lines[0])
                 b.update(socialPartner=a['slot'],socialUntil=now+5.5,socialStart=now,socialLeader=False,socialLine=lines[1])
                 break
@@ -1171,6 +1173,8 @@ class Village:
                     job=self.maintenance.job
                     if job and job['slot']==n['slot']:self.maintenance.cancel(now)
         if public and public.match:public.match.update(now,hours,players,showers,evading)
+        households=getattr(world,'households',None)
+        if households:households.tick(now,dt)
         if getattr(self,'growth',None):self.growth.tick(now,dt)
         if getattr(self,'site_work',None):self.site_work.tick(now,dt)
         if getattr(world,'law',None):world.law.tick(now,dt,evading)

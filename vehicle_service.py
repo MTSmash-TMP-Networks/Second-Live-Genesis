@@ -514,7 +514,7 @@ class TowService:
 
     def ready(self,c,now):
         from free_traffic import recovery_at
-        if (not c or c.get('owner') is not None or c.get('passenger') is not None
+        if (not c or c.get('owner') is not None or c.get('passenger') is not None or c.get('carpool')
                 or c.get('towed') or c.get('serviceState')):
             return False
         wreck=recovery_at(c)

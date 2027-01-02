@@ -1,8 +1,20 @@
 # Second Live – World Genesis
 
-**V0.17.29 · Parks, Buslinien und Kernkraftwerk Küste**
+**V0.17.30 · Stadtwachstum, Familien und Fahrgemeinschaften**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.30 – Stadtleben
+
+In der Free World zeigt die Handy-App **Stadtleben** den nächsten Bauabschnitt, den Wohnbedarf, laufende Fahrgemeinschaften und die letzte Familiennachricht. Tippe auf einen Haushalt, um die Mitglieder, das Alter des Nachwuchses und die belegten Plätze zu sehen. Die Liste ist nach Entfernung sortiert.
+
+Die beiden Bauleute nutzen zuerst die vertrauten drei Grundstücke. Danach suchen sie entlang bestehender Straßen nach Lücken und verlängern geeignete Wohnstraßen. Baugrund, Holz, Zufahrten und freie Flächen entscheiden, wie weit die Stadt wachsen kann. Ab fünf Projekten beschleunigt Wohnbedarf die nächste Erschließung. In Baupausen können belegte Häuser einen begehbaren Anbau mit eigenem Außeneingang erhalten. Der Anbau erhöht die Kapazität von drei auf vier Personen.
+
+Die Familienzeit läuft, solange jemand in der Free World spielt. Nach frühestens fünf aktiven Minuten kann der erste neue Haushalt einziehen, nach sechs Minuten das erste Baby zur Welt kommen. Nach 30 Minuten ab Geburt können erwachsene Kinder eine eigene Wohnung beziehen. Bei Platzmangel können später zugezogene Paare nach zwei Stunden das Haus an die nächste Generation übergeben. Familienstand, Bauplätze und Anbauten bleiben über Neustarts hinweg erhalten.
+
+Kinder und erwachsene Wohnungssuchende erscheinen zunächst im Haushaltsregister. Zusätzlich zu den bisherigen Figuren werden bis zu zehn eingezogene Erwachsene in Spielernähe gleichzeitig als Personen simuliert. Die Einwohnerzahl im Handy umfasst die Wohnhaushalte. Gäste, Einsatzkräfte und Spieler werden dort nicht mitgezählt. Die Familien Brandt und Keller können mit ihren beiden vorhandenen Pendlerautos gemeinsam zur Schicht und zurück fahren.
+
+Die zehn Tevy-Modelle lädt der reguläre Asset-Build. Quellen und Versionen stehen in [SITE_MODELS.md](SITE_MODELS.md). Der optionale Grafiktest läuft nach dem Build mit `node scripts/world_visibility_homes.mjs /pfad/zu/polyhaven/world-models` und einem installierten Playwright-Chromium.
 
 ## Neu in 0.17.29 – Parks, Buslinien und Kernkraftwerk Küste
 

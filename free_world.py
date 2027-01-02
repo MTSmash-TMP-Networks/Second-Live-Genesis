@@ -484,6 +484,10 @@ class FreeWorld:
         self.public_transit=PublicTransit(self)
         from world_damage import WorldDamage
         self.world_damage=WorldDamage(self)
+        from home_extensions import HomeExtensions
+        from household_life import HouseholdLife
+        self.renovations=HomeExtensions(self)
+        self.households=HouseholdLife(self)
 
     def refresh_parking(self):
         from residential_parking import residential_bays
@@ -967,6 +971,8 @@ class FreeWorld:
                           **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()],
                 villageRoads=ROADS,townGrowth=self.growth.public,residentialParking=self.residential_parking,
                 blocks=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()])
+        result['population']=self.households.public
+        if revision!=self.revision:result['annexes']=self.renovations.public
         result['terrainEdits']=list(self.earth_edits.items())
         result['groundBlasts']=self.ground_blasts
         result['maintenance']=self.maintenance.snapshot()
@@ -1044,6 +1050,7 @@ class FreeWorld:
              bool((getattr(self.village,'construction',None) or {}).get('door',{}).get('open')),
              self.service_damage.scene_key(exclude_hospital=True) if scheduled else self.service_damage.scene_key(),
              tuple((p['id'],p['bounds'][1][1]) for p in self.growth.colliders),
+             tuple(p['id'] for p in self.renovations.colliders),
              tuple(p['id'] for p in self.street_solids()),
              frozenset(self.world_damage.removed),self.world_damage.breach_epoch,
              tuple(p['id'] for p in world_rubble.settled(self) if 'rubbleFor' not in p),
@@ -1074,6 +1081,7 @@ class FreeWorld:
             colliders.extend(p for p in self.active_frontier if p['hp']>0)
             colliders.extend(world_rubble.static_slots(self))
             colliders+=self.growth.colliders
+            colliders+=self.renovations.colliders
             colliders.extend(self.street_solids())
             colliders.extend(p for p in self.world_damage.park_solids() if p['hp']>0)
             # Native collision IDs are stable. Keep their slot numbers stable
@@ -1241,6 +1249,7 @@ class FreeWorld:
                 for name in ('apron','approach'):
                     if row.get(name):reserved.append(row[name])
                 if row.get('taxiParking'):reserved.append(row['taxiParking']['bounds'])
+        reserved.extend(self.growth.reserved)
         for key in LOTS:
             future=house(self,key);reserved.append(future["bounds"])
             reserved.extend(footprints({**future,"roads":roads_for(key)}))
@@ -1356,6 +1365,7 @@ class FreeWorld:
             yield from getattr(self,'fire_parts',())
         yield from (p for p in getattr(self,'active_frontier',()) if p['hp']>0)
         if hasattr(self,'growth'):yield from self.growth.colliders
+        if hasattr(self,'renovations'):yield from self.renovations.colliders
         if getattr(self,'traffic',None) and self.traffic.service:yield from self.traffic.service.solids()
     def solid_rows(self):
         yield from self.exterior_solid_rows()
@@ -1445,6 +1455,7 @@ class FreeWorld:
             for r in self.placement_actors():
                 yield self.body_box(r['position'])
             yield from self.growth.clearance
+            yield from self.renovations.reserved
             for b in self.village.structure.solids():yield b['bounds']
             from free_traffic import car_bounds
             for c in self.traffic.cars.values():
@@ -1582,6 +1593,10 @@ class FreeWorld:
             writer.close()
             self._impact_writer=None
         with self.lock:
+            if hasattr(self,'households'):
+                self.households.flush()
+                self.renovations.flush()
+                self.growth.flush()
             if self._wal_keeper is not None:
                 self._wal_keeper.close()
                 self._wal_keeper=None
@@ -1775,6 +1790,7 @@ class FreeWorld:
             if not self.presence_active(row,now):
                 self.law.forget(row,now)
                 self.traffic.release(player,row,now);self.players.pop(player,None)
+                if not self.players:self.households.flush(background=True)
                 self.drive_buffer.forget(player)
                 self._texture_snapshot_cache.pop(player,None)
     def disconnect(self,player):
@@ -1785,6 +1801,10 @@ class FreeWorld:
                 self.law.forget(row,now)
                 self.traffic.release(player,row,now)
             self.players.pop(player,None)
+            if row and not self.players:
+                self.households.flush()
+                self.renovations.flush()
+                self.growth.flush()
             self.drive_buffer.forget(player)
             self._texture_snapshot_cache.pop(player,None)
             self.day.forget(player)
@@ -1901,6 +1921,7 @@ class FreeWorld:
         if self.site_work.site:out['constructionWork']=self.site_work.public
         out['cellLocks']=self.cell_locks
         out['cityLife']=self.city_life.snapshot()
+        out['population']=self.households.public
         out['npcs']=self.village.snapshot()
         out['corpses']=self.village.corpses(self.clock())+self.player_defeats(self.clock())
         # A client can request a lost index even when its world revision is
@@ -1917,6 +1938,7 @@ class FreeWorld:
                             **({'fallAge':max(0.,self.clock()-r['fallAt'])} if r.get('fallAt') is not None else {})} for r in self.village.rows.values()]
             out['villageRoads']=ROADS
             out['townGrowth']=self.growth.public
+            out['annexes']=self.renovations.public
             out['residentialParking']=self.residential_parking
             out['blocks']=[{**{k:v for k,v in b.items() if k!='owner'},**({'modelName':self.models[b['model']]['name'],'modelBytes':self.models[b['model']]['bytes']} if b['model'] in self.models else {})} for b in self.blocks.values()]
         out['snapshotMs']=round((time.perf_counter()-snapshot_start)*1000,2)
@@ -2301,6 +2323,7 @@ class FreeWorld:
         approach=self.terrain.doc['frontier']['sites'].get('base',{}).get('approach')
         need(not approach or not overlap(b,s,*approach),'Zufahrt zur Militärbasis freihalten',409)
         need(not any(overlap(b,s,*part['bounds']) for part in self.frontier_parts),'Bauwerk im Stellplatz',409)
+        need(not any(overlap(b,s,*box) for box in self.renovations.reserved),'Hausanbau und Zugang freihalten',409)
         need(not any(overlap(b,s,*box) for box in self.growth.reserved),'Bauplatz oder Zufahrt der Stadt reserviert',409)
         need(not any(overlap(b,s,*bay['bounds']) for bay in self.residential_parking),'Stellplatz reserviert',409)
         need(not self.park_life.reserved(b,s),'Öffentlicher Freizeitbereich oder Fußweg bleibt frei',409)

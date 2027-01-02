@@ -72,8 +72,8 @@ console.log('Room model placement and phone UI checks passed');
 // The room and base inventory tests run without the optional weapon pack.
 // Keep the real trigger and sound mappings when evaluating game.js in isolation.
 function baseInventoryTest(...args){
- const test=new Function('EXTRA_WEAPONS','PACK_WEAPONS','isAutomaticWeapon','weaponSoundVariant',...args);
- return test.bind(null,{},{},isAutomaticWeapon,weaponSoundVariant);
+ const test=new Function('EXTRA_WEAPONS','PACK_WEAPONS','isAutomaticWeapon','weaponSoundVariant','tacticalArena',...args);
+ return test.bind(null,{},{},isAutomaticWeapon,weaponSoundVariant,null);
 }
 const cycle=baseInventoryTest(getPart("const weaponIds=","const clipSize=")+"return nextWeapon;")();
 assert.equal(cycle(null,1),'pistol');assert.equal(cycle('pistol',1),'rifle');
@@ -118,7 +118,7 @@ bodies.sofa.v=[1,0,0];assert.equal(furniturePose('sofa',bodies.sofa),null);
 
 // Scope mode is visual only: toggle and reject wrong weapon / reload / posture.
 const zoomTest=new Function('assert',`
-let equipped='rifle',scopeZoom=false,held=null,posture=null,reloadId=null,first=true,renderer=null;
+let tacticalArena=null,equipped='rifle',scopeZoom=false,held=null,posture=null,reloadId=null,first=true,renderer=null;
 const nodes={},$=id=>nodes[id]??={hidden:true,textContent:'',setAttribute(){}};
 const canPlay=()=>true,document={body:{classList:{toggle(){}}}};
 `+getPart("function setScopeZoom(","function chooseWeapon(")+`
@@ -284,7 +284,8 @@ const phoneMarkup=html.slice(html.indexOf('<section id="phone"'),html.indexOf('<
 for(const id of ['welcome','character-editor','arsenal','updater','account-form','phone-page-home'])assert.ok(phoneMarkup.includes('id="'+id+'"'),id+' is inside phone');
 assert.ok(ids.includes('character-preview')&&ids.includes('minimap-canvas'));
 assert.ok(!/<section id="phone"[^>]*\bhidden\b/.test(html),'phone initially visible');
-const nav=new Function(getPart('function allowedPhonePage(','function showPhonePage(')+'return allowedPhonePage;')();
+const phoneRouting=getPart('const phonePages=','let assetCacheBusy=');
+const nav=new Function(phoneRouting+'return allowedPhonePage;')();
 assert.equal(nav('home',false,false),'welcome');assert.equal(nav('models',false,false),'welcome');
 assert.equal(nav('settings',true,true),'character');assert.equal(nav('character',false,true),'character');
 assert.equal(nav('inventory',true,false),'inventory');assert.equal(nav('settings',true,false),'settings');
@@ -292,6 +293,21 @@ assert.equal(nav('welcome',true,false),'home');
 assert.equal(nav('sms',true,false),'sms');assert.equal(nav('sms',false,false),'welcome');assert.equal(nav('sms',true,true),'character');
 for(const id of ['phone-app-sms','phone-page-sms','sms-contact','sms-text','sms-thread','sms-send','sms-unread','sms-toast'])assert.ok(ids.includes(id),id);
 assert.ok(game.includes("api('/api/sms'"));assert.ok(game.includes("audio.play('sms'"));
+assert.equal(nav('town',true,false),'town');assert.equal(nav('town',false,false),'welcome');assert.equal(nav('town',true,true),'character');
+for(const id of ['phone-app-town','phone-page-town','town-news','town-work','town-families'])assert.ok(phoneMarkup.includes('id="'+id+'"'),id);
+{
+ const nodes={},$=id=>nodes[id]??={dataset:{},querySelector:()=>({})};
+ let refreshed=0;
+ const show=new Function('$','refreshNeighbourhood','updateFlashlightUI',
+  'const started=true,studioOpen=false;let freeState;'+phoneRouting+getPart('function showPhonePage(','function updatePhone(')+
+  "return state=>{freeState=state;showPhonePage('town');};")($,()=>refreshed++,()=>{});
+ show({population:{}});assert.equal($('phone-app-town').hidden,false);assert.equal($('phone-page-town').hidden,false);
+ assert.equal($('phone-nav-title').textContent,'Stadtleben');assert.equal(refreshed,1);
+ for(const state of [{},null]){
+  show(state);assert.equal($('phone-app-town').hidden,true);assert.equal($('phone-page-town').hidden,true);
+  assert.equal($('phone').dataset.page,'home');assert.equal(refreshed,1);
+ }
+}
 const mapMath=new Function(getPart('function minimapProject(','function minimapRoomShapes(')+'return {minimapProject,minimapEdge};')();
 let mp=mapMath.minimapProject(2,2,{x:2,z:2,yaw:0},10);assert.equal(mp[0],96);assert.equal(mp[1],96);
 mp=mapMath.minimapProject(0,-1,{x:0,z:0,yaw:0},10);assert.equal(mp[0],96);assert.equal(mp[1],86);
@@ -776,7 +792,16 @@ assert.ok(game.includes('sceneEpoch:freeState.collisionPacket?.epoch??-1'));
   assert.equal(transport.mode,'HTTP · Weltbeitritt');
  }finally{globalThis.fetch=originalFetch;transport.close();}
 }
-assert.ok(game.includes('freeView.setTerrain(s.terrain,result.terrainVisual)'));
+assert.ok(game.includes('syncFreeTerrain(s,result,terrain);'));
+{
+ const calls=[],view={traffic:{terrainRevision:0},blastSerial:0,setTerrain(doc,visual){this.terrain=doc;calls.push([doc,visual]);}};
+ const sync=new Function('freeView',getPart('function selectFreeTerrain(','function applyFreeSnapshot(')+
+  'return (s,r)=>syncFreeTerrain(s,r,selectFreeTerrain(r,s.terrainSnapshot));')(view);
+ const s={},packet={terrain:{heights:[1]},terrainVisual:{color:'green'}};
+ sync(s,packet);assert.deepEqual(calls,[[packet.terrain,packet.terrainVisual]]);
+ sync(s,structuredClone(packet));assert.equal(calls.length,1);
+ view.traffic.terrainRevision++;sync(s,packet);assert.equal(calls.length,2);
+}
 console.log('Server collision cache, per-building repair cache and old-server fallback verified');
 console.log('Village repair targeting, full rebuild and own block repair routing passed');
 
@@ -938,7 +963,7 @@ console.log('Live cockpit, vehicle warnings, external HUD and control fallback v
 assert.ok(game.includes("({eye,target}=vehicleCameraPose(carPose,freeState.lookYaw||0,freeState.lookPitch||0))"));
 assert.ok(game.includes("vehicleOrbitPose(carPose,camYaw+(freeState.lookYaw||0),freeState.lookPitch||0)"));
 const independentLookTest=new Function('assert',`
- let posture=null,first=false,footCameraMode=0,footCameraDistance=4,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
+ let tacticalArena=null,posture=null,first=false,footCameraMode=0,footCameraDistance=4,freeState={vehicle:'car',lookYaw:0,lookPitch:0,cameraDistance:4},player={yaw:.75,pitch:0};
  const setScopeZoom=()=>{};
  `+getPart('function changeView(){','function freeKey(')+`
  changeLook(120,50,.003);assert.ok(Math.abs(freeState.lookYaw+.36)<1e-8);
