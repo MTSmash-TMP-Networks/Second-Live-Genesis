@@ -2968,11 +2968,15 @@ export class BrakeTrails{
   const points=tireContactPoints(row,root),width=bounded(vehicleSize(row)[0]*.105,.16,.28);
   for(let i=0;i<4;i++){
    const p=points[i],surface=row.wheelSurface?.[i];
-   // Slow AI and service vehicles may have no surface sample. Only the
-   // actual meadow mesh consumes this mask, never road or paving materials.
+   // AI and service vehicles can lack surface samples. Apply the same
+   // clearance as the grass so city traffic cannot fill the page pool
+   // with invisible marks or keep the grass tracking shader active.
+   if(row.wheelContact?.[i]===false||surface&&!TIRE_LOOSE.has(surface)||tracks.blocked?.(p[0],p[1])){
+    sample.points[i]=null;
+    continue;
+   }
    const water=terrainWater(terrain,p[0],p[1]);
-   if(row.wheelContact?.[i]===false||surface&&!TIRE_LOOSE.has(surface)||
-      water>0&&water>terrainHeight(terrain,p[0],p[1])+.025){
+   if(water>0&&water>terrainHeight(terrain,p[0],p[1])+.025){
     sample.points[i]=null;
     continue;
    }

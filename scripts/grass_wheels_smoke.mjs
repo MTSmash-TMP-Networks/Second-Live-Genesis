@@ -49,6 +49,15 @@ assert.equal(stamps.length,10,'no tracks through water or the return to dry land
 marks.step(row,root,terrain,4,.05,view,90);
 step(8.9);
 assert.equal(stamps.length,10,'distant vehicles cannot evict nearby track pages');
+delete row.wheelSurface;
+grassTracks.blocked=()=>true;
+step(9.1);step(9.3);
+assert.equal(stamps.length,10,'missing AI surface data must not allocate grass pages on pavement');
+grassTracks.blocked=x=>x<0;
+root.rotation.set(0,0,0);step(9.5);step(9.7);
+assert.equal(stamps.length,12,'only the wheels off the paved area leave marks');
+assert.ok(stamps.slice(-2).every(([from,to])=>from[0]>0&&to[0]>0));
+delete grassTracks.blocked;
 marks.dispose();assert.equal(marks.grassSamples.size,0);
 
 // Real streamed NPC with its original truck model. The sparse motion snapshots

@@ -184,6 +184,7 @@ export class GrassField{
    layer.tiles.clear();layer.cell=null;
   }
   this.pending=[];
+  this.tracks.blocked=doc?blocked:null;
   this.sample=doc?grassSampler(doc,blocked,parks):null;
  }
  recycle(tile){
