@@ -17,6 +17,35 @@ STOPS=(
 )
 DWELL_SECONDS=8.
 
+def shelter_offset(key):
+    # The hotel bay runs parallel to the kerb. The angled village approaches
+    # need room for the front and rear overhang as the shuttle turns in.
+    return {'hotel':2.68,'country':2.68,'coast':4.55}.get(key,4.2)
+
+
+def glass_shelter(key,p,yaw):
+    """The GLB faces +Z. One owner, six separate solids and an open front."""
+    from free_traffic import local_point
+    position=local_point(p,yaw,shelter_offset(key),.1)
+    position[1]=.042
+    angle=yaw-math.pi/2
+    def panel(x,z,w,d,y,h):
+        poly=[]
+        for u,v in ((-1,-1),(1,-1),(1,1),(-1,1)):
+            a,_,b=local_point(position,angle,x+u*w/2,z+v*d/2)
+            poly.append([a,b])
+        xx,zz=zip(*poly)
+        return dict(axes=[0,2,1],poly=poly,bounds=[
+            [min(xx),position[1]+y,min(zz)],[max(xx)-min(xx),h,max(zz)-min(zz)]])
+    pieces=[panel(0,-.644,4.1,.12,0,2.4),
+            panel(-1.95,0,.13,1.34,0,2.4),panel(1.95,0,.15,1.34,0,2.4),
+            panel(-.94,-.385,1.93,.48,0,.49),panel(-2.358,.58,.42,.49,0,1.02),
+            panel(0,.01,4.14,1.66,2.35,.15)]
+    bounds=panel(-.25,0,4.65,1.68,0,2.5)['bounds']
+    return dict(id='bus-stop-'+key+':shelter',kind='park-part',bounds=bounds,hp=100,solid=True,
+                type='glass-bus-shelter',position=position,yaw=angle,pieces=pieces)
+
+
 class PublicTransit:
     def __init__(self,world,line=1):
         self.world=world;self.line=line;self.express=None
@@ -29,7 +58,8 @@ class PublicTransit:
             self.reserved.extend(self.express.reserved)
 
     def prepare(self):
-        from free_traffic import road_car,wrap,car_bounds,intersects as hull_intersects
+        from free_traffic import road_car,wrap,car_bounds,intersects as hull_intersects,nearby_collision_volume,vehicle_solid_intersects
+        from village_structure import prism_overlap
         from park_life import box
         w=self.world;t=w.traffic
         if not t.routes:return
@@ -48,12 +78,11 @@ class PublicTransit:
                     p=pose(w,bx,bz);q=[bx+math.cos(a)*2.1,0.,bz-math.sin(a)*2.1];q[1]=w.village.walk_height(q[0],q[2])
                     if abs(p[1]-.085)>.025 or abs(q[1])>.025:continue
                     if w.blocked(q) or t.terrain.water(q[0],q[2])>0 or t.occupied(w,c,p,a,static,walkers=False):continue
-                    sx,sz=q[0]+math.cos(a)*1.5,q[2]-math.sin(a)*1.5
-                    if key=='hotel':sx,sz=bx-3.1,bz+3.15
-                    y=w.village.walk_height(sx,sz)
-                    sign=box(sx-.12,sz-.56,sx+.12,sz+.56,1.55)
-                    sign[0][1]=y
-                    if w.blocked([sx,y,sz]) or t.terrain.water(sx,sz)>0:continue
+                    shelter=glass_shelter(key,p,a)
+                    if any(prism_overlap(*shelter['bounds'],part)
+                           for part in nearby_collision_volume(static,*shelter['bounds'])):continue
+                    corners=shelter['pieces'][-1]['poly']
+                    if any(abs(w.village.walk_height(u,v))>.04 or t.terrain.water(u,v)>0 for u,v in corners):continue
                     paths=HotelGuests.platform(w,p,a,key) if self.line==2 else {}
                     if any(w.blocked(pt) or t.terrain.water(pt[0],pt[2])>0 for pt in paths.get('walkway',())):continue
                     for lead in (10,13,16):
@@ -61,12 +90,12 @@ class PublicTransit:
                         if not i:continue
                         xx,zz,aa=r.sample(d+lead);o=access_curve(w,c,p,a,pose(w,xx,zz),aa,static)
                         if not o:continue
-                        if any(hull_intersects(pp,ay,sign,c) for path in (i,o) for pp,ay in path.points):continue
+                        if any(vehicle_solid_intersects(pp,ay,shelter,c) for path in (i,o) for pp,ay in path.points):continue
                         safe_wait=[*paths.get('queue',()),*paths.get('square',())]
                         if paths.get('gate'):safe_wait.append(paths['gate'])
                         if any(hull_intersects(pp,ay,w.body_box(q),c) for q in safe_wait
                                for path in (i,o) for pp,ay in path.points):continue
-                        return dict(id=key,label=label,p=p,yaw=a,board=q,entry=d-lead,join=d+lead,enter=i,leave=o,sign=sign,**paths)
+                        return dict(id=key,label=label,p=p,yaw=a,board=q,entry=d-lead,join=d+lead,enter=i,leave=o,shelter=shelter,**paths)
         specs=STOPS
         if self.line==2:
             hotel=next(b for b in w.terrain.doc['harbor']['buildings'] if b.get('role')=='hotel')
@@ -96,13 +125,14 @@ class PublicTransit:
                 for x,_,z in (stop['board'],*stop.get('walkway',())):
                     self.reserved.append(box(x-.5,z-.5,x+.5,z+.5,2.))
                 self.reserved.extend(car_bounds(pp,ay,c) for path in (stop['enter'],stop['leave']) for pp,ay in path.points)
-                bounds=stop['sign'];ident='bus-stop-'+stop['id']
-                part=dict(id=ident+':sign',kind='park-part',bounds=bounds,hp=100,solid=True,type='sign')
+                ident='bus-stop-'+stop['id']
+                part=stop['shelter'];bounds=part['bounds']
+                self.reserved.append(bounds)
                 row=dict(id=ident,kind='transit-stop',label='Bus '+str(self.line)+' · '+stop['label'],bounds=bounds,hp=100,paths=[],colliders=[part],
                          side=1,aisle=stop['board'][0],center=stop['board'][2],
-                         platform={'position':stop['p'][:],'board':stop['board'][:],'yaw':stop['yaw']})
-                if self.line==2:
-                    row['platform']['destination']=self.stops[1-index]['label']
+                         platform={'position':stop['p'][:],'board':stop['board'][:],'yaw':stop['yaw'],'shelter':part['position']})
+                row['platform']['stops']=[s['label'] for s in self.stops]
+                row['platform']['destination']=self.stops[(index+1)%len(self.stops)]['label']
                 w.public_life.add(row)
             return
         self.stops=[]
@@ -271,9 +301,10 @@ class HotelGuests:
             q[1]=world.village.walk_height(q[0],q[2])
             points.append(q)
             return q
-        path=dict(door=point(1.58,-.82),gate=point(2.1,-.82),queue=[point(2.1,1.65),point(2.1,.65)])
+        waiting=shelter_offset(key)-.58
+        path=dict(door=point(1.58,-.82),gate=point(2.1,-.82),queue=[point(waiting,1.28),point(waiting,.30)])
         if key=='hotel':
-            path['front']=point(2.05,-1.75)
+            path['front']=point(2.05,-2.97)
             path['square']=[point(2.5,-2.8),point(2.5,-3.8)]
         else:path['square']=[point(3.,-4.8),point(3.,-3.45)]
         return dict(path,walkway=points)
@@ -352,6 +383,10 @@ class HotelGuests:
         else:
             boarding=((stop or self.world.world_damage.hotel_open) and line.car.get('busAtStop') and line.index==stop and now>=n['busReady']
                       and now>=self.next_exit and not prior and (n.get('busBoarding') or now<line.until-.15)
+                      # Only one person can cross the narrow gate at a time.
+                      # Keep the second rider under the canopy until it clears.
+                      and not any(x is not n and x.get('busBoarding') and x['busState']=='waiting'
+                                  and x['busStop']==stop and x['hp']>0 for x in self.riders)
                       and not any(x['busState']=='riding' and (x['busStop']!=stop or x['busSeat']==seat)
                                   for x in self.riders))
             if boarding:

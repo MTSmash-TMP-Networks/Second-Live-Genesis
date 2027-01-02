@@ -59,7 +59,7 @@ class PublicLife:
         fixed.extend(box(r['x']-r['w']/2,r['z']-r['d']/2,r['x']+r['w']/2,r['z']+r['d']/2) for r in ROADS)
         for key,label,sites in PARKS:
             for x,z in sites:
-                row=self.layout(key,label,x,z)
+                row=self.layout(key,label,x,z,trees)
                 if any(intersects(row['bounds'],b,.3) for b in fixed):continue
                 if not parks.flat(row['bounds'],segments):continue
                 if any(intersects(p,b,.18) for p in row['paths'] for b in trees):continue
@@ -125,7 +125,7 @@ class PublicLife:
                     self.visitor(row,places[i:]+places[:i],len(self.visitors),visits[i][2],i//2)
 
     @staticmethod
-    def layout(key,label,x,z):
+    def layout(key,label,x,z,trees=()):
         # A 24x18m open lawn, perimeter walks and a wide central promenade.
         b=box(x,z,x+24,z+18,.02)
         paths=[box(x+1.1,z+1.1,x+22.9,z+2.55,.02),box(x+1.1,z+15.45,x+22.9,z+16.9,.02),
@@ -141,6 +141,17 @@ class PublicLife:
         for i,zz in enumerate((z+5.9,z+12.1)):
             part('flowers-'+str(i),box(x+9.4,zz-.65,x+14.6,zz+.65,.45),type='planter')
         part('sign',box(x+.40,z+10.2,x+.62,z+11.5,1.55),type='sign')
+        # Place trunks, not solid crowns. An existing forest tree must not
+        # displace the park or any saved fixture just to fit a new model.
+        trunks=((6.15,5.25),(17.75,12.85)) if key=='park-central' else ((7.2,12.8),(6.6,5.2))
+        for i,(dx,dz) in enumerate(trunks):
+            trunk=box(x+dx-.19,z+dz-.19,x+dx+.19,z+dz+.19,2.4)
+            if not any(intersects(trunk,t,.25) for t in trees):
+                part('rowan-'+str(i),trunk,type='rowan')
+        if key=='park-country':
+            table=[[x+16.92-1.837/2,0.,z+13.34-1.477/2],[1.837,.802,1.477]]
+            if not any(intersects(table,t,.25) for t in trees):
+                part('picnic-table',table,type='picnic-table')
         return dict(id=key,kind='park',label=label,bounds=b,hp=100,paths=paths,colliders=parts,side=1,aisle=x+12,center=z+9)
 
     def add(self,row):

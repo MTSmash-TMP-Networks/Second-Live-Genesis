@@ -244,7 +244,7 @@ def load_terrain(db,blocks):
     return Terrain(doc)
 
 
-def coastal_district(doc,south):
+def coastal_district(doc,south,blocks=()):
     """Append rows at runtime. The original SQL heightfield, vertex numbers,
     block coordinates and road IDs remain valid, including on an older server.
     Earth edits and blast damage use the same persistent sparse overlays.
@@ -255,8 +255,24 @@ def coastal_district(doc,south):
     district['models']=[k for k in ('pizzeria','tree','props') if (assets/(k+'.glb')).is_file()]
     roads,rows,junctions=southern_rows(south)
     coast=dict(doc['frontier'],shore=frontier.COAST['shore'],south=south)
+    heights=doc['heights']+list(rows)
+    if south>=244 and not any(map(frontier.power_reserved,blocks)):
+        # A runtime overlay only. Neither the saved heightfield nor the
+        # shared cached harbour rows may change across different worlds.
+        coast['sites']=dict(coast['sites'],power=frontier.power_site())
+        roads=[*roads,dict(id='power-link',width=8,points=[[-78,244],[-78,229]])]
+        # The existing junction (-78,244) already supplies the crossing.
+        # Blend toward the ridge well away from its carriageway, keeping
+        # the eastern harbour approach and its original wheel heights.
+        for x in range(-H,-22,STEP):
+            fade=8+max(0,-104-x)*.7
+            for z in range(122,min(south+1,math.ceil(230+fade)),STEP):
+                k=(z+H)//STEP*N+(x+H)//STEP
+                if not heights[k]:continue
+                edge=max((126-z)/6,(x+28)/6,(z-230)/fade)
+                heights[k]=0 if -84<=x<=-72 and z>=229 else round(heights[k]*smooth(edge))
     return Terrain(dict(doc,south=south,frontier=coast,harbor=district,
-                        heights=doc['heights']+list(rows),roads=doc['roads']+roads,
+                        heights=heights,roads=doc['roads']+roads,
                         roadJunctions=doc.get('roadJunctions',[])+junctions))
 
 

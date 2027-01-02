@@ -94,10 +94,11 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   }
   const tree=layout.trees.findIndex(t=>t.detailed);
   const ruined={['harbor:'+tower]:0,['harbor:'+hotel]:0,['harbor:'+pizza]:0,
-   ['harbor-tree:'+tree]:0,'harbor-street:0':0};
+   ['harbor-tree:'+tree]:0,'harbor-street:1':0};
+  check(!harborSolids(layout).some(p=>p.id==='harbor-street:0'),'no duplicate hotel shelter');
   const remaining=harborSolids(layout,ruined);
   check(remaining.length>40&&!remaining.some(p=>p.id==='harbor-deck:'+tower||
-   p.id.startsWith('harbor:'+pizza+':')||p.id.startsWith('harbor-street:0')||p.id in ruined),'destroy grouped colliders');
+   p.id.startsWith('harbor:'+pizza+':')||p.id.startsWith('harbor-street:1')||p.id in ruined),'destroy grouped colliders');
   city.userData.setDamage({['harbor:'+hotel]:25});
   check(brightness(1,0)<day,'blackened hotel');
   city.userData.setDamage(ruined);
@@ -129,7 +130,7 @@ const bundle=await build({stdin:{resolveDir:process.cwd(),contents:`
   const trunk=groups[1].children[0].instanceMatrix;
   const unchanged=()=>groups.every(g=>close.getObjectByName(g.name)===g&&g.visible&&g.parent.visible);
   check(!groups[0].visible&&trunk.array[13]===-1000&&trunk.array[29]>-1,'damage during asset load');
-  if(localProps)check(groups[2].getObjectByName(layout.furniture[0].kind).instanceMatrix.array[13]===-1000,'damaged prop');
+  if(localProps)check(groups[2].getObjectByName(layout.furniture[1].kind).instanceMatrix.array[13]===-1000,'damaged prop');
   const damagedVersion=trunk.version;
   view(23,130);view(23,248);
   check(!groups[0].visible&&trunk.array[13]===-1000&&trunk.version===damagedVersion,'damage changed with distance');

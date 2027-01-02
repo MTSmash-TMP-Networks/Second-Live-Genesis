@@ -12,7 +12,7 @@ export function frontierSolids(coast,damage={},fractures={}){
   site.parts.map(([name,x,y,z,w,h,d],i)=>{
    const id=kind+':'+name+':'+i;
    const part={id,kind,hp:damage[id]??100,bounds:[[x-w/2,y,z-d/2],[w,h,d]]};
-   const bands=catalog[kind]?.roundProfiles?.[name];
+   const bands=site.roundProfiles?.[name]??catalog[kind]?.roundProfiles?.[name];
    return bands?roundPart(part,{x,z,roundBands:bands}):part;
   }).filter(part=>part.hp>0));
  return splitSolids(rows,fractures,p=>siteKey(p.id));

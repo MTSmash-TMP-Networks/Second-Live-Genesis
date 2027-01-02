@@ -31,22 +31,7 @@ function street(batch,{kind,x,z}){
    }
   }
  }
- if(kind==='shelter'){
-  for(const s of [-1,1]){
-   for(const v of [-.64,.91])box(1.72*s,1.12,v,.09,2.24,.09,steel);
-   box(1.72*s,1.3,.14,.08,1.68,1.46,0x597682);
-   box(1.72*s,.23,.14,.12,.44,1.57,steel);
-  }
-  box(0,2.29,0,3.66,.19,2.28,steel);
-  box(0,2.21,-1.15,3.66,.07,.05,brass);
-  box(0,2.41,0,3.55,.09,2.18,0x6a8390);
-  box(0,1.39,.94,3.42,1.6,.09,0x74939b);
-  for(const u of [-1,0,1])box(u,1.35,.86,.06,1.8,.08,steel);
-  for(let j=0;j<4;j++)box(0,.517,.534+j*.111,3.26,.072,.097,j%2?oak:0xa86138);
-  for(const height of [.74,.921])box(0,height,.83,3.26,.153,.074,oak);
-  for(const u of [-1.4,1.4])box(u,.24,.71,.12,.48,.4,steel);
-  for(const side of [-1,1])box(1.72*side,1.21,.14,.085,.081,1.47,brass);
- }else if(kind==='bench'){
+ if(kind==='bench'){
   for(const u of [-.78,.78]){
    box(u,.229,0,.068,.418,.73,steel);
    box(u,.684,.428,.067,.65,.056,steel);
@@ -85,7 +70,8 @@ export function detailRanges(batch,layout,site){
   site,
   pizzeria:[slot('pizzeria','harbor:'+layout.buildings.indexOf(site),site,()=>restaurant(batch,site))],
   tree:trees.map(t=>slot('tree','harbor-tree:'+layout.trees.indexOf(t),t,()=>batch.tree(t.x,t.z))),
-  props:items.map((item,i)=>slot('props','harbor-street:'+i,item,()=>street(batch,item)))
+  // The active bus line owns its shelter. Reserve index zero for old saves.
+  props:items.flatMap((item,i)=>item.kind==='transit-stop'?[]:[slot('props','harbor-street:'+i,item,()=>street(batch,item))])
  };
 }
 
@@ -176,7 +162,7 @@ export function harborDetails(group,slots,models,snow){
      const p=new THREE.Object3D();
      // The vendor baked a diagonal layout into the street collection.
      // Unrotate in mesh space before applying non-uniform metre scales.
-     const align=new THREE.Matrix4().makeRotationY(model.name==='shelter' ? .2981584 : model.name==='bench' ? -.16 : 0);
+     const align=new THREE.Matrix4().makeRotationY(model.name==='bench' ? -.16 : 0);
      rows.forEach(({site:{x,z,scale}},i)=>{
       p.position.set(x,.019,z);
       if(kind==='tree'){

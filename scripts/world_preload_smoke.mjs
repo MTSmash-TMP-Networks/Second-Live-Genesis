@@ -155,6 +155,21 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
  assert.throws(()=>buildWorldAssetPlan({spawn:position,vehicles:[shuttle,{kind:'suv',assetModel:'luxury-suv',position}]},{}),
   /Fahrzeugmodell fehlt im Build: luxury-suv/);
 }
+// Drive-by originals are local, checksum versioned and deduplicated.
+{
+ const keys=['park-bench','park-lavender-clump','park-tulip-cluster','park-rowan','park-picnic-table','park-blue-hydrangea',
+  'glass-bus-shelter','power-factory-hall','power-cooling-tower','power-substation'];
+ const opts=foregroundPreloadOptions(),banks={world:{files:records(keys)}};
+ const stop={kind:'transit-stop',platform:{shelter:[1,0,1]}};
+ const ride={scenery:[stop,stop,...['west','east','country','central'].map(id=>({
+  id:'park-'+id,kind:'park',colliders:id==='country'?[{type:'rowan'},{type:'picnic-table'}]:[{model:'park-bench'}]
+ }))],terrain:{frontier:{sites:{power:{}}}}};
+ const list=buildWorldAssetPlan(ride,banks,opts);
+ assert.deepEqual(list.map(r=>r.label).sort(),[...keys].sort());
+ assert.ok(list.every(r=>r.url.startsWith('/assets/polyhaven/world-models/')));
+ assert.equal(buildWorldAssetPlan({scenery:[stop]},banks,opts).length,1);
+ assert.throws(()=>buildWorldAssetPlan(ride,{world:{files:[]}},opts),/Originalmodell fehlt/);
+}
 // Production plan includes remote static models, original NPC source bytes,
 // the original vehicles and the pinned bus and beach URLs.
 {

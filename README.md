@@ -1,8 +1,20 @@
 # Second Live – World Genesis
 
-**V0.17.28 · Einrichtung und Stadtmöbel aus der Nähe**
+**V0.17.29 · Parks, Buslinien und Kernkraftwerk Küste**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
+
+## Neu in 0.17.29 – Parks, Buslinien und Kernkraftwerk Küste
+
+Die vier Parks bekommen eigene Bepflanzungen. Im Stadtpark blühen Hortensien, im Sonnenpark Tulpen und im Linden- und Landpark Lavendel. Im Landpark steht eine Picknickgruppe. In beiden großen Parks wachsen Ebereschen. Auf den vier neuen Parkbänken der kleinen Parks bleiben je zwei Sitzplätze nutzbar.
+
+Die fünf Haltestellen beider Linien erhalten gläserne Wartehäuschen mit Bank, Linienplan und Zielanzeige. Am Hotel ersetzt das neue Modell den bisherigen Unterstand. Fahrgäste warten unter dem Dach und passieren den schmalen Einstieg nacheinander.
+
+Am nördlichen Ende der westlichen Hafenallee führt die acht Meter breite Zufahrt zum **Kernkraftwerk Küste**. Das K auf der Minikarte markiert die Einfahrt. Der Vorplatz ist befahrbar. Kühlturm, Kuppelbau, Halle, Empfang und Umspannwerk sind feste Außenkulissen. Steht ein gespeicherter Spielerbau auf dem Grundstück oder der Zufahrt, behält der Bau Vorrang und die Anlage wird dort ausgelassen.
+
+Docker und die native Installation laden die zehn geprüften Originalmodelle automatisch beim Build. In der Free World werden die benötigten Modelle vor Spielbeginn geladen. Beim Annähern wechseln sie ihre Geometrie nicht. Der Test `node scripts/world_visibility_models.mjs /pfad/zu/polyhaven/world-models` prüft die konvertierten GLBs in Chromium mit den Abhängigkeiten des Grafiktests.
+
+Auf der östlichen Hafenpromenade bleiben die Gehwegplatten, Mosaike und Einfassungen über alle drei Häuserblöcke frei von Gras und Wildwuchs. Eine schmale Betonkante schließt die Fuge zur Straße. Die angelegten Beete bleiben erhalten. Die Sichtweite ist unverändert. Das installierte Graspaket kann weiterverwendet werden.
 
 ## Neu in 0.17.28 – Einrichtung und Stadtmöbel aus der Nähe
 

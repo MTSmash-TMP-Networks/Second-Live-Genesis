@@ -51,6 +51,22 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,ra
  if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=serviceRadius)service.add('tow-truck');
  if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=serviceRadius)service.add('ambulance');
  for(const row of snapshot?.scenery||[])if(/^(house|shop)-[ab]$/.test(row.modelKey||'')&&(completeWorld||boundsDistance(row.bounds,spawn)<=publicRadius))world.add(row.modelKey);
+ if(completeWorld){
+  // Use only the selected parcels. A saved build may rule out a landmark.
+  for(const row of snapshot?.scenery||[]){
+   if(row.kind==='transit-stop'&&row.platform?.shelter)world.add('glass-bus-shelter');
+   if(row.kind!=='park')continue;
+   if(row.id==='park-west'||row.id==='park-country')world.add('park-lavender-clump');
+   if(row.id==='park-central')world.add('park-blue-hydrangea');
+   if(row.id==='park-east')world.add('park-tulip-cluster');
+   for(const p of row.colliders||[]){
+    if(p.model==='park-bench')world.add(p.model);
+    if(p.type==='picnic-table'||p.type==='rowan')world.add('park-'+p.type);
+   }
+  }
+  if(snapshot?.terrain?.frontier?.sites?.power)
+   for(const key of ['power-cooling-tower','power-factory-hall','power-substation'])world.add(key);
+ }
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>completeWorld||positionDistance(a.position,spawn)<=publicRadius)||(!completeWorld&&positionDistance(r.position,spawn)<=publicRadius)))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){

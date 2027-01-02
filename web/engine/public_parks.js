@@ -1,3 +1,4 @@
+import {ModelBank,parkBedModel,installPark,shelterInfo} from './park_models.js';
 import {CurvedImpacts} from './curved_impact.js';
 import {collapseSections,setStructuralCuts,restoreCuts,shedSections,stopSections} from './structure_fracture.js';
 import * as THREE from 'three';
@@ -65,13 +66,12 @@ function releaseBeach(model){
  model.material.dispose();
 }
 
-// Only the sign has collision bounds. Share the actual bus bay, waiting
-// platform and boarding stripe with the vegetation clearance grid.
-export function transitSlabs({position,board,yaw}){
+// Share the bus bay, waiting area and boarding stripe with vegetation clearance.
+export function transitSlabs({position,board,yaw,shelter}){
  const slab=(mat,[x,,z],w,d,y)=>({kind:'transit-stop',mat,x,y,z,w,d,yaw});
  return [
   slab('bay',position,2.7,6.5,.024),
-  slab('path',board,1.35,5.7,.030),
+  slab('path',shelter?[(board[0]+shelter[0])/2,0,(board[2]+shelter[2])/2]:board,shelter?1.86+Math.hypot(board[0]-shelter[0],board[2]-shelter[2]):1.35,5.7,.030),
   slab('mark',[board[0]-.7*Math.cos(yaw),0,board[2]+.7*Math.sin(yaw)],.075,5.6,.049)
  ];
 }
@@ -223,6 +223,7 @@ export class PublicParks {
    if(name!=='sign')snowSurface(mat,snowCover,name==='foliage'||name==='flower'?'leaf':undefined);
    this.materials[name]=mat;
   }
+  this.parkModels=new ModelBank(snowCover);this.parkReady=Promise.resolve();
   this.signs=[];this.snowCover=snowCover;this.beachModels=new Map();this.beachReady=Promise.resolve();
  }
  setTerrain(doc){this.terrain=doc;this.lines?.userData.fit(doc);if(this.debris?.visible)this.scatter();}
@@ -349,7 +350,7 @@ export class PublicParks {
  }
  set(rows){
   const key=JSON.stringify(rows,(k,v)=>k==='hp'?undefined:v);
-  if(key===this.key)return;
+  if(key===this.key&&!this.parkError)return;
   this.key=key;
   this.impacts.clear();restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
   // Front and back of a bus sign share their texture, material and plane.
@@ -366,7 +367,9 @@ export class PublicParks {
    for(const asset of this.beachModels.values())asset.ready.then(releaseBeach);
    this.beachModels.clear();
   }
-  const pending=[];
+  if(!rows.some(row=>row.kind==='park'||row.platform?.shelter)||this.parkError)this.parkModels.dispose();
+  this.parkError=null;
+  const pending=[],parks=[];
   for(const row of rows){
    for(const part of row.colliders)if(part.id){
     const hp=this.damage?this.damage[part.id]??100:part.hp??100;
@@ -379,12 +382,18 @@ export class PublicParks {
      if(parts.length)pending.push(this.beach(group,type,parts));
     }
     this.build(group,{...row,colliders:row.colliders.filter(part=>!beachFiles[part.type])});
-   }else this.build(group,row);
+   }else{
+    this.build(group,row);
+    if((row.kind==='park'||row.platform?.shelter)&&typeof window!=='undefined')parks.push(installPark(this,group,row).catch(error=>{
+     if(group.parent===this.root){this.parkError=error;console.warn('Parkmodell',row.id,error);}
+    }));
+   }
   }
   this.scatter();
   if(this.barFracture)this.applyBarCuts();
   this.applyImpacts();
   this.beachReady=Promise.all(pending);
+  this.parkReady=Promise.all(parks);
  }
  barSign(group,bar){
   if(typeof document==='undefined')return;
@@ -482,6 +491,7 @@ export class PublicParks {
     for(const dy of [.12,.22,1.12])add('padding',x,by+dy,z,w+.045,.045,d+.045);
     for(const dy of [1.22,h-.02])tube(x,by+dy,z,w+.012,.044,0,bolt);
    }else if(part.type==='sofa'){
+    if(part.model==='park-bench')continue;
     // Keep the five seat slats and dropped front edge below the hip joint.
     const side=part.side,back=x-side*(w/2-.096);
     for(let i=0;i<5;i++){
@@ -511,6 +521,7 @@ export class PublicParks {
      add('stone',x+side*(w-.071)/2,by+.299,z,.071,.05,d-.142);
     }
     add('soil',x,by+.287,z,w-.126,.018,d-.126);
+    if(parkBedModel(row))continue;
     const palette=[0xffbd34,0xffdc70,0xff743d,0xfffce5];
     for(let i=0;i<24;i++){
      const phase=i*2.39+z,scale=.865+.135*Math.cos(phase);
@@ -519,6 +530,9 @@ export class PublicParks {
      add('foliage',px,by+.335,pz,.436*scale,.17*scale,.385*scale,0,i%3?0x93bf80:0x84b462,phase);
      add('flower',px,by+.32+.083*scale,pz,.133*scale,.081,.133*scale,.44*Math.sin(phase),palette[(i+Math.floor(i/5))%4],phase);
     }
+   }else if(part.type==='glass-bus-shelter'&&typeof document!=='undefined'){
+    const display=shelterInfo(row,part);
+    group.add(display);this.signs.push(display);this.label(display,part);
    }else if(part.type==='sign'){
     tube(x,by+.55,z,.074,1.1,0,0x657475);
     tube(x,by+.104,z,.115,.146);

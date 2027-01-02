@@ -43,7 +43,19 @@ def roof_clearance(world, x, y, z, nx, nz, dt):
     # A player gliding into a tower face still goes through normal wall checks.
     b, s = [nx-.3,y-12.,nz-.3], [.6,12.01,.6]
     for part in nearby_collision_volume(world.collision_solids(),b,s):
-        if part.get('kind') != 'harbor':
+        if part.get('kind') not in ('harbor','power'):
+            continue
+        if part.get('kind')=='power' and part.get('roundTower'):
+            # A chute beside the narrowing tower can meet a lower ledge.
+            # Push radially off its actual profile, never a square corner.
+            for ring in reversed(part['pieces']):
+                base,size = ring['bounds']
+                top = base[1]+size[1]
+                if MAX_LANDING < top <= y+.01 and prism_overlap(b,s,ring):
+                    dx,dz = x-base[0]-size[0]/2,z-base[2]-size[2]/2
+                    if not dx and not dz:dx=1.
+                    step = 4*dt/math.hypot(dx,dz)
+                    return x+dx*step, z+dz*step, min(y,top+.1)
             continue
         (a,h,c),(w,height,d) = part['bounds']
         top = h+height
@@ -78,7 +90,7 @@ def descend(world, row, now):
         d = chute['speed']*dt
         nx, nz = x-math.sin(row['yaw'])*d, z-math.cos(row['yaw'])*d
         clearance = 0.
-        if y > MAX_LANDING and nz > 150:
+        if y > MAX_LANDING and nz > 125:
             nx,nz,clearance = roof_clearance(world,x,y,z,nx,nz,dt)
         if world.blocked([nx,y,nz], airborne=True):
             nx, nz = x, z

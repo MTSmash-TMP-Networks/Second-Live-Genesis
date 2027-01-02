@@ -244,9 +244,9 @@ export class PredictionSurfaces{
    const s=r.town?'asphalt':{street:'street',crosswalk:'street',walk:'paving',path:'path',parking:'parking'}[r.kind];
    if(s)this.rect([r.x-r.w/2,r.z-r.d/2,r.w,r.d],s,s==='parking'?8:s==='paving'?7:HARD.has(s)?5:2);
   }
-  const base=doc?.frontier?.sites?.base;
-  if(base){
-   const [[x,,z],[w,,d]]=base.bounds;
+  for(const site of [doc?.frontier?.sites?.base,doc?.frontier?.sites?.power]){
+   if(!site)continue;
+   const [[x,,z],[w,,d]]=site.bounds;
    this.rect([x,z,w,d],'yard',5);
   }
   this.paving=doc?.drivePaving||[];

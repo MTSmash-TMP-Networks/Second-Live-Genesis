@@ -135,10 +135,11 @@ class TireSurface:
             for a,b in zip(road['points'],road['points'][1:]):
                 self.add_segment(a,b,width+.65,'gravel',1)
                 self.add_segment(a,b,width,'asphalt',6)
-        base=doc.get('frontier',{}).get('sites',{}).get('base')
-        if base:
-            b,s=base['bounds']
-            self.add_rect(b[0],b[2],s[0],s[2],'yard',5)
+        sites=doc.get('frontier',{}).get('sites',{})
+        for key in ('base','power'):
+            if key in sites:
+                b,s=sites[key]['bounds']
+                self.add_rect(b[0],b[2],s[0],s[2],'yard',5)
         for path in doc.get('paths',()):
             for a,b in zip(path,path[1:]):self.add_segment(a,b,.85,'dirt',2)
         for road in rects:

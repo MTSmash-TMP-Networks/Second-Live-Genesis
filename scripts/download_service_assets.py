@@ -23,8 +23,24 @@ ASSETS = {
     'tow-truck': ('https://cdn.3dassets.dev/assets/13967/v1/model.glb',
                   'https://3dassets.dev/assets/long-haul-trucking-and-truck-stop-flatbed-recovery-69db164c', '3D Assets'),
 }
+# Pinned Tevy CC0 originals, checked against https://tevy.dev/models.json.
+# Placement and collision coordinates depend on these exact meshes.
+SITE_MODELS = {
+    'park-rowan': ('rowan', 1, 1145464, 18988, 'c336865012797f9c59f0455704f6f562fd19d2313334c44e8b923c1892133ca7'),
+    'park-blue-hydrangea': ('blue-hydrangea', 1, 371724, 5772, 'b9d2899e3907b27fa12dec6811ea043d0ffd6a6b829dd35ef98c520fc9b94073'),
+    'park-lavender-clump': ('lavender-clump', 1, 184004, 2520, '488c37de06ca62cf60d2ae332247769d9985098cbb4656ca17a6e8870f26d9f8'),
+    'park-tulip-cluster': ('tulip-cluster', 1, 177412, 1760, '830c96b091da2254b6cf823d6cd1f2532e38c34cd5420f5ae712ac40c95f6feb'),
+    'park-bench': ('park-bench', 1, 955736, 3512, '9525b92636291def968243fb78f9d13ae18597b4835006c6d0b7056591e49787'),
+    'park-picnic-table': ('picnic-table', 1, 772924, 900, '0da8023b9e515ac565fe8bb4fb5d283300df3501ae641d6fd4c1a30698b78518'),
+    'glass-bus-shelter': ('glass-bus-shelter', 1, 5481600, 30452, 'f418ddd3ac79f943fa701999a0f1673904abcba1e84a9a5e77e462a1f9062906'),
+    'power-cooling-tower': ('cooling-tower', 2, 1551468, 27984, '6aad726051a7f7ffc95c387108b4c099fff40567e96a2be9b988831ce41c15b5'),
+    'power-factory-hall': ('factory-hall', 1, 2793696, 58580, 'eae18e00e97e17b09357a32b55802f965c93f48888cdc2e619a4c9dddf93107d'),
+    'power-substation': ('substation', 2, 2316704, 49530, 'c0238eabbe4d6de1e295da260b3c75965c648c45ce0fc26b0cd4827c3baef6c4'),
+}
 # All four city shells are separately versioned and keep their original UVs.
 WORLD_ASSETS = {
+    **{key: (TEVY+slug+f'/v{version}/lod0.glb', TEVY+slug, 'Tevy')
+       for key,(slug,version,*_) in SITE_MODELS.items()},
     'house-a': (TEVY+'timber-frame-house/v1/lod0.glb', TEVY+'timber-frame-house', 'Tevy'),
     'house-b': (TEVY+'timber-frame-house/v1/lod0.glb', TEVY+'timber-frame-house', 'Tevy'),
     'shop-a': (TEVY+'supermarket-shell/v2/lod0.glb', TEVY+'supermarket-shell', 'Tevy'),
@@ -194,7 +210,7 @@ def item(root,key,spec,local=None):
     name=key+'.glb';dest=root/name;tmp=root/(name+'.tmp')
     last_error=''
     try:
-        override=local_model(local,key)
+        override=None if key in SITE_MODELS else local_model(local,key)
         if override is not None:return put_model(root,key,*override),None
     except Exception as exc:
         # A supplied licensed override is a deliberate operator choice.
@@ -213,6 +229,10 @@ def item(root,key,spec,local=None):
                 if not allowed(res.geturl()):raise ValueError('Unexpected download host')
                 raw=res.read(LIMIT+1)
             tris=validate(raw)
+            if key in SITE_MODELS:
+                slug,_,size,count,digest=SITE_MODELS[key]
+                if (len(raw),tris,hashlib.sha256(raw).hexdigest())!=(size,count,digest):
+                    raise ValueError(f'Unexpected world model: {slug}')
             tmp.write_bytes(raw);tmp.replace(dest)
             print('Service asset:',name,tris,'triangles',flush=True)
             record={'file':name,'source':url,'page':page,'author':author,'provider':author,'license':'CC0-1.0',
@@ -237,6 +257,9 @@ def main(folder,assets=ASSETS,kind='service',local=None):
             record,error=job.result()
             if record:records.append(record)
             if error:errors.append(error)
+    missing=[e['model'] for e in errors if e['model'] in SITE_MODELS]
+    if missing:
+        raise RuntimeError('Missing required world originals: '+', '.join(missing))
     manifest={'format':kind+'-source-v1','files':records,'errors':errors,'expected':list(assets)}
     temp=root/'manifest.json.tmp';temp.write_text(json.dumps(manifest,indent=2),'utf8');temp.replace(root/'manifest.json')
     print(f'{kind} downloads: {len(records)}/{len(assets)}',flush=True)
