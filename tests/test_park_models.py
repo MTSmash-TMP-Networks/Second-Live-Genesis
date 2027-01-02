@@ -40,6 +40,10 @@ class ParkModelTests(unittest.TestCase):
                 self.assertEqual(sum(p['type']=='picnic-table' for p in props),int(key=='park-country'))
                 for part in props:
                     bounds=part['bounds']
+                    if key=='park-central':
+                        # The patrol lane centred on X=-1.55 must remain
+                        # clear on both the preferred and alternate sites.
+                        self.assertFalse(intersects(bounds,box(-3.05,z,-.05,z+18)))
                     self.assertFalse(any(intersects(bounds,path,.25) for path in row['paths']))
                     self.assertFalse(any(intersects(bounds,q['bounds'],.25)
                                          for q in row['colliders'] if q!=part))

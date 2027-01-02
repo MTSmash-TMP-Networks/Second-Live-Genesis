@@ -165,6 +165,11 @@ assert.ok(!needs.cars.some(c=>c.model==='city-shuttle'),'the built-in bus must n
   id:'park-'+id,kind:'park',colliders:id==='country'?[{type:'rowan'},{type:'picnic-table'}]:[{model:'park-bench'}]
  }))],terrain:{frontier:{sites:{power:{}}}}};
  const list=buildWorldAssetPlan(ride,banks,opts);
+ assert.deepEqual(worldAssetNeeds(ride,foregroundGraphicsOptions()).world,[],
+  'Do not wait for site models in the village status table');
+ const compact={assetPlan:true,siteScenery:ride.scenery,powerSite:true};
+ assert.deepEqual(buildWorldAssetPlan(compact,banks,opts),list);
+ assert.deepEqual(buildWorldAssetPlan({...compact,powerSite:false},banks,opts),list.filter(r=>!r.label.startsWith('power-')));
  assert.deepEqual(list.map(r=>r.label).sort(),[...keys].sort());
  assert.ok(list.every(r=>r.url.startsWith('/assets/polyhaven/world-models/')));
  assert.equal(buildWorldAssetPlan({scenery:[stop]},banks,opts).length,1);

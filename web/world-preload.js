@@ -51,22 +51,6 @@ export function worldAssetNeeds(snapshot,{fullWorld=false,completeWorld=false,ra
  if(finitePosition(snapshot?.towTruck?.position)&&positionDistance(snapshot.towTruck.position,spawn)<=serviceRadius)service.add('tow-truck');
  if(finitePosition(snapshot?.ambulance?.position)&&positionDistance(snapshot.ambulance.position,spawn)<=serviceRadius)service.add('ambulance');
  for(const row of snapshot?.scenery||[])if(/^(house|shop)-[ab]$/.test(row.modelKey||'')&&(completeWorld||boundsDistance(row.bounds,spawn)<=publicRadius))world.add(row.modelKey);
- if(completeWorld){
-  // Use only the selected parcels. A saved build may rule out a landmark.
-  for(const row of snapshot?.scenery||[]){
-   if(row.kind==='transit-stop'&&row.platform?.shelter)world.add('glass-bus-shelter');
-   if(row.kind!=='park')continue;
-   if(row.id==='park-west'||row.id==='park-country')world.add('park-lavender-clump');
-   if(row.id==='park-central')world.add('park-blue-hydrangea');
-   if(row.id==='park-east')world.add('park-tulip-cluster');
-   for(const p of row.colliders||[]){
-    if(p.model==='park-bench')world.add(p.model);
-    if(p.type==='picnic-table'||p.type==='rowan')world.add('park-'+p.type);
-   }
-  }
-  if(snapshot?.terrain?.frontier?.sites?.power)
-   for(const key of ['power-cooling-tower','power-factory-hall','power-substation'])world.add(key);
- }
  if((snapshot?.villageRoads||[]).length)world.add('street-lamp');
  if((snapshot?.trafficSignals||[]).some(r=>(r.arms||[]).some(a=>completeWorld||positionDistance(a.position,spawn)<=publicRadius)||(!completeWorld&&positionDistance(r.position,spawn)<=publicRadius)))world.add('traffic-light');
  for(const row of [...(snapshot?.vehicles||[])].sort((a,b)=>positionDistance(a.position,spawn)-positionDistance(b.position,spawn))){
@@ -95,7 +79,26 @@ export function buildWorldAssetPlan(snapshot,manifests,options={}){
    if(assets.length>before)assets.at(-1).fallback={url:urlFor(e),bytes:e.bytes,label,priority};
   }else add(urlFor(e),e.bytes,label,priority);
  };
- for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',needs.world,'world-models']])for(const key of keys){
+ // The village loader only owns buildings and road fixtures. Parks,
+ // shelters and the plant provide their own readiness promises.
+ const selected=new Set(needs.world);
+ if(needs.completeWorld){
+  // Use only the selected parcels. A saved build may rule out a landmark.
+  for(const row of snapshot?.siteScenery??snapshot?.scenery??[]){
+   if(row.kind==='transit-stop'&&row.platform?.shelter)selected.add('glass-bus-shelter');
+   if(row.kind!=='park')continue;
+   if(row.id==='park-west'||row.id==='park-country')selected.add('park-lavender-clump');
+   if(row.id==='park-central')selected.add('park-blue-hydrangea');
+   if(row.id==='park-east')selected.add('park-tulip-cluster');
+   for(const p of row.colliders||[]){
+    if(p.model==='park-bench')selected.add(p.model);
+    if(p.type==='picnic-table'||p.type==='rowan')selected.add('park-'+p.type);
+   }
+  }
+  if(snapshot?.powerSite||snapshot?.terrain?.frontier?.sites?.power)
+   for(const key of ['power-cooling-tower','power-factory-hall','power-substation'])selected.add(key);
+ }
+ for(const [type,keys,folder] of [['service',needs.service,'service-models'],['world',selected,'world-models']])for(const key of keys){
   const local=key==='ambulance'&&type==='service'&&manifests.service?.medical?.silverado;
   const manifest=manifests[type];
   const file=key+'-png.glb',e=local?.file==='silverado.glb'?local:modelRecord(manifest,file);

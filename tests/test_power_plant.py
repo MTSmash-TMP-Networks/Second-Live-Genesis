@@ -99,6 +99,14 @@ class PowerPlantTests(unittest.TestCase):
 
     def test_existing_player_build_survives_restart(self):
         w=self.world()
+        plan=w.asset_plan_snapshot()
+        self.assertTrue(plan['powerSite'])
+        sites=plan['siteScenery']
+        self.assertEqual(sum(r.get('platform',{}).get('shelter',False) for r in sites),5)
+        self.assertEqual({r['id'] for r in sites if r['kind']=='park'},
+                         {'park-west','park-east','park-country','park-central'})
+        self.assertEqual({p.get('model',p['type']) for r in sites for p in r.get('colliders',[])},
+                         {'park-bench','rowan','picnic-table'})
         w.stop_simulation()
         with closing(sqlite3.connect(w.path)) as db,db:
             db.execute("INSERT INTO blocks(owner,slot,cell,dims) VALUES('player',1,'[-130,0,276]','[2,2,2]')")
@@ -106,5 +114,6 @@ class PowerPlantTests(unittest.TestCase):
         self.addCleanup(reopened.stop_simulation)
         self.assertEqual(len(reopened.blocks),1)
         self.assertNotIn('power',reopened.terrain.doc['frontier']['sites'])
+        self.assertFalse(reopened.asset_plan_snapshot()['powerSite'])
         self.assertFalse(any(p['kind']=='power' for p in reopened.frontier_parts))
         self.assertTrue(reopened.blocked([-64.5,0.,138.5]))

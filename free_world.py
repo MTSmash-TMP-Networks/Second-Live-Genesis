@@ -918,8 +918,21 @@ class FreeWorld:
 
         service = self.traffic.service
         vehicle_keys = ('kind', 'assetModel', 'position', 'publicBus', 'serviceMachine', 'fireEngine')
+        # Send only the selected plots and model hints, never the collision
+        # geometry. The compact and full plans should request the same files.
+        sites = []
+        for row in self.village.rows.values():
+            if row.get('kind') == 'park':
+                hints = [{k: p[k] for k in ('type', 'model') if k in p}
+                         for p in row['colliders']
+                         if p.get('model') == 'park-bench' or p.get('type') in ('rowan', 'picnic-table')]
+                sites.append({'kind': 'park', 'id': row['id'], 'colliders': hints})
+            elif row.get('kind') == 'transit-stop' and row.get('platform', {}).get('shelter'):
+                sites.append({'kind': 'transit-stop', 'platform': {'shelter': True}})
         return {
             'assetPlan': True, 'revision': self.revision,
+            'siteScenery': sites,
+            'powerSite': bool(self.terrain.doc.get('frontier', {}).get('sites', {}).get('power')),
             'terrain': {'harbor': {'models': self.terrain.doc.get('harbor', {}).get('models', [])}},
             'scenery': [{k: row[k] for k in ('kind', 'modelKey', 'bounds') if k in row}
                         for row in self.village.rows.values() if row.get('modelKey') or row.get('kind') == 'beach'],

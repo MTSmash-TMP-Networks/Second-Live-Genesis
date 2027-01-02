@@ -143,7 +143,9 @@ class PublicLife:
         part('sign',box(x+.40,z+10.2,x+.62,z+11.5,1.55),type='sign')
         # Place trunks, not solid crowns. An existing forest tree must not
         # displace the park or any saved fixture just to fit a new model.
-        trunks=((6.15,5.25),(17.75,12.85)) if key=='park-central' else ((7.2,12.8),(6.6,5.2))
+        # Leave the northbound response corridor between the eastern
+        # benches and the planted beds clear for passing patrol cars.
+        trunks=((6.15,5.25),(16.,13.3)) if key=='park-central' else ((7.2,12.8),(6.6,5.2))
         for i,(dx,dz) in enumerate(trunks):
             trunk=box(x+dx-.19,z+dz-.19,x+dx+.19,z+dz+.19,2.4)
             if not any(intersects(trunk,t,.25) for t in trees):
