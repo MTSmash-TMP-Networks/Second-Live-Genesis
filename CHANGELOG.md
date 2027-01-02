@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.27
+
+- Beide Gewahrsamszellen erhalten geformte Edelstahlbecken mit Armaturen, neue Liegen mit textiler Bettwäsche, Fliesen, Bodenabläufe und detaillierte Sprechanlagen. Die Maße der Kollisionskörper und die Wege durch die Wache bleiben gleich.
+- Die Zellen teilen sich ein Material und eine lokal erzeugte Textur. Die Grafikvorbereitung berücksichtigt beide Räume vor der ersten Fahrt. Pro sichtbarer Zelle und Ansicht kommt ein Zeichenaufruf hinzu.
+- Der WebGL-Test prüft die Beckentiefe, zwei Augenpositionen mit 64 mm Abstand, das Grafikbudget sowie Beschädigung, Wiederaufbau und Speicherfreigabe.
+
 ## 0.17.26
 
 - Die Wiese reicht mit unveränderter Nahdichte weiter in die Ferne. Die äußere Ausblendung reicht rechnerisch bis 96 Meter. Auf ebenem Boden sind Halme bis rund 88 Meter sichtbar. Die Grafikpuffer werden während der Fahrt wiederverwendet.

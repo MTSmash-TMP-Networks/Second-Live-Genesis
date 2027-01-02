@@ -13,34 +13,81 @@ function stationBrowser(renderer,station){
  const [x,,z]=station.origin,plan=JSON.stringify(policeStationSolids(station));
  scene.add(new THREE.HemisphereLight(0xfffaff,0x69716a,1.8));
  view.set(station);
- const {facade,doors,gates}=view.model,materials=new Set();
- let calls=0,triangles=0;
+ const {facade,doors,gates,cells}=view.model,materials=new Set();
+ let calls=0,triangles=0,cellCalls=0,cellTriangles=0;
  view.root.traverse(o=>{
   if(!o.isMesh)return;
-  calls++;materials.add(o.material);
-  triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*(o.isInstancedMesh?o.count:1);
+  const count=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*(o.isInstancedMesh?o.count:1);
+  calls++;materials.add(o.material);triangles+=count;
+  if(cells.includes(o)){cellCalls++;cellTriangles+=count;}
  });
- check(calls<=14&&triangles<12000&&facade.material.map&&gates.length===2,'Station draw budget or fixtures');
+ check(calls-cellCalls<=14&&triangles-cellTriangles<12000&&facade.material.map&&gates.length===2,'Station shell budget or fixtures');
+ check(cells.length===2&&cellCalls===2&&cellTriangles<=18000,'One draw per custody cell or triangle budget');
+ const {material}=cells[0],originals=cells.map(cell=>cell.geometry);
+ check(material.map?.isDataTexture&&cells[1].material.map===material.map,'Cells must share a resident texture');
+ const draw=()=>{
+  renderer.render(scene,camera);
+  check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls>0,'Station WebGL error');
+ };
  const render=(time,offset,night)=>{
   view.update(time,{x:x+offset,y:.06,z},null,100,night);
   camera.position.set(x+offset,1.64,z);camera.lookAt(x,1.53,z);
-  renderer.render(scene,camera);
-  check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls>0,'Station WebGL error');
+  draw();
  };
  render(0,15,0);
  check(!view.open&&!facade.material.emissiveIntensity,'Day facade or closed entrance');
  view.syncLocks(1);render(750,4,1);
  check(doors.every(d=>Math.abs(d.leaf.position.x)>1.2)&&gates[0].open===0&&gates[1].open===1,'Entry and custody must operate independently');
  check(facade.material.emissiveIntensity>0&&plan===JSON.stringify(policeStationSolids(station)),'Night facade or changed station footprint');
+ const local=(u,y,v)=>view.root.localToWorld(new THREE.Vector3(u,y,v));
+ for(const [i,cell] of cells.entries()){
+  const side=i?1:-1,{index,attributes:a}=cell.geometry;
+  check(index&&!cell.isInstancedMesh&&['uv','uv1','normal','color'].every(k=>a[k]?.count===a.position.count),'Missing indexed cell attributes');
+  // Sample the geometry itself. A dark patch painted on a flat top cannot pass.
+  const height=(u,v)=>{
+   const ray=new THREE.Raycaster(local(u,1,v),new THREE.Vector3(0,-1,0));
+   return ray.intersectObject(cell,false)[0]?.point.y;
+  };
+  for(const [u,v,r] of [[side*6.04,-4.15,.19],[side*6.95,-4.45,.265]]){
+   const bottom=height(u,v);
+   check(bottom>.15&&height(u+r,v)-bottom>=.07,'Flat or missing toilet / basin');
+  }
+  check(height(side*8.15,-3.43)-height(side*8.15,-2.69)>.035,'Missing raised pillow');
+  // Parallel eye views, 64 mm apart. Compare to the same eye without the
+  // fixtures as well, so parallax of the bare walls alone cannot pass.
+  const eye=offset=>{
+   const u=side*6.94+offset,pixels=new Uint8Array(240*135*4);
+   camera.position.copy(local(u,1.62,-1.24));camera.lookAt(local(u,.59,-4.15));draw();
+   gl.readPixels(0,0,240,135,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+   check(gl.getError()===gl.NO_ERROR,'Cell pixel read failed');
+   return pixels;
+  };
+  const left=eye(-.032),right=eye(.032);
+  cell.visible=false;const empty=eye(.032);cell.visible=true;
+  let shifted=0;
+  for(let k=0;k<right.length;k+=4)
+   if(Math.abs(right[k]-empty[k])>8&&Math.abs(right[k]-left[k])>8)shifted++;
+  check(shifted>100,'No visible stereo detail inside cell '+i);
+ }
+ // Cut the left toilet rim. Keep both cells mounted and the other cell untouched.
+ const hit=local(-5.85,.48,-4.15);
+ view.root.visible=false;
+ view.setDamage({police:80},{police:{cuts:[[hit.x-.08,hit.y-.2,hit.z-.08,.16,.4,.16]]}});
+ const patch=cells[0].children[0]?.getObjectByProperty('isMesh',true);
+ check(cells[0].geometry!==originals[0]&&cells[1].geometry===originals[1]&&cells[0].material===material,'Cut missed or replaced a cell');
+ check(patch?.material===material&&patch.geometry.attributes.uv1&&patch.geometry.attributes.color,'Cut lost cell finish');
+ view.root.visible=true;camera.position.copy(local(-6.5,1.5,-2.2));camera.lookAt(hit);draw();
+ view.setDamage();
+ check(cells[0].geometry===originals[0]&&cells[0].material===material&&!cells[0].children.length,'Cell repair retained a cut or replaced resources');
  view.root.visible=false;view.setRuined(true);
- check(!facade.visible&&view.model.exterior.count===view.model.apronCount,'Ruin left a facade or lost its apron');
+ check(!facade.visible&&cells.every(c=>!c.visible)&&view.model.exterior.count===view.model.apronCount,'Ruin left a facade, cells or lost its apron');
  view.setRuined(false);render(1600,12,0);
- check(facade.visible&&view.model.facade===facade,'Repair replaced facade');
+ check(facade.visible&&view.model.facade===facade&&cells.every((c,i)=>c.visible&&c.geometry===originals[i]),'Repair replaced facade or cells');
  const maps=new Set([...materials].map(m=>m.map).filter(Boolean));
  for(const map of maps)map.addEventListener('dispose',()=>maps.delete(map));
  view.clear();
  check(!maps.size&&!view.root,'Station retained textures on exit');
- return {calls,triangles};
+ return {calls,triangles,cellCalls,cellTriangles};
 }
 
 function checkStopClearance(){
