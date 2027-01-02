@@ -8,10 +8,12 @@ const fixture=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`impor
 from tempfile import TemporaryDirectory
 from free_world import FreeWorld
 from police_station import station_at
+from fire_station import station_at as fire_at
+from house_furnishings import FURNISHINGS
 with TemporaryDirectory() as path:
     world=FreeWorld(path,lambda:100.,wall=lambda:0.)
     rows=[row for row in world.window_snapshot()['scenery'] if row['kind']=='tree']
-    print(json.dumps(dict(rows=rows,station=station_at(85.))))
+    print(json.dumps(dict(rows=rows,station=station_at(85.),fire=fire_at(132.),homes=FURNISHINGS)))
 `],{maxBuffer:16*1024*1024,timeout:120000}).toString());
 const server=createServer(async(req,res)=>{
  if(req.url==='/test.js'){res.setHeader('content-type','text/javascript');res.end(await readFile(bundle));return;}

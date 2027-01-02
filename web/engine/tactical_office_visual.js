@@ -1,10 +1,39 @@
 import * as THREE from 'three';
 import {WALLS,FURNITURE,SLABS,STAIRS,OPENINGS,AREAS,LIGHTS,ZONE} from './tactical_ops_math.js';
 
+// Fabric and foliage use their existing material batches. The same geometry
+// is reused across floors, with a different scale and pose per instance.
+function officePad(){
+ const g=new THREE.SphereGeometry(.5,12,8),p=g.attributes.position;
+ const curve=t=>Math.sign(t)*Math.pow(Math.abs(2*t),.39)*.5;
+ for(let i=0;i<p.count;i++)p.setXYZ(i,curve(p.getX(i)),curve(p.getY(i)),curve(p.getZ(i)));
+ g.computeVertexNormals();
+ return g;
+}
+
+function officePlant(){
+ const vertices=[],colors=[],indices=[];
+ for(let i=0;i<9;i++){
+  const angle=i*2.4,x=Math.cos(angle),z=Math.sin(angle),height=.48+i*.061,spread=.44-i*.043;
+  for(let j=0;j<=3;j++)for(let k=-1;k<=1;k++){
+   const t=j/3,width=(.003+.083*Math.sin(t*Math.PI))*k;
+   const r=t*spread,h=t*height+.13*Math.sin(t*Math.PI)-.038*Math.abs(k);
+   const v=.46+.64*t+.15*Math.sin(i);
+   vertices.push(x*r-z*width,h-.46,z*r+x*width);colors.push(v,v,v*.85);
+   const a=vertices.length/3-1;
+   if(j<3&&k<1)indices.push(a,a+1,a+3,a+1,a+4,a+3);
+  }
+ }
+ const g=new THREE.BufferGeometry();
+ g.setIndex(indices);g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+ g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));g.computeVertexNormals();
+ return g;
+}
+
 // Original office architecture: reusable surface textures and bounded static
 // batches, not one draw call / material / light for every piece of furniture.
 export function createOffice(scene){
- const geometry=new THREE.BoxGeometry(1,1,1),dummy=new THREE.Object3D(),materials={},textures=[],batches=new Map(),parts=new Map(),objects=[];
+ const pad=officePad(),plant=officePlant(),geometry=new THREE.BoxGeometry(1,1,1),dummy=new THREE.Object3D(),materials={},textures=[],batches=new Map(),parts=new Map(),objects=[];
  let seed=217;const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
  function surface(color,pattern){
   const c=document.createElement('canvas');c.width=c.height=256;const ctx=c.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,256,256);
@@ -36,6 +65,7 @@ export function createOffice(scene){
  mat('oak','#b69a72',.57);mat('trim','#343f43',.49,.38);mat('aluminium','#8e9da2',.4,.65);mat('dark','#212c33',.56);
  mat('fabric','#53636b',.92);mat('cushion','#6c8088',.9);mat('paper','#edece5',.94);mat('soil','#514b3d',.99);
  mat('leaves','#4f7547',.96);mat('trunk','#79614a',.9);mat('yellow','#d7ad55',.66);mat('screen','#1e3947',.35);
+ materials.leaves.side=THREE.DoubleSide;materials.leaves.vertexColors=true;
  materials.glass=new THREE.MeshStandardMaterial({color:0x8dbbc9,roughness:.18,metalness:.1,transparent:true,opacity:.32,depthWrite:false});
  materials.light=new THREE.MeshBasicMaterial({color:0xfff5dc});
  function box(key,x,y,z,w,h,d,id=null,ry=0){
@@ -71,29 +101,89 @@ export function createOffice(scene){
   for(let i=0;i<s.steps;i++){const top=s.height*(i+1)/s.steps,z=s.z0+run*(i+.5);box('concrete',s.x,top/2,z,s.w,top,Math.abs(run));box('aluminium',s.x,top-.014,z+Math.sign(-run)*(Math.abs(run)/2-.025),s.w,.028,.05);}
  }
  for(const b of FURNITURE){
-  const {x,z,w,d,h,id,kind}=b,y=b.y-h/2,add=(k,dx,dy,dz,ww,hh,dd)=>box(k,x+dx,y+dy,z+dz,ww,hh,dd,id);
+  const {x,z,w,d,h,id,kind}=b,y=b.y-h/2,add=(k,dx,dy,dz,ww,hh,dd,ry=0)=>box(k,x+dx,y+dy,z+dz,ww,hh,dd,id,ry);
   if(['desk','conference','reception'].includes(kind)){
-   const top=kind==='reception'?1.04:.75;add('oak',0,top,0,w,.09,d);
-   for(const s of [-1,1])for(const t of [-1,1])add('trim',s*(w/2-.10),top/2,t*(d/2-.1),.065,top,.065);
-   if(kind==='reception'){add('wood',0,.52,d*.30,w,.95,d*.35);add('trim',0,1.17,d*.3,w,.08,d*.37);}
-   for(const s of kind==='conference'?[0]:[-.27,.27]){
-    if(kind!=='conference'){add('dark',w*s,top+.23,-d*.20,.52,.33,.06);add('screen',w*s,top+.23,-d*.20+.037,.47,.28,.012);add('trim',w*s,top+.08,-d*.20,.07,.14,.08);add('dark',w*s,top+.055,d*.12,.37,.025,.13);}
-    add('paper',w*s,top+.06,d*.30,.23,.015,.25);
+   const reception=kind==='reception',top=.738,clearance=reception?0:.108;
+   // The chair back stays clear of the leading edge even on shallow desks.
+   add('oak',0,top-.028,-clearance*.5,w,.056,d-clearance);
+   for(const s of [-1,1]){
+    for(const t of [-1,1])add('trim',s*(w/2-.10),.341,t*((d-clearance)/2-.1)-clearance*.5,.065,.682,.065);
+    add('trim',s*(w/2-.10),.03,0,.085,.06,d-.13);
    }
-  }else if(kind==='cabinet'||kind==='crate'){
-   add(kind==='crate'?'wood':'oak',0,h/2,0,w,h,d);for(let j=1;j<=3;j++){add('trim',0,j*h/4,d/2+.006,w,.018,.02);add('aluminium',0,j*h/4-.08,d/2+.03,.22,.035,.045);}
+   if(reception){
+    add('wood',0,.578,d*.36,w,1.156,d*.27);
+    add('trim',0,.092,d*.39,w,.136,d*.22);
+    add('oak',0,h-.032,d*.31,w,.064,d*.38);
+    for(let i=-21;i<=21;i++)add('oak',i*.123,.642,d*.493,.087,.974,.012);
+   }
+   for(const side of [-1,1]){
+    const u=w*.25*side;
+    if(kind!=='conference'){
+     // Orient the reception display away from visitors.
+     const face=reception?-1:1,monitor=reception?.01:-d*.24;
+     add('trim',u,top+.011,monitor,.275,.022,.147);
+     add('trim',u,top+.054,monitor,.054,.091,.052);
+     add('dark',u,top+.208,monitor,.505,.294,.046);
+     add('screen',u,top+.21,monitor+face*.024,.479,.259,.004);
+     for(let i=0;i<3;i++)add('aluminium',u-.05,top+.275-i*.046,monitor+face*.027,.279-.06*i,.01,.003);
+     add('dark',u,top+.012,monitor+face*.277,.4,.024,.126);
+     for(let i=-1;i<=1;i++)add('trim',u,top+.027,monitor+face*.277+i*.034,.372,.007,.026);
+    }
+    if(!reception){
+     const depth=d/2-.23;
+     add('trim',u,.206,depth,.065,.411,.065);
+     for(const t of [-1,1])add('trim',u,.026,depth,.43,.052,.044,t*.76);
+     add('fabric',u,.444,depth,.481,.106,.424);
+     add('cushion',u,.673,depth+.178,.451,.466,.082);
+    }
+    add('paper',u+.385,top+.008,0,.184,.016,.248);
+   }
+  }else if(kind==='cabinet'){
+   add('trim',0,h/2,0,w-.02,h,d-.098);
+   add('oak',0,h-.03,0,w,.06,d);
+   const n=Math.ceil(w/.65),width=w/n;
+   for(let i=0;i<n;i++){
+    const u=(i+.5)*width-w/2;
+    add('wood',u,h*.505,d/2-.054,width-.014,h-.159,.036);
+    add('aluminium',u+(i%2?-1:1)*(width*.5-.062),h*.53,d/2-.019,.023,.20,.034);
+   }
+  }else if(kind==='crate'){
+   add('wood',0,h/2,0,w-.12,h,d-.12);
+   for(const side of [-1,1]){
+    for(let j=-2;j<=2;j++)add('oak',w*.23*j,h/2,side*(d/2-.035),.108,h,.07);
+    for(const level of [.094,h-.094])add('trim',0,level,side*(d/2-.029),w,.075,.058);
+   }
   }else if(kind==='sofa'||kind==='bench'){
-   add(kind==='sofa'?'fabric':'trim',0,.26,0,w,.32,d*.94);add(kind==='sofa'?'cushion':'wood',0,.46,0,w-.13,.14,d*.88);
-   add(kind==='sofa'?'fabric':'wood',0,.70,-d*.40,w,.44,d*.17);
-   for(const s of [-1,1]){add('trim',s*(w/2-.12),.10,0,.09,.20,d*.65);if(kind==='sofa')add('fabric',s*(w/2-.1),.57,0,.20,.25,d);}
+   for(const s of [-1,1])add('trim',s*(w/2-.19),.20,0,.082,.40,d*.75);
+   if(kind==='sofa'){
+    add('fabric',0,.296,0,w,.244,d*.94);
+    for(let i=-1;i<=1;i++){
+     add('cushion',i*.733,.469,.074,.729,.167,.68);
+     add('fabric',i*.733,.693,-.329,.729,.51,.223);
+    }
+    for(const s of [-1,1])add('fabric',s*(w/2-.1),.529,0,.20,.324,d);
+   }else{
+    for(let i=0;i<5;i++)add('wood',0,.426,(i-2)*.10,w,.071,.089);
+    for(const s of [-1,1])add('trim',s*(w/2-.19),.55,-.266,.057,.52,.06);
+    for(let i=0;i<3;i++)add('wood',0,.537+i*.112,-.21,w,.103,.057);
+   }
   }else if(kind==='planter'){
-   add('concrete',0,.28,0,w,.56,d);add('soil',0,.56,0,w-.15,.05,d-.15);
-   for(let j=0;j<7;j++){const xx=(random()-.5)*(w-.2),zz=(random()-.5)*(d-.2);add('leaves',xx,.67+random()*.2,zz,.20+random()*.24,.25+random()*.25,.20+random()*.25);}
+   add('concrete',0,.2,0,w,.40,d);add('soil',0,.404,0,w-.113,.022,d-.113);
+   for(const s of [-1,1]){
+    add('concrete',s*(w/2-.035),.423,0,.07,.053,d);
+    add('concrete',0,.423,s*(d/2-.035),w-.14,.053,.07);
+   }
+   const cols=Math.round(w/.63),rows=Math.round(d/.69);
+   for(let i=0;i<cols;i++)for(let j=0;j<rows;j++){
+    const size=(h-.414)*(.76+.20*random());
+    add('leaves',((i+.5)/cols-.5)*w,.411+size*.5,((j+.5)/rows-.5)*d,.48,size,.48,random()*Math.PI);
+   }
   }
  }
  for(const l of LIGHTS){box('trim',l.x,l.y,l.z,1.52,.07,.61);box('light',l.x,l.y-.043,l.z,1.42,.022,.52);}
  for(const [k,{key,rows}] of batches){
-  const mesh=new THREE.InstancedMesh(geometry,materials[key],rows.length);mesh.name='Office '+k;
+  const shape=key==='leaves'?plant:key==='fabric'||key==='cushion'?pad:geometry;
+  const mesh=new THREE.InstancedMesh(shape,materials[key],rows.length);mesh.name='Office '+k;
   rows.forEach((r,i)=>{dummy.position.set(r.x,r.y,r.z);dummy.scale.set(r.w,r.h,r.d);dummy.rotation.set(0,r.ry,0);dummy.updateMatrix();mesh.setMatrixAt(i,dummy.matrix);
    if(r.id){if(!parts.has(r.id))parts.set(r.id,[]);parts.get(r.id).push({mesh,i,matrix:dummy.matrix.clone()});}});
   mesh.computeBoundingSphere();scene.add(mesh);objects.push(mesh);
@@ -107,5 +197,5 @@ export function createOffice(scene){
  scene.add(new THREE.HemisphereLight(0xfff6e5,0xa0b2bd,1.65));const sun=new THREE.DirectionalLight(0xfff2d9,1.65);sun.position.set(-35,55,20);scene.add(sun);const fill=new THREE.DirectionalLight(0xdce9ff,.5);fill.position.set(6,5,-4);scene.add(fill);
  let previous=new Set();const zero=new THREE.Matrix4().makeScale(0,0,0);
  return {syncDamage(destroyed){if(!destroyed)return;for(const id of new Set([...previous,...destroyed])){if(previous.has(id)===destroyed.has(id))continue;for(const {mesh,i,matrix} of parts.get(id)||[]){mesh.setMatrixAt(i,destroyed.has(id)?zero:matrix);mesh.instanceMatrix.needsUpdate=true;}}previous=new Set(destroyed);},
-  dispose(){for(const o of objects)o.dispose();shadows.dispose();geometry.dispose();ring.geometry.dispose();ring.material.dispose();sg.dispose();sm.dispose();t.dispose();for(const t of textures)t.dispose();for(const m of Object.values(materials))m.dispose();}};
+  dispose(){for(const o of objects)o.dispose();shadows.dispose();geometry.dispose();pad.dispose();plant.dispose();ring.geometry.dispose();ring.material.dispose();sg.dispose();sm.dispose();t.dispose();for(const t of textures)t.dispose();for(const m of Object.values(materials))m.dispose();}};
 }

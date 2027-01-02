@@ -5,6 +5,8 @@ import {vegetationClearance} from '../web/engine/free_vegetation.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
 import {grassBrowser} from './grass_browser.mjs';
+import {FireStationView,fireStationSolids} from '../web/engine/fire_station.js';
+import {VillageInterior} from '../web/engine/village_interior.js';
 import {PoliceStationView,policeStationSolids} from '../web/engine/police_station.js';
 
 function stationBrowser(renderer,station){
@@ -13,7 +15,7 @@ function stationBrowser(renderer,station){
  const [x,,z]=station.origin,plan=JSON.stringify(policeStationSolids(station));
  scene.add(new THREE.HemisphereLight(0xfffaff,0x69716a,1.8));
  view.set(station);
- const {facade,doors,gates,cells}=view.model,materials=new Set();
+ const {facade,doors,gates,cells,furnishings}=view.model,materials=new Set();
  let calls=0,triangles=0,cellCalls=0,cellTriangles=0;
  view.root.traverse(o=>{
   if(!o.isMesh)return;
@@ -21,7 +23,9 @@ function stationBrowser(renderer,station){
   calls++;materials.add(o.material);triangles+=count;
   if(cells.includes(o)){cellCalls++;cellTriangles+=count;}
  });
- check(calls-cellCalls<=14&&triangles-cellTriangles<12000&&facade.material.map&&gates.length===2,'Station shell budget or fixtures');
+ const officeTriangles=furnishings.geometry.index.count/3;
+ check(furnishings.parent===view.root&&!furnishings.geometry.groups.length&&officeTriangles<=20000,'Single police office batch or budget');
+ check(calls-cellCalls-1<=14&&triangles-cellTriangles-officeTriangles<12000&&facade.material.map&&gates.length===2,'Station shell budget or fixtures');
  check(cells.length===2&&cellCalls===2&&cellTriangles<=18000,'One draw per custody cell or triangle budget');
  const {material}=cells[0],originals=cells.map(cell=>cell.geometry);
  check(material.map?.isDataTexture&&cells[1].material.map===material.map,'Cells must share a resident texture');
@@ -40,6 +44,10 @@ function stationBrowser(renderer,station){
  check(doors.every(d=>Math.abs(d.leaf.position.x)>1.2)&&gates[0].open===0&&gates[1].open===1,'Entry and custody must operate independently');
  check(facade.material.emissiveIntensity>0&&plan===JSON.stringify(policeStationSolids(station)),'Night facade or changed station footprint');
  const local=(u,y,v)=>view.root.localToWorld(new THREE.Vector3(u,y,v));
+ const heightAt=(u,v)=>new THREE.Raycaster(local(u,2.4,v),new THREE.Vector3(0,-1,0)).intersectObject(furnishings)[0]?.point.y;
+ check(heightAt(-5.8,3.75)>.45&&heightAt(-5.8,3.75)<.56&&heightAt(-5.8,4)>.86,'Seat and backrest profile');
+ check(heightAt(2.7,-1.61)>.48&&heightAt(2.7,-1.61)<.63&&heightAt(2.7,-.85)>.79,'Chair or desk moved');
+ const officeGeometry=furnishings.geometry;
  for(const [i,cell] of cells.entries()){
   const side=i?1:-1,{index,attributes:a}=cell.geometry;
   check(index&&!cell.isInstancedMesh&&['uv','uv1','normal','color'].every(k=>a[k]?.count===a.position.count),'Missing indexed cell attributes');
@@ -80,14 +88,76 @@ function stationBrowser(renderer,station){
  view.setDamage();
  check(cells[0].geometry===originals[0]&&cells[0].material===material&&!cells[0].children.length,'Cell repair retained a cut or replaced resources');
  view.root.visible=false;view.setRuined(true);
- check(!facade.visible&&cells.every(c=>!c.visible)&&view.model.exterior.count===view.model.apronCount,'Ruin left a facade, cells or lost its apron');
+ check(!facade.visible&&!furnishings.visible&&cells.every(c=>!c.visible)&&view.model.exterior.count===view.model.apronCount,'Ruin left a facade, cells or lost its apron');
  view.setRuined(false);render(1600,12,0);
- check(facade.visible&&view.model.facade===facade&&cells.every((c,i)=>c.visible&&c.geometry===originals[i]),'Repair replaced facade or cells');
+ check(facade.visible&&furnishings.visible&&furnishings.geometry===officeGeometry&&view.model.facade===facade&&cells.every((c,i)=>c.visible&&c.geometry===originals[i]),'Repair replaced facade or cells');
  const maps=new Set([...materials].map(m=>m.map).filter(Boolean));
  for(const map of maps)map.addEventListener('dispose',()=>maps.delete(map));
  view.clear();
  check(!maps.size&&!view.root,'Station retained textures on exit');
- return {calls,triangles,cellCalls,cellTriangles};
+ return {calls,triangles,cellCalls,cellTriangles,officeTriangles};
+}
+
+function fireBrowser(renderer,station){
+ const scene=new THREE.Scene(),view=new FireStationView(scene),gl=renderer.getContext();
+ const camera=new THREE.PerspectiveCamera(67,240/135,.02,134);
+ const plan=JSON.stringify(fireStationSolids(station));
+ view.set(station);
+ const {gear,reels,rack,doors,furnishings,floor}=view.model;
+ check(gear.count===6&&reels.count===4&&rack.count===7&&floor.material.map,'Fire equipment or floor missing');
+ let calls=0,triangles=0;
+ const resources=new Set();
+ view.root.traverse(o=>{
+  if(!o.isMesh)return;
+  calls++;triangles+=(o.geometry.index?.count??o.geometry.attributes.position.count)/3*(o.isInstancedMesh?o.count:1);
+  resources.add(o.geometry);resources.add(o.material);if(o.material.map)resources.add(o.material.map);
+ });
+ check(calls<=14&&triangles<38000&&furnishings.parent===view.root,'Fire station budget');
+ const local=(u,y,v)=>view.root.localToWorld(new THREE.Vector3(u,y,v));
+ for(const [x,z] of [[-3,-2.1],[-8,-2.1],[6,2.3],[6,-2.2]]){
+  camera.position.copy(local(x,1.6,z));camera.lookAt(local(x,1.1,z-2));
+  view.update(500,camera.position,null,100,.5);
+  renderer.render(scene,camera);
+  check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls>0,'Fire station WebGL');
+ }
+ const kit=gear.geometry;
+ view.update(1400,new THREE.Vector3(...station.entrance),null,100,1);
+ check(doors.every(d=>Math.abs(d.leaf.position.x)>1.2)&&view.model.gear.geometry===kit,'Dispatch doors or equipment changed');
+ view.root.visible=false;view.setRuined(true);
+ check([gear,reels,rack,furnishings,floor].every(o=>!o.visible),'Ruined firehouse retained contents');
+ view.setRuined(false);
+ check([gear,reels,rack,furnishings,floor].every(o=>o.visible)&&plan===JSON.stringify(fireStationSolids(station)),'Firehouse restoration');
+ for(const item of resources)item.addEventListener('dispose',()=>resources.delete(item));
+ view.clear();
+ check(!resources.size,'Leaked firehouse resources');
+ return {calls,triangles};
+}
+
+// Test every real placement, including the narrow bed, mirrored fixtures
+// and the upper floor. Keep the saved dimensions and item IDs intact.
+function checkHouses(homes){
+ const rows=Object.entries(homes).map(([id,layout])=>({id,interior:layout.map(([houseRoom,type,x,z,w,d,h,flip],i)=>({
+  index:528+i,type,houseRoom,theme:'home',side:id==='house-a'?-1:1,flip,
+  bounds:[[z-d/2,houseRoom>=5?2.87:0,x-w/2],[d,h,w]]
+ }))}));
+ const view=new VillageInterior(new THREE.Group());view.set(rows);
+ let calls=0,triangles=0,recesses=0;
+ for(const {root,item} of view.entries.values()){
+  const bounds=new THREE.Box3().setFromObject(root),[p,size]=item.bounds;
+  check(!bounds.isEmpty()&&root.children.length===1,'Missing or split house prop '+item.type);
+  const mesh=root.children[0];
+  calls++;triangles+=(mesh.geometry.index?.count??mesh.geometry.attributes.position.count)/3;
+  for(let i=0;i<3;i++)check(bounds.min.getComponent(i)>=p[i]-.0001&&bounds.max.getComponent(i)<=p[i]+size[i]+.0001,'Furniture outside collider '+item.type);
+  const probe={toilet:[-.067,0,.157,.14],basin:[0,0,.35,.065],kitchen:[0,-size[2]*.29,.255,.07]}[item.type];
+  if(!probe)continue;
+  const [x,z,r,depth]=probe;
+  const height=v=>new THREE.Raycaster(root.localToWorld(new THREE.Vector3(x,1.2,v)),new THREE.Vector3(0,-1,0)).intersectObject(mesh)[0]?.point.y;
+  check(height(z+r)-height(z)>depth,'Flat or missing '+item.type);recesses++;
+ }
+ check(recesses===6&&triangles<52000,'House fixture coverage or budget');
+ view.set([]);
+ check(!view.root.children.length,'House props retained');
+ return {calls,triangles,recesses};
 }
 
 function checkStopClearance(){
@@ -113,7 +183,7 @@ function checkStopClearance(){
  }
 }
 
-window.runWorldVisibility=async ({rows,station})=>{
+window.runWorldVisibility=async ({rows,station,fire,homes})=>{
  checkStopClearance();
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
@@ -139,6 +209,6 @@ window.runWorldVisibility=async ({rows,station})=>{
  check(renderer.getContext().getError()===0,'no WebGL errors');
  const advanced=advancedVisibility(renderer);
  const grass=await grassBrowser(renderer);
- const police=stationBrowser(renderer,station);
- renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass,police};
+ const police=stationBrowser(renderer,station),firehouse=fireBrowser(renderer,fire),houses=checkHouses(homes);
+ renderer.dispose();return {oldPixel,clearPixel,stormPixel,...metrics,advanced,grass,police,firehouse,houses};
 };

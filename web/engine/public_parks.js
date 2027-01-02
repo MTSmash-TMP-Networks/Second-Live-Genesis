@@ -76,19 +76,151 @@ export function transitSlabs({position,board,yaw}){
  ];
 }
 
+// Fixed, tiling linear-colour samples, shared across every park. Grain runs
+// along the slat. The other tiles use the same aggregate at two scales.
+function parkTile(kind){
+ const n=kind==='gravel'?128:256,data=new Uint8Array(4*n*n);
+ let seed=814;
+ const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)>>>24)/256;
+ for(let y=0;y<n;y++){
+  const bend=.8*Math.sin(y*Math.PI/128)+.41*Math.sin(y*Math.PI/32);
+  for(let x=0;x<n;x++){
+   const k=4*(x+y*n),dust=random(),u=x+bend;
+   let value;
+   if(kind==='timber'){
+    const band=Math.sin(u*Math.PI/8+1.6*Math.sin(u*Math.PI/32));
+    value=218+17*band+11*Math.sin(7*Math.PI*u/16+band)+32*(dust-.5)-(Math.abs(band)>.95?31:0);
+   }else if(kind==='paving'){
+    const row=y>>4,col=((x+(row%2)*32)&255)>>6;
+    value=205+9*Math.sin(row*31+col*72)+36*(dust-.5);
+    if(!(y%16)||!((x+(row%2)*32)%64))value*=.52;
+   }else value=210+(dust-.5)*87-(dust<.06?42:0);
+   data[k]=data[k+1]=data[k+2]=Math.min(255,value);data[k+3]=255;
+  }
+ }
+ const map=new THREE.DataTexture(data,n,n);
+ map.wrapS=map.wrapT=THREE.RepeatWrapping;
+ map.generateMipmaps=true;map.minFilter=THREE.LinearMipmapLinearFilter;map.magFilter=THREE.LinearFilter;
+ map.needsUpdate=true;
+ return map;
+}
+
+// One extruded section per material. The bevel stays visible from either
+// side and on the ends without any transparent strips or extra meshes.
+function railSection(corner){
+ const shape=new THREE.Shape(),a=.5-corner;
+ shape.moveTo(-a,-.5);
+ for(const [x,y] of [[a,-.5],[.5,-a],[.5,a],[a,.5],[-a,.5],[-.5,a],[-.5,-a]])shape.lineTo(x,y);
+ shape.closePath();
+ const g=new THREE.ExtrudeGeometry(shape,{depth:1,bevelEnabled:false}).translate(0,0,-.5);
+ const {position:p,uv,normal}=g.attributes;
+ for(let i=0;i<p.count;i++){
+  const x=p.getX(i),y=p.getY(i);
+  if(normal.getZ(i))uv.setXY(i,x,y);
+  else uv.setXY(i,x*.16+y*.14,p.getZ(i)*3);
+ }
+ return g;
+}
+
+// Each flower and its leaves use a shared low-poly rosette. Tint the roots
+// and curl the leaf tips away from the stem for depth in close-up views.
+function rosette(petals){
+ const p=[],tints=[],index=[],count=petals?7:13;
+ function vertex(a,r,h,c){
+  p.push(r*Math.cos(a),h,r*Math.sin(a));tints.push(...c);
+  return tints.length/3-1;
+ }
+ const warm=[1,.47,.03],gold=[.95,.28,.01],green=[.14,.28,.05];
+ const center=petals?vertex(0,0,.26,warm):0;
+ for(let i=0;i<count;i++){
+  const a=i*Math.PI*2/count,f=.85+.15*Math.sin(i*2.7);
+  if(petals){
+   const da=Math.PI/count;
+   const left=vertex(a-da,.125,.15,gold),right=vertex(a+da,.125,.15,gold);
+   const v=vertex(a-.30,.37,.09,[1,.85,.58]),w=vertex(a+.30,.37,.09,[1,.85,.58]);
+   const tip=vertex(a,.5,.28*f,[1,1,1]);
+   index.push(center,right,left,left,right,v,v,right,w,v,w,tip);
+  }else{
+   const base=vertex(a,.014,-.47,green),height=i%2?.24:-.03;
+   const shade=[.22,.47,.09],fresh=[.50,.79,.19];
+   const left=vertex(a-.36,.28*f,height,shade),right=vertex(a+.36,.28*f,height,shade);
+   const ridge=vertex(a,.32*f,height+.1,fresh);
+   const tip=vertex(a,.51*f,height-.17+.18*Math.cos(2.4*i),shade);
+   index.push(base,left,ridge,base,ridge,right,left,tip,ridge,ridge,tip,right);
+   if(i<3){
+    const t=i*Math.PI*2/3,b=t+Math.PI*2/3;
+    const k=vertex(t,.013,-.42,green);
+    vertex(t,.013,.473,green);vertex(b,.013,.473,green);vertex(b,.013,-.42,green);
+    index.push(k,k+1,k+2,k,k+2,k+3);
+   }
+  }
+ }
+ const g=new THREE.BufferGeometry();g.setIndex(index);
+ g.setAttribute('position',new THREE.Float32BufferAttribute(p,3));
+ g.setAttribute('color',new THREE.Float32BufferAttribute(tints,3));g.computeVertexNormals();
+ return g;
+}
+
+let sharedParkDetails;
+function parkDetails(){
+ if(sharedParkDetails)return sharedParkDetails;
+ const pole=new THREE.CylinderGeometry(.5,.5,1,10);
+ return sharedParkDetails={
+  geometry:{wood:railSection(.075),metal:pole,stone:railSection(.04),foliage:rosette(false),
+            flower:rosette(true),cord:new THREE.CylinderGeometry(.5,.5,1,5),padding:pole},
+  timber:parkTile('timber'),gravel:parkTile('gravel'),paving:parkTile('paving')
+ };
+}
+
+function parkBoard(row,x,y,z,d){
+ const canvas=document.createElement('canvas');canvas.width=640;canvas.height=288;
+ const c=canvas.getContext('2d'),bus=row.kind==='transit-stop',destination=row.platform?.destination;
+ const disc=(u,v,r,color)=>{
+  c.fillStyle=color;c.beginPath();c.arc(u,v,r,0,Math.PI*2);c.fill();
+ };
+ c.fillStyle=bus?'#f6f7ee':'#164a3e';c.fillRect(0,0,640,288);
+ c.strokeStyle=bus?'#293942':'#c8d8bf';c.lineWidth=5;c.strokeRect(8,8,624,272);
+ c.textAlign='center';c.textBaseline='middle';
+ if(bus){
+  disc(101,103,63,'#17703f');disc(101,103,53,'#ffde34');
+  c.font='bold 86px sans-serif';c.fillStyle='#17703f';c.fillText('H',101,103);
+  c.fillStyle='#172c3c';c.font='bold 67px sans-serif';c.fillText(row.label,389,103,407);
+  c.fillRect(14,190,612,84);
+  c.fillStyle='#fff';c.font='bold 46px sans-serif';c.fillText(destination?'→ '+destination:'Bushaltestelle',320,232,535);
+ }else{
+  c.fillStyle='#d9e3bc';c.fillRect(313,74,14,39);
+  for(const [u,v] of [[298,70],[341,70],[320,53]])disc(u,v,23,'#d9e3bc');
+  c.fillStyle='#fcf8df';c.font='bold 70px sans-serif';c.fillText(row.label,320,186,550);
+ }
+ for(const u of [25,615])for(const v of [25,263]){
+  disc(u,v,6,'#293337');disc(u-1,v-1,4,'#afbabe');
+ }
+ const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;
+ const mat=new THREE.MeshBasicMaterial({map});
+ const mesh=new THREE.Mesh(new THREE.PlaneGeometry(d-.032,.474),mat);
+ mesh.rotation.y=-row.side*Math.PI/2;mesh.position.set(x-row.side*.044,y+1.25,z);
+ return mesh;
+}
+
 // Each park uses at most nine instanced material batches, regardless of the
 // number of slats or flowers. The same authoritative boxes drive collisions.
 export class PublicParks {
  constructor(root,snowCover){
   this.root=root;this.key='';this.cube=new THREE.BoxGeometry(1,1,1);
   this.impacts=new CurvedImpacts();this.fractures={};this.materials={};this.batches=new Map();this.fixtures=new Map();
+  const {geometry,timber,gravel,paving}=parkDetails();this.geometry=geometry;
   for(const [name,color,metalness] of [
-   ['rubble',0xffffff,0],['lawn',0x71924e,0],['path',0xb7a58b,0],['wood',0x976438,0],
-   ['metal',0x303a38,.35],['stone',0xaaa18b,0],['soil',0x67523d,0],
-   ['foliage',0x497e32,0],['flower',0xf3bd59,0],['sign',0x375c43,0],['canvas',0xf6e9cf,0],['blue',0x247f9e,0],['coral',0xe8a04a,0],['bay',0x727674,0],['mark',0xeac364,0]
+   ['rubble',0xffffff,0],['lawn',0x71924e,0],['path',0xb7a58b,0],['wood',0xb77841,0],
+   ['metal',0xffffff,.38],['stone',0xaaa18b,0],['soil',0x67523d,0],
+   ['foliage',0xffffff,0],['flower',0xffffff,0],['sign',0x324445,.24],['canvas',0xf6e9cf,0],['padding',0xffffff,0],['cord',0x202c2e,0],['bay',0x727674,0],['mark',0xeac364,0]
   ]){
    const mat=new THREE.MeshStandardMaterial({color,roughness:.89,metalness});
-   if(!['flower','sign'].includes(name))snowSurface(mat,snowCover,name==='foliage'?'leaf':undefined);
+   if(name==='wood'){mat.map=timber;mat.roughness=.66;}
+   if(name==='path')mat.map=paving;
+   if(['bay','stone','soil'].includes(name))mat.map=gravel;
+   if(name==='metal')mat.roughness=.54;
+   if(name==='flower'||name==='foliage'){mat.vertexColors=true;mat.side=THREE.DoubleSide;}
+   if(name!=='sign')snowSurface(mat,snowCover,name==='foliage'||name==='flower'?'leaf':undefined);
    this.materials[name]=mat;
   }
   this.signs=[];this.snowCover=snowCover;this.beachModels=new Map();this.beachReady=Promise.resolve();
@@ -220,7 +352,13 @@ export class PublicParks {
   if(key===this.key)return;
   this.key=key;
   this.impacts.clear();restoreCuts(this.root);stopSections(this.root,'beach-east:bar');
-  for(const mesh of this.signs){mesh.material.map?.dispose();mesh.material.dispose();mesh.geometry.dispose();}
+  // Front and back of a bus sign share their texture, material and plane.
+  const signResources=new Set();
+  for(const mesh of this.signs){
+   signResources.add(mesh.material);signResources.add(mesh.geometry);
+   if(mesh.material.map)signResources.add(mesh.material.map);
+  }
+  for(const resource of signResources)resource.dispose();
   this.root.traverse(o=>{if(o.isInstancedMesh)o.dispose();});
   this.batches.clear();this.fixtures.clear();this.debris=null;
   this.lines=null;this.signs=[];this.root.clear();
@@ -295,9 +433,23 @@ export class PublicParks {
  }
  build(group,row){
   let fixture=null;
-  const items=new Map(),add=(mat,x,y,z,w,h,d)=>{if(!items.has(mat))items.set(mat,[]);items.get(mat).push([x,y,z,w,h,d,fixture]);};
+  const items=new Map(),add=(mat,x,y,z,w,h,d,roll=0,color=0xffffff,yaw=0)=>{
+   if(!items.has(mat))items.set(mat,[]);
+   items.get(mat).push([x,y,z,w,h,d,fixture,roll,color,yaw]);
+  };
+  const steel=0x536468,bolt=0xc4c9c1;
+  const tube=(x,y,z,diameter,h,angle=0,color=steel)=>add('metal',x,y,z,diameter,h,diameter,angle,color);
   const surface=(bounds,mat,y)=>{
-   const [[x,,z],[w,,d]]=bounds;add(mat,x+w/2,y,z+d/2,w,.025,d);
+   const [[x,,z],[w,,d]]=bounds;
+   if(mat!=='path'){add(mat,x+w/2,y,z+d/2,w,.025,d);return;}
+   // Align the pavers to the narrow side of either path. Split long runs
+   // inside the same batch so the tiles don't stretch across the park.
+   const count=Math.max(1,Math.round(Math.max(w,d)/5.7));
+   for(let i=0;i<count;i++){
+    const t=(i+.5)/count;
+    if(w>d)add(mat,x+w*t,y,z+d/2,d,.025,w/count,0,0xffffff,Math.PI/2);
+    else add(mat,x+w/2,y,z+d*t,w,.025,d/count);
+   }
   };
   if(row.kind==='park')surface(row.bounds,'lawn',.025);
   if(row.kind==='transit-stop'&&row.platform){
@@ -315,72 +467,82 @@ export class PublicParks {
    if(part.type==='volley-net'){
     this.lines=courtLines(part);this.lines.userData.fit(this.terrain);
     group.add(this.lines);this.signs.push(this.lines);
-    // Single instanced batches for the dark cords, white tapes and bindings.
-    for(let i=1;i<56;i++)add('sign',bx+w*i/56,by+h/2,z,.007,h,.007);
-    for(let i=1;i<10;i++)add('sign',x,by+h*i/10,z,w,.007,.007);
-    for(const dy of [.027,h-.035])add('canvas',x,by+dy,z,w,.07,.031);
+    // Round cords, canvas edge bindings and striped antennae.
+    for(let i=1;i<56;i++)add('cord',bx+w*i/56,by+h/2,z,.007,h,.007);
+    for(let i=1;i<10;i++)add('cord',x,by+h*i/10,z,.007,w,.007,Math.PI/2);
+    for(const dy of [.033,h-.033])add('canvas',x,by+dy,z,w,.071,.023);
     for(const side of [-1,1]){
      const px=x+side*(w*.5-.15);
-     add('canvas',px,by+h/2,z,.046,h,.038);
-     for(let i=0;i<6;i++)add(i%2?'canvas':'coral',px,by+h+.05+i*.1,z,.028,.1,.028);
+     add('canvas',px,by+h/2,z,.046,h,.028);
+     for(let i=0;i<6;i++)add('padding',px,by+h+.05+i*.1,z,.021,.1,.021,0,i%2?0xf9f3dc:0xe2452a);
     }
    }else if(part.type==='volley-post'){
-    add('metal',x,by+h/2,z,w*.68,h,d*.68);
-    add('blue',x,by+.61,z,w+.04,1.22,d+.04);
-    for(const dy of [.12,.22,1.12,h])add('canvas',x,by+dy,z,w+.05,.045,d+.05);
+    tube(x,by+h/2,z,w*.68,h,0,0x89969d);
+    add('padding',x,by+.61,z,w+.035,1.22,d+.035,0,0x14769d);
+    for(const dy of [.12,.22,1.12])add('padding',x,by+dy,z,w+.045,.045,d+.045);
+    for(const dy of [1.22,h-.02])tube(x,by+dy,z,w+.012,.044,0,bolt);
    }else if(part.type==='sofa'){
-    // Front is aligned with the server's chair_pose convention (world X).
-    const back=x-part.side*(w/2-.055);
-    for(const zz of [z-d*.36,z+d*.36]){
-     add('metal',x,by+.40,zz,w*.88,.06,.10);
-     for(const xx of [x-w*.32,x+w*.32])add('metal',xx,by+.22,zz,.07,.44,.09);
-     add('metal',back,by+.48,zz,.066,.92,.07);
-    }
-    // The .66 m anchor is the hip joint. Leave room for the thighs and
-    // round off the leading edge where the knees drop towards the path.
+    // Keep the five seat slats and dropped front edge below the hip joint.
+    const side=part.side,back=x-side*(w/2-.096);
     for(let i=0;i<5;i++){
-     const front=part.side===1?i:4-i;
-     add('wood',bx+(i+.5)*w/5,by+(front===4?.447:.485),z,w/5-.013,.075,d);
+     const px=x+side*(i-2)*w/5;
+     add('wood',px,by+(i===4?.458:.491),z,w/5-.012,.053,d,i===4?-side*.20:0,i===0?0xffffff:i%2?0xebe3d9:0xfdf6ed);
     }
-    for(let i=0;i<4;i++)add('wood',back,by+.60+i*.096,z,.08,.066,d);
+    for(let i=0;i<4;i++)add('wood',back-side*.011*i,by+.595+i*.098,z,.05,.083,d,side*.112,i%2?0xf4eee1:0xffffff);
+    for(const zz of [z-d*.409,z+d*.409]){
+     // Tube frame, bolted feet and arm rails at either end of the seat.
+     tube(x,by+.437,zz,.059,w-.025,Math.PI/2);
+     for(const sign of [-1,1]){
+      const foot=x+sign*.214;
+      tube(foot,by+.23,zz,.055,.415);
+      tube(foot,by+.053,zz,.115,.029);
+     }
+     tube(back-side*.046,by+.675,zz,.045,.489,side*.112);
+     tube(x+side*.203,by+.595,zz,.041,.203);
+     tube(x,by+.697,zz,.044,.46,Math.PI/2);
+     add('wood',x,by+.72,zz,.077,.035,.462,0,0xf6e9d8,Math.PI/2);
+     for(let i=0;i<4;i++)tube(back+side*(.026-.011*i),by+.595+i*.098,zz,.019,.004,Math.PI/2,bolt);
+    }
    }else if(part.type==='planter'){
-    add('stone',x,by+.16,z,w,.32,d);
-    add('soil',x,by+.327,z,w-.12,.015,d-.12);
-    for(let i=0;i<8;i++){
-     const px=bx+w*(i+.55)/8,pz=z+Math.sin(i*2.7)*d*.23;
-     add('foliage',px,by+.38,pz,.19,.14,.21);
-     add('flower',px,by+.455,pz,.095,.075,.095);
+    // Recess the earth inside the rim and taper colour from roots to tips.
+    add('stone',x,by+.157,z,w,.252,d);
+    for(const side of [-1,1]){
+     add('stone',x,by+.299,z+side*(d-.071)/2,w,.05,.071);
+     add('stone',x+side*(w-.071)/2,by+.299,z,.071,.05,d-.142);
+    }
+    add('soil',x,by+.287,z,w-.126,.018,d-.126);
+    const palette=[0xffbd34,0xffdc70,0xff743d,0xfffce5];
+    for(let i=0;i<24;i++){
+     const phase=i*2.39+z,scale=.865+.135*Math.cos(phase);
+     const px=bx+.238+(w-.476)*Math.floor(i/3)/7+.014*Math.sin(phase);
+     const pz=z+((i%3)-1)*.178+.017*Math.cos(phase);
+     add('foliage',px,by+.335,pz,.436*scale,.17*scale,.385*scale,0,i%3?0x93bf80:0x84b462,phase);
+     add('flower',px,by+.32+.083*scale,pz,.133*scale,.081,.133*scale,.44*Math.sin(phase),palette[(i+Math.floor(i/5))%4],phase);
     }
    }else if(part.type==='sign'){
-    add('metal',x,by+.62,z,.07,1.24,.07);
-    add('sign',x,by+1.25,z,w,.50,d);
+    tube(x,by+.55,z,.074,1.1,0,0x657475);
+    tube(x,by+.104,z,.115,.146);
+    tube(x,by+.05,z,.194,.04,0,0x879594);
+    tube(x,by+.98,z,.114,.096,0,0x879594);
+    add('sign',x,by+1.25,z,.084,.5,d);
     if(typeof document!=='undefined'){
-     const canvas=document.createElement('canvas');canvas.width=512;canvas.height=192;
-     const c=canvas.getContext('2d');c.fillStyle='#375c43';c.fillRect(0,0,512,192);
-     c.strokeStyle='#d5e0bb';c.lineWidth=7;c.strokeRect(12,12,488,168);
-     c.fillStyle='#f8f2d9';c.font='bold 54px sans-serif';c.textAlign='center';c.textBaseline='middle';
-     if(row.platform?.destination){
-      c.fillText(row.label,256,66,454);
-      c.fillStyle='#ffe2a6';c.font='bold 43px sans-serif';
-      c.fillText('→ '+row.platform.destination,256,132,454);
-     }else c.fillText(row.label,256,96,460);
-     const tex=new THREE.CanvasTexture(canvas);tex.colorSpace=THREE.SRGBColorSpace;
-     const mat=new THREE.MeshBasicMaterial({map:tex,side:THREE.DoubleSide});
-     const mesh=new THREE.Mesh(new THREE.PlaneGeometry(d,.50),mat);
-     mesh.rotation.y=-row.side*Math.PI/2;mesh.position.set(x-row.side*(w/2+.002),by+1.25,z);
+     const mesh=parkBoard(row,x,by,z,d);
      group.add(mesh);this.signs.push(mesh);this.label(mesh,part);
-     if(row.platform?.destination){
-      const other=mesh.clone();other.rotation.y+=Math.PI;other.position.x=x+row.side*(w/2+.002);
+     if(row.kind==='transit-stop'){
+      const other=mesh.clone();other.rotation.y+=Math.PI;other.position.x=x+row.side*.044;
       group.add(other);this.label(other,part);
      }
     }
    }
   }
-  const matrix=new THREE.Matrix4(),q=new THREE.Quaternion(),pos=new THREE.Vector3(),scale=new THREE.Vector3();
+  const pose=new THREE.Object3D(),color=new THREE.Color();
   for(const [name,boxes] of items){
-   const mesh=new THREE.InstancedMesh(this.cube,this.materials[name],boxes.length);
+   const mesh=new THREE.InstancedMesh(this.geometry[name]||this.cube,this.materials[name],boxes.length);
    for(let i=0;i<boxes.length;i++){
-    const [x,y,z,w,h,d]=boxes[i];matrix.compose(pos.set(x,y,z),q,scale.set(w,h,d));mesh.setMatrixAt(i,matrix);
+    const [x,y,z,w,h,d,,roll,tint,yaw]=boxes[i];
+    pose.position.set(x,y,z);pose.scale.set(w,h,d);pose.rotation.set(0,yaw,roll);
+    pose.updateMatrix();mesh.setMatrixAt(i,pose.matrix);
+    if(boxes[i][6])mesh.setColorAt(i,color.setHex(tint));
    }
    mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();mesh.receiveShadow=true;
    mesh.castShadow=!['lawn','path'].includes(name);

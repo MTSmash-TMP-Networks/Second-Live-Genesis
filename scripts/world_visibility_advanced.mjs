@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {PublicParks} from '../web/engine/public_parks.js';
 import {VillageForest} from '../web/engine/village_landscape.js';
 import {foliageCluster,quantizeFoliage} from '../web/engine/free_nature.js';
 import {treeAtlas} from '../web/engine/tree_impostors.js';
@@ -7,6 +8,52 @@ import {facadeOccluders,WorldOcclusion} from '../web/engine/world_occlusion.js';
 import {buildHarbor} from '../web/engine/harbor.js';
 import layout from '../web/engine/harbor_layout.json';
 import {check} from './world_visibility_math.mjs';
+
+function parkDetails(renderer){
+ const group=new THREE.Group(),snow={value:0},view=new PublicParks(group,snow);
+ const park={kind:'park',side:1,label:'Lindenpark',bounds:[[-5,0,-4],[10,.02,8]],
+  paths:[[[-3,0,-.7],[5,.02,1.4]],[[0,0,-3],[1.3,.02,6]]],
+  colliders:[{type:'sign',id:'park-sign',bounds:[[-4,0,-1],[.22,1.55,1.1]]}]};
+ for(const side of [-1,1]){
+  park.colliders.push({type:'sofa',side,id:'bench'+side,bounds:[[-side*2-.32,0,-1.08],[.64,.94,2.16]]},
+   {type:'planter',id:'flowers'+side,bounds:[[-1.05,0,side*3-.42],[2.1,.45,.84]]});
+ }
+ const stop={kind:'transit-stop',side:1,label:'Ortsrand',paths:[],
+  platform:{position:[7,0,1],board:[9,0,1],yaw:.18,destination:'Landpark'},
+  colliders:[{type:'sign',id:'stop-sign',bounds:[[10,0,1],[.24,1.55,1.12]]}]};
+ view.set([park,stop]);group.updateMatrixWorld(true);
+ const batches=group.children[0].children.filter(m=>m.isInstancedMesh);
+ const batch=key=>batches.find(m=>m.material===view.materials[key]);
+ const petals=batch('flower'),leaves=batch('foliage'),boards=batch('wood');
+ const triangles=batches.reduce((n,m)=>n+m.count*(m.geometry.index?.count??m.geometry.attributes.position.count)/3,0);
+ check(batches.length<=9&&triangles<8200,'Park details over budget');
+ check(boards.material.map?.generateMipmaps&&boards.geometry.attributes.position.count>24&&batch('metal').geometry instanceof THREE.CylinderGeometry,'Missing bevelled wood or tube frame');
+ check(petals.geometry.attributes.color&&leaves.geometry.attributes.color&&petals.count===leaves.count,'Missing flower heads or leaves');
+ const height=(x,z)=>new THREE.Raycaster(new THREE.Vector3(x,1.6,z),new THREE.Vector3(0,-1,0)).intersectObject(group,true)[0]?.point.y;
+ for(const side of [-1,1]){
+  const center=height(-side*2,0),edge=height(-side*1.744,0);
+  check(center>.49&&center<.55&&edge>.45&&edge<center,'Seat support or orientation changed');
+ }
+ if(renderer){
+  const scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera(51,240/135,.02,30);
+  scene.add(group,new THREE.HemisphereLight(0xfffaf0,0xb7bdad,2));
+  camera.position.set(1,1.6,4.7);camera.lookAt(0,.31,2.8);
+  renderer.render(scene,camera);
+  const gl=renderer.getContext();
+  check(gl.getError()===gl.NO_ERROR&&renderer.info.render.calls>0,'Planting WebGL');
+  const signs=view.fixtures.get('stop-sign').labels;
+  check(signs.length===2&&signs[0].material.map===signs[1].material.map,'Double-sided bus sign atlas');
+  view.setDamage({'stop-sign':0});check(signs.every(s=>!s.visible),'Detached bus sign');
+  view.setDamage({});check(signs.every(s=>s.visible),'Bus sign repair');
+ }
+ const matrix=petals.instanceMatrix.array.slice(),colors=petals.instanceColor.array.slice(),woodVersion=boards.instanceMatrix.version;
+ view.setDamage({'flowers-1':0});
+ check(petals.count*2===matrix.length/16&&leaves.count===petals.count&&boards.instanceMatrix.version===woodVersion,'Plant compaction touched benches');
+ view.setDamage({});
+ check(matrix.every((v,i)=>v===petals.instanceMatrix.array[i])&&colors.every((v,i)=>v===petals.instanceColor.array[i]),'Plant repair lost pose or tint');
+ view.set([]);check(!group.children.length&&!view.fixtures.size,'Park exit retained fixtures');
+ return {batches:batches.length,triangles};
+}
 
 export function advancedVisibility(renderer){
  let originalBytes=0,packedBytes=0,maxError=0;
@@ -134,5 +181,5 @@ export function advancedVisibility(renderer){
  }
  check(harborCulls>0&&harborCheckMax<=192&&(!renderer||harborPixelChecks===4),'real harbor occlusion reduces batches');
  harbor.userData.dispose();check(harbor.userData.occlusionWalls.length===0,'clear occluder registry');
- return {originalBytes,packedBytes,maxError,atlasPixels:width*height,silhouette,occlusionPixels,harborWalls,harborCulls,harborCheckMax,harborPixelChecks};
+ return {park:parkDetails(renderer),originalBytes,packedBytes,maxError,atlasPixels:width*height,silhouette,occlusionPixels,harborWalls,harborCulls,harborCheckMax,harborPixelChecks};
 }
