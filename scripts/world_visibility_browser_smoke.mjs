@@ -3,6 +3,7 @@ import {chromium} from 'playwright-core';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
+import './grass_tracks_smoke.mjs';
 const bundle=process.argv[2];if(!bundle)throw Error('Missing test bundle');
 const fixture=JSON.parse(execFileSync(process.env.PYTHON||'python3',['-c',`import json
 from tempfile import TemporaryDirectory

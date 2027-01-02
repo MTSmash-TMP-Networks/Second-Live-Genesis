@@ -61,6 +61,32 @@ const path=(x,z)=>x< -2||z>3;
 assert.deepEqual(read(grassSampler(doc,path),-1,0),first.filter(r=>!path(r.x,r.z)),'a new path only removes obstructed tufts');
 assert.equal(read(grassSampler(doc,()=>true)).length,0);
 
+// Compare each clipped plant to the very same root on unobstructed ground.
+const curb=x=>x<=.11;
+curb.clearance=x=>curb(x)?0:x;
+const full=read(sample),cut=grassSampler(doc,curb);
+const matrices=new Float32Array(400*16),colors=new Float32Array(400*3);
+const keep=full.filter(root=>!curb(root.x));
+assert.equal(cut(0,0,matrices,colors,1),keep.length);
+let short=0,medium=0;
+for(let i=0;i<keep.length;i++){
+ const root=keep[i],m=matrices.slice(16*i,16*i+16),t=colors.slice(i*3,i*3+3);
+ assert.equal(m[12],root.x);assert.equal(m[14],root.z);
+ assert.ok(.83*Math.hypot(m[0],m[2])<root.x,'tips and wind clear of the curb');
+ assert.ok(m[5]>0&&m[5]<=root.matrix[5]);
+ assert.ok(t.every((v,k)=>v>0&&v<=root.color[k]));
+ if(root.x<.35){
+  assert.ok(m[5]<root.matrix[5]*.55&&t[1]<root.color[1]*.79);
+  short++;
+ }else if(root.x<.8){
+  assert.ok(m[5]<root.matrix[5]);medium++;
+ }else if(root.x>=1.6){
+  assert.deepEqual(m,root.matrix);
+  assert.deepEqual(t,root.color);
+ }
+}
+assert.ok(short>10&&medium>20,'short and intermediate plants cover the verge');
+
 const lawn=read(grassSampler(doc,(x,z)=>z<1,[[[0,0,0],[2,.02,4]]]));
 assert.ok(lawn.some(r=>r.x<2)&&lawn.some(r=>r.x>2));
 for(const r of lawn)assert.ok(r.z>=1&&Math.abs(r.y-(r.x<2?.0375:0))<1e-6);

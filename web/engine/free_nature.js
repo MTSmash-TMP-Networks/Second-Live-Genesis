@@ -92,6 +92,9 @@ export function roadStations(points,spacing=.45){
 }
 const ROAD_LIFT={shoulder:.074,asphalt:.085,paint:.097};
 const ROAD_SHOULDER=.65;
+export function meadowClearance(doc,boxes,roads){
+ return vegetationClearance(doc,boxes,roads,{roadStations,shoulder:ROAD_SHOULDER});
+}
 // The mask follows precisely the same station/miter geometry as the
 // rendered shoulder and junctions. A 3 cm seam tolerance prevents
 // floating point slivers at the pavement edge, even on steep terrain.
@@ -451,7 +454,7 @@ export class NatureSurface{
   if(!this.doc||!this.grassField)return;
   const {lawns=[],clear=[]}=this.grassLayout||{},plots=new Set(lawns);
   const boxes=this.vegetation.boxes.filter(box=>!plots.has(box)).concat(clear);
-  this.grassField.reset(this.doc,vegetationClearance(this.doc,boxes,this.vegetation.roads),lawns);
+  this.grassField.reset(this.doc,meadowClearance(this.doc,boxes,this.vegetation.roads),lawns);
  }
  update(now,day,weather,horizon,lightDir,player){
   for(const lake of this.lakes){lake.userData.reflectionsEnabled=this.performance?.reflections!==false;const u=lake.material.uniforms;u.clock.value=(now/1000)%3600;u.daylight.value=day;u.storm.value=weather.storm||0;u.rain.value=weather.rain||0;u.skyColor.value.copy(horizon);u.lightDir.value.copy(lightDir);}

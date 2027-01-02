@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {GrassTracks,trackShader} from './grass_tracks.js';
 import {grassSampler,grassScales} from './grass_sites.js';
 import {snowSurface} from './street_finish.js';
 import {startupFetch} from './startup_assets.js';
@@ -124,11 +125,12 @@ function inRange(tile,player){
  return dx*dx+dz*dz<(visibleFraction*reach)**2;
 }
 
-function grassMaterial(map,wind,snow,eye,reach){
+function grassMaterial(map,wind,snow,eye,reach,tracks){
  const material=new THREE.MeshStandardMaterial({map,roughness:.96,alphaTest:.32,side:THREE.DoubleSide});
  material.onBeforeCompile=shader=>{
-  Object.assign(shader.uniforms,wind,{grassEye:{value:eye},grassSnow:snow,grassReach:{value:reach}});
-  shader.vertexShader=`uniform vec2 grassEye;
+  Object.assign(shader.uniforms,wind,tracks.uniforms,{grassEye:{value:eye},grassSnow:snow,grassReach:{value:reach}});
+  shader.vertexShader=`${trackShader}
+   uniform vec2 grassEye;
    uniform float plantTime, plantWind, grassSnow, grassReach;
    attribute vec2 grassLocal;
    varying vec2 vGrassLocal;
@@ -139,6 +141,14 @@ function grassMaterial(map,wind,snow,eye,reach){
    // Match the ground albedo progressively, before grass becomes subpixel.
    vColor*=1.-.26*smoothstep(10.,35.,metres);
    float growth=(1.-smoothstep(.54,1.,metres/grassReach))*(1.-.84*grassSnow);
+   if(rutTime<rutUntil && metres<64.){
+    // Wide crossed cards can span both a groove and undisturbed grass.
+    // Probe each end as well as the root, keeping the planted edge fixed.
+    vec2 sampleXZ=rootXZ+.72*mat2(instanceMatrix[0].xz,instanceMatrix[2].xz)*position.xz;
+    float pressure=mix(grassPressure(rootXZ),grassPressure(sampleXZ),.62)*(1.-smoothstep(42.,64.,metres));
+    growth*=1.-.76*pressure;
+    vColor*=mix(vec3(1.),vec3(.46,.39,.33),pressure);
+   }
    float wave=sin(dot(rootXZ,vec2(.73,.41))+plantTime*1.9)+.34*sin(rootXZ.y*2.-plantTime*3.);
    transformed.x+=wave*min(plantWind,2.)*.046*position.y*position.y*growth;
    // Bury straight lower edges. Lower the tips without narrowing each tuft.
@@ -153,7 +163,7 @@ function grassMaterial(map,wind,snow,eye,reach){
    .replace('#include <normal_fragment_begin>',`#include <normal_fragment_begin>
     if(!gl_FrontFacing)normal=-normal;`);
  };
- material.customProgramCacheKey=()=> 'free-grass-v3';
+ material.customProgramCacheKey=()=> 'free-grass-v4';
  snowSurface(material,snow,'leaf');
  return material;
 }
@@ -162,10 +172,10 @@ export class GrassField{
  constructor(parent,{geometry,map},wind,snow){
   this.root=new THREE.Group();this.root.name='Meadow grass';parent.add(this.root);
   this.geometry=geometry;this.pool=[];this.pending=[];
-  this.eye=new THREE.Vector2();
+  this.eye=new THREE.Vector2();this.tracks=new GrassTracks();
   this.layers=grassScales.map(scale=>({
    scale,size:4*scale,reach:12*scale,tiles:new Map(),cell:null,offsets:windowOffsets(4*scale),
-   material:grassMaterial(map,wind,snow,this.eye,12*scale)
+   material:grassMaterial(map,wind,snow,this.eye,12*scale,this.tracks)
   }));
  }
  reset(doc,blocked,parks){
@@ -174,6 +184,7 @@ export class GrassField{
    layer.tiles.clear();layer.cell=null;
   }
   this.pending=[];
+  this.tracks.blocked=doc?blocked:null;
   this.sample=doc?grassSampler(doc,blocked,parks):null;
  }
  recycle(tile){
@@ -209,6 +220,7 @@ export class GrassField{
  // check can toggle visibility, but no residency changes are necessary.
  update(player,budget=1.2){
   if(!this.sample||!player)return;
+  this.tracks.update(performance.now()*.001);
   const moved=this.eye.x!==player.x||this.eye.y!==player.z;
   this.eye.set(player.x,player.z);
   for(const layer of this.layers){
@@ -254,7 +266,7 @@ export class GrassField{
   }while(this.pending.length);
  }
  clear(){
-  this.reset(null);
+  this.reset(null);this.tracks.clear();
   for(const mesh of this.pool){mesh.removeFromParent();mesh.dispose();}
   this.pool=[];
  }

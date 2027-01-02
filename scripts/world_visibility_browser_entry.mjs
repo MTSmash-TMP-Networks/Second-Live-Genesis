@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {FreeWorldView,WORLD_PERFORMANCE_PROFILES,worldViewRange,worldRenderFar,drivingWorldProfile} from '../web/engine/free_world.js';
-import {NatureSurface} from '../web/engine/free_nature.js';
+import {grassSampler,grassScales} from '../web/engine/grass_sites.js';
+import {NatureSurface,meadowClearance,roadGeometry} from '../web/engine/free_nature.js';
 import {vegetationClearance} from '../web/engine/free_vegetation.js';
 import {check,visibilityForest} from './world_visibility_math.mjs';
 import {advancedVisibility} from './world_visibility_advanced.mjs';
@@ -183,8 +184,36 @@ function checkStopClearance(){
  }
 }
 
+function checkPoliceVerge(station){
+ // The corner between the police apron and the 6.5 m hotel road.
+ const doc={half:100,step:2,heights:new Int16Array(101**2),roads:[
+  {width:6.5,points:[[0,98],[0,62],[0,44],[-5,30],[-12,23]]}
+ ]};
+ const blocked=meadowClearance(doc,[station.bounds]),sample=grassSampler(doc,blocked);
+ const surfaces=roadGeometry(doc),shoulder=surfaces.shoulder.attributes.position;
+ for(let i=0;i<shoulder.count;i++)check(blocked(shoulder.getX(i),shoulder.getZ(i)),'Exposed road edge at a bend');
+ for(const geometry of Object.values(surfaces))geometry.dispose();
+ const apron=station.bounds[0][2],m=new Float32Array(16*400),c=new Float32Array(3*400);
+ let roadside=0,forecourt=0;
+ for(const scale of grassScales){
+  const size=4*scale;
+  for(let tx=Math.floor(-14/size);tx<0;tx++)for(let tz=Math.floor(65/size);tz<77/size;tz++){
+   const count=sample(tx,tz,m,c,scale);
+   for(let i=0;i<count;i++){
+    const x=m[16*i+12],z=m[16*i+14];
+    if(x< -14||z<65||z>77)continue;
+    const edge=-x-3.9,front=apron-z;
+    check(Math.min(edge,front)>.83*Math.hypot(m[16*i],m[16*i+2]),'Tips overlap paving');
+    if(edge<.4)roadside++;
+    if(front<.4)forecourt++;
+   }
+  }
+ }
+ check(roadside>42&&forecourt>42,'Bare strip beside the police station or road');
+}
+
 window.runWorldVisibility=async ({rows,station,fire,homes})=>{
- checkStopClearance();
+ checkStopClearance();checkPoliceVerge(station);
  const renderer=new THREE.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
  renderer.setSize(240,135);document.body.appendChild(renderer.domElement);
  const profile=WORLD_PERFORMANCE_PROFILES[1],driving=drivingWorldProfile(profile);

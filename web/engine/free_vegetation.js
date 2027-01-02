@@ -23,53 +23,93 @@ export function importedPlantLimit(kind,model){
 }
 function rand(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
 function clamp(x,a,b){return Math.max(a,Math.min(b,x));}
-function segmentDistance2(x,z,a,b){
- const dx=b[0]-a[0],dz=b[1]-a[1],l=dx*dx+dz*dz,t=l?clamp(((x-a[0])*dx+(z-a[1])*dz)/l,0,1):0;
- return (x-a[0]-t*dx)**2+(z-a[1]-t*dz)**2;
-}
-export function vegetationClearance(doc,boxes=[],roads=[]){
- const grid=new Map(),size=8;
+// Shrubs need their full planting reserve. The smaller lawn tufts can
+// instead use the distance to the actual edge and fit within that space.
+export function vegetationClearance(doc,boxes=[],roads=[],meadow=null){
+ const grid=new Map(),size=8,band=meadow?1.6:0;
  const add=(x0,z0,x1,z1,test)=>{
-  for(let x=Math.floor(x0/size);x<=Math.floor(x1/size);x++)for(let z=Math.floor(z0/size);z<=Math.floor(z1/size);z++){
+  for(let x=Math.floor((x0-band)/size);x<=Math.floor((x1+band)/size);x++)for(let z=Math.floor((z0-band)/size);z<=Math.floor((z1+band)/size);z++){
    const key=x+4096*z;if(!grid.has(key))grid.set(key,[]);grid.get(key).push(test);
   }
  };
- const rect=(x,z,w,d,m)=>{const x0=x-m,z0=z-m,x1=x+w+m,z1=z+d+m;add(x0,z0,x1,z1,(px,pz)=>px>=x0&&px<=x1&&pz>=z0&&pz<=z1);};
- for(const [b,s] of boxes)if(b?.length===3&&s?.length===3&&b.concat(s).every(Number.isFinite))rect(b[0],b[2],s[0],s[2],.7);
- for(const {kind,x,z,w,d,yaw} of roads){
+ // Conservative distance to the closest supporting plane, also at corners.
+ const rect=(x,z,w,d,m)=>{
+  const x0=x-m,z0=z-m,x1=x+w+m,z1=z+d+m;
+  add(x0,z0,x1,z1,(px,pz)=>Math.max(x0-px,px-x1,z0-pz,pz-z1));
+ };
+ for(const [b,s] of boxes)if(b?.length===3&&s?.length===3&&b.concat(s).every(Number.isFinite))rect(b[0],b[2],s[0],s[2],meadow?0:.7);
+ for(const {kind,x,z,w,d,yaw,town} of roads){
   if(![x,z,w,d].every(Number.isFinite))continue;
-  // Street and parking bounds are already world-aligned. Stops are
-  // fitted to the route, so test the padded slabs in their own axes.
-  if(kind!=='transit-stop'||!yaw){rect(x-w/2,z-d/2,w,d,.65);continue;}
-  const c=Math.cos(yaw),s=Math.sin(yaw),u=w/2+.65,v=d/2+.65;
+  // Include raised curb stones outside the town asphalt. Bus platforms
+  // have a wider walking reserve and use their own rotated local axes.
+  const margin=meadow ? (kind==='transit-stop' ? .30 : town ? .16 : 0) : .65;
+  if(kind!=='transit-stop'||!yaw){rect(x-w/2,z-d/2,w,d,margin);continue;}
+  const c=Math.cos(yaw),s=Math.sin(yaw),u=w/2+margin,v=d/2+margin;
   const dx=Math.abs(c)*u+Math.abs(s)*v,dz=Math.abs(s)*u+Math.abs(c)*v;
   add(x-dx,z-dz,x+dx,z+dz,(px,pz)=>
-   Math.abs((px-x)*c-(pz-z)*s)<=u&&Math.abs((px-x)*s+(pz-z)*c)<=v);
+   Math.max(Math.abs((px-x)*c-(pz-z)*s)-u,Math.abs((px-x)*s+(pz-z)*c)-v));
  }
- const segment=(a,b,r)=>add(Math.min(a[0],b[0])-r,Math.min(a[1],b[1])-r,Math.max(a[0],b[0])+r,Math.max(a[1],b[1])+r,(x,z)=>segmentDistance2(x,z,a,b)<r*r);
- for(const road of doc.roads||[])for(let i=1;i<road.points.length;i++)segment(road.points[i-1],road.points[i],road.width/2+1.6);
+ const segment=(a,b,r)=>{
+  const x0=a[0],z0=a[1],dx=b[0]-x0,dz=b[1]-z0,inverse=1/(dx*dx+dz*dz||1),outer=(r+band)**2;
+  add(Math.min(x0,b[0])-r,Math.min(z0,b[1])-r,Math.max(x0,b[0])+r,Math.max(z0,b[1])+r,(x,z)=>{
+   const u=x-x0,v=z-z0,t=clamp((u*dx+v*dz)*inverse,0,1),d2=(u-t*dx)**2+(v-t*dz)**2;
+   if(d2>outer)return Infinity;
+   return meadow?Math.sqrt(d2)-r:d2-r*r;
+  });
+ };
+ for(const road of doc.roads||[]){
+  if(meadow){
+   // Linear subdivision of the rendered strip cannot project beyond the
+   // longer of the two miter offsets. Include the circular junction caps.
+   const ends=meadow.roadStations(road.points,Infinity);
+   for(let i=1;i<ends.length;i++){
+    const a=ends[i-1],b=ends[i],span=Math.max(1,Math.hypot(a.ox,a.oz),Math.hypot(b.ox,b.oz));
+    segment([a.x,a.z],[b.x,b.z],(road.width/2+meadow.shoulder)*span);
+   }
+  }else for(let i=1;i<road.points.length;i++)segment(road.points[i-1],road.points[i],road.width/2+1.6);
+ }
  for(const path of doc.paths||[]){
   if(path.length<2)continue;
   const curve=new THREE.CatmullRomCurve3(path.map(p=>new THREE.Vector3(p[0],0,p[1])),false,'centripetal');
-  const points=curve.getPoints(Math.max(2,Math.ceil(curve.getLength())));
-  for(let i=1;i<points.length;i++)segment([points[i-1].x,points[i-1].z],[points[i].x,points[i].z],1.8);
+  if(meadow){
+   // Same arc-length samples and wavy width as trailGeometry.
+   const count=Math.max(1,Math.ceil(curve.getLength()*3)),points=curve.getSpacedPoints(count);
+   let width=.85;
+   for(let i=1;i<=count;i++){
+    const a=points[i-1],b=points[i],next=.85+.17*Math.sin(i*.21);
+    segment([a.x,a.z],[b.x,b.z],Math.max(width,next));
+    width=next;
+   }
+  }else{
+   const points=curve.getPoints(Math.max(2,Math.ceil(curve.getLength())));
+   for(let i=1;i<points.length;i++)segment([points[i-1].x,points[i-1].z],[points[i].x,points[i].z],1.8);
+  }
  }
  for(const site of Object.values(doc.frontier?.sites||{})){
-  const [b,s]=site.bounds;rect(b[0],b[2],s[0],s[2],.6);
+  const [b,s]=site.bounds;rect(b[0],b[2],s[0],s[2],meadow?0:.6);
  }
  if(doc.harbor){
   rect(-78,244,190,132,0);
   // Block.promenade continues beyond the eastern avenue. Clear all
   // three paved sections and their edging, including room for blade tips.
-  rect(116.65,244,5.35,132,.65);
+  rect(116.65,244,5.35,132,meadow?0:.65);
  }
  // Hotel arrival apron and taxi bay.
- rect(-9,125,19,25,1);
- return (x,z)=>{
+ rect(-9,125,19,25,meadow?0:1);
+ const minimum=meadow ? .11 : 0;
+ function clearance(x,z){
   const tests=grid.get(Math.floor(x/size)+4096*Math.floor(z/size));
-  if(tests)for(let i=0;i<tests.length;i++)if(tests[i](x,z))return true;
-  return false;
- };
+  let distance=Infinity;
+  if(tests)for(let i=0;i<tests.length;i++){
+   const d=tests[i](x,z);
+   if(d<=minimum)return 0;
+   if(d<distance)distance=d;
+  }
+  return distance;
+ }
+ const blocked=(x,z)=>clearance(x,z)===0;
+ if(meadow)blocked.clearance=clearance;
+ return blocked;
 }
 export function* plantSitesProgress(doc,boxes=[],roads=[]){
  if(!doc)return [];
