@@ -13,7 +13,7 @@ import layout from './free_world_layout.json';
 import {RoomModels} from './room_customization.js';
 import {VillageView,setRuinVisible,villageBoundsDistance} from './village.js';
 import {transitSlabs} from './public_parks.js';
-import {PoliceStationView} from './police_station.js';
+import {PoliceStationView,POLICE_CEILING_LIGHTS} from './police_station.js';
 import {FireStationView} from './fire_station.js';
 import {wetStreet} from './street_finish.js';
 import {FreeWeather} from './free_weather.js';
@@ -41,6 +41,15 @@ import {BeachBall} from './beach_volley.js';
 import {SwimWater} from './swimming.js';
 import {avatarShotPose,applySwimPose,syncBeachDrink,applyHumanPose,applyMeleePose,clearHumanPose,resetRoomAvatarPose,applyJumpPose,applyCabinPose,applyDriverPullPose,applyRoomAvatarPose,applyVillageNpcReaction,applyVillageDefeatPose,applyVillageActivity,homeActivity,syncHomeDetails,applyVillageStaffUniform,updateRoomAvatarProp,clearRoomAvatarProps,syncAvatarWounds} from './avatar_room_pose.js';
 export const FREE_LAYOUT=layout;
+// Station finishes have baked light, but the animated actors underneath
+// them use the world's physical lights. Cache the ceiling anchors once per
+// building so a resync, a different site or a collapse cannot leave a lamp.
+export function policeLobbyLights(view){
+ if(!view?.root?.visible||!view.model||view.model.collapsed)return null;
+ return view.model.lobbyLights??=POLICE_CEILING_LIGHTS.map(xyz=>({
+  fixture:true,position:view.root.localToWorld(new THREE.Vector3(...xyz)),distance:0
+ }));
+}
 // Display-only seat transfer. The multiplayer capsule has already changed
 // ownership. Use the actual seat plus the existing local figure until the
 // separate in-car occupant takes over, never two visible player bodies.
@@ -1292,7 +1301,7 @@ export class FreeWorldView{
   for(const glass of this.village.windowGlass)glass.envMapIntensity=glassReflection;
   this.village.setWindowNight(darkness,glassReflection);
   this.village.roads.setNight(darkness,player,8);
-  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6);
+  this.village.interior.setNight(darkness,player,Math.max(32,this.performance.npcHighRadius+16),6,policeLobbyLights(this.policeStation));
   return phase;
  }
  material(id,load,hp=100){

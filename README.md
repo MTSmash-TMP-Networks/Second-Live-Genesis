@@ -1,12 +1,14 @@
 # Second Live – World Genesis
 
-**V0.17.25 · Dichtere Wiesen und freie Bushaltestellen**
+**V0.17.26 · Weite Wiesen und neue Polizeiwache**
 
 Second Live ist ein browserbasiertes 3D-Open-World-Spiel für Desktop, Smartphone und perspektivisch VR. Die Spielwelt wird aus gezielt modellierten, fotorealistisch texturierten Gebäuden und Umgebungen aufgebaut. Spieler können die Welt erkunden, verändern, zerstören und wieder aufbauen. Die aktuelle Version ist ein lokaler Entwicklungsprototyp, kein öffentlicher Multiplayer-Dienst.
 
-## Neu in 0.17.25 – Dichtere Wiesen und freie Bushaltestellen
+## Neu in 0.17.26 – Weite Wiesen und neue Polizeiwache
 
-Auf Wiesen und Parkrasen stehen die Grashalme jetzt gleichmäßiger und reichen bis zu 48 Meter weit. Die Wurzeln bleiben beim Fahren an ihren festen Positionen. Mit zunehmender Entfernung werden weniger Halme sichtbar, während die abgestimmte Bodentextur die Wiese bis in die Ferne fortsetzt. Alle Halme verwenden dieselbe Geometrie und Textur. An Bushaltestellen bleiben Bucht, Wartefläche und Einstiegsmarkierung frei.
+Die neue Wache hat eine helle Klinkerfassade, ein Vordach aus Stahl und Glas, einen Empfang mit Holzlamellen und eine neu gestaltete Wartezone. Drei vorhandene Lichtquellen beleuchten die Figuren im Eingangsbereich. Die beiden Schiebetüren, Zellenschlösser, Einsatzwege und Stellplätze bleiben am gewohnten Ort.
+
+Die äußerste Gruppe von Grasbüscheln blendet jetzt über eine Reichweite von 96 Metern aus. Auf einer ebenen Wiese verschwinden die letzten Spitzen nach etwa 88 Metern im Boden. Die Büschel behalten beim Fahren ihre festen Positionen, dasselbe Modell und dieselben Texturen. Der Renderer bereitet die angrenzenden Flächen vor und überspringt beim Zeichnen bereits versunkene Halme. An Bushaltestellen bleiben Bucht, Wartefläche und Einstiegsmarkierung frei.
 
 Wer das private Graspaket aus 0.17.24 installiert hat, braucht nur das Spiel zu aktualisieren und die Seite neu zu laden. Wind, Schnee und Geländeänderungen wirken weiterhin auf den Bewuchs.
 

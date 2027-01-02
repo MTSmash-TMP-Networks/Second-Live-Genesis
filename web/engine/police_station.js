@@ -16,45 +16,145 @@ export function policeStationSolids(station,locks=0,fractures={}){
  return splitSolids(rows,fractures,()=>'police');
 }
 
-const navy=0x143457,blue=0x0957ab,metal=0x354858,white=0xe6edf2,oak=0xba8655;
-const titles=['POLIZEI','WACHE  01','EMPFANG','BÜRO  01','BÜRO  02','NOTRUF   110','WARTEBEREICH','LEITSTELLE','ZELLE  01','ZELLE  02'];
-// One lit sign atlas for the facade, canopy, room signs and reception.
+const navy=0x102e4c,blue=0x115295,metal=0x304355,white=0xe6edf2,oak=0xba8655;
+// Local coordinates, also used to position the existing interior light pool.
+export const POLICE_CEILING_LIGHTS=[[0,3,1.35],[-4.25,3.1,2.1],[4.25,3.1,2.1]];
+
+function surface(width,height){
+ const canvas=document.createElement('canvas');canvas.width=width;canvas.height=height;
+ const map=new THREE.CanvasTexture(canvas);map.colorSpace=THREE.SRGBColorSpace;map.anisotropy=4;
+ return [map,canvas.getContext('2d')];
+}
+
+// A two metre running bond across the entire facade. Sample in station
+// space so a wall panel and its fractured pieces keep the same brick courses.
+function clinker(){
+ const [map,ctx]=surface(512,512);
+ map.wrapS=map.wrapT=THREE.RepeatWrapping;
+ ctx.fillStyle='#938e86';ctx.fillRect(0,0,512,512);
+ for(let row=0;row<32;row++)for(let col=-1;col<8;col++){
+  const x=col*64+(row%2)*32,y=row*16;
+  const grey=163+Math.round(Math.sin(row*81+col*186)*12+Math.cos(row*35-col*23)*7);
+  ctx.fillStyle='rgb('+(grey+10)+','+(grey+5)+','+grey+')';ctx.fillRect(x,y,62,14);
+  ctx.fillStyle='#ffffff38';ctx.fillRect(x,y,62,1);
+  ctx.fillStyle='#41382e38';ctx.fillRect(x,y+13,62,1);
+  ctx.fillStyle='#ffffff10';ctx.fillRect(x+6,y+(row+col+9)%9,42,3);
+ }
+ const material=new THREE.MeshStandardMaterial({roughness:.88,map,emissive:0xffdbac,emissiveIntensity:0});
+ material.onBeforeCompile=shader=>{
+  const coord='varying vec3 vBrickPoint;\n';
+  shader.vertexShader=coord+shader.vertexShader.replace('#include <uv_vertex>',`#include <uv_vertex>
+   vBrickPoint=position;
+   #ifdef USE_INSTANCING
+    vBrickPoint=(instanceMatrix*vec4(position,1.)).xyz;
+    vMapUv=vec2(dot(vBrickPoint.xz,abs(normal.zx)),vBrickPoint.y)*.5;
+   #endif`);
+  // The sconces illuminate only their own facade, with no dynamic lights.
+  shader.fragmentShader=coord+shader.fragmentShader.replace('#include <emissivemap_fragment>',`
+   vec2 offset=vec2(abs(vBrickPoint.x)-8.54,vBrickPoint.y-1.86)*vec2(1.7,.76);
+   float halo=1.-smoothstep(.0,1.42,length(offset));
+   totalEmissiveRadiance*=diffuseColor.rgb*(.034+halo*halo*step(4.99,vBrickPoint.z));`);
+ };
+ material.customProgramCacheKey=()=> 'police-clinker';
+ return material;
+}
+
+// The floor has a single baked texture. Contact shadows and light pools
+// follow the actual furniture footprint, independent of the sun shadow pass.
+function lobbyFloor(parts,furniture){
+ const [map,ctx]=surface(1024,512);
+ const w=17.55,d=9.72;
+ ctx.fillStyle='#70787c';ctx.fillRect(0,0,1024,512);
+ for(let i=0;i<20;i++)for(let j=0;j<11;j++){
+  const value=147+Math.round(4*Math.sin(i*71+j*5.2));
+  ctx.fillStyle='rgb('+value+','+(value+3)+','+(value+4)+')';
+  ctx.fillRect(i*51.2,j*512/11,50.7,512/11-.5);
+ }
+ if(ctx.createRadialGradient){
+  for(const [x,,z] of POLICE_CEILING_LIGHTS){
+   const u=512+x*1024/w,v=256+z*512/d,light=ctx.createRadialGradient(u,v,0,u,v,169);
+   light.addColorStop(0,'#fff5da80');light.addColorStop(1,'#fff5da00');
+   ctx.fillStyle=light;ctx.fillRect(0,0,1024,512);
+  }
+ }
+ for(const [role,x,y,z,width,,depth] of parts){
+  if(y>.08||role==='apron'||role==='cellGate')continue;
+  const u=512+(x-width/2)*1024/w,v=256+(z-depth/2)*512/d;
+  for(let i=1;i<=24;i++){
+   const r=.037*i*i;
+   ctx.fillStyle='#09192408';ctx.fillRect(u-r,v-r,width*1024/w+2*r,depth*512/d+2*r);
+  }
+ }
+ const material=new THREE.MeshBasicMaterial({map});material.color=furniture.color;
+ const floor=new THREE.Mesh(new THREE.PlaneGeometry(w,d,18,10).rotateX(-Math.PI/2),material);
+ floor.position.y=.066;floor.name='Steinboden';return floor;
+}
+
+const titles=['POLIZEI','WACHE  01','Empfang','BÜRO  01','BÜRO  02','NOTRUF   110','WARTEBEREICH','LEITSTELLE','ZELLE  01','ZELLE  02'];
+// One lit atlas for the exterior, room signs and reception panels.
 function signage(planes){
- const canvas=document.createElement('canvas');canvas.width=1024;canvas.height=128*titles.length;
- const ctx=canvas.getContext('2d');
+ const [texture,ctx]=surface(1024,2048);
+ function rect(x,y,w,h,c){ctx.fillStyle=c;ctx.fillRect(x,y,w,h);}
+ function disk(x,y,r,c){ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();}
+ function text(value,x,y,size,color='#f4f9ff'){
+  ctx.fillStyle=color;ctx.font='bold '+size+'px Arial, sans-serif';ctx.fillText(value,x,y,960);
+ }
+ ctx.textAlign='center';ctx.textBaseline='middle';
  for(const [i,title] of titles.entries()){
   ctx.save();ctx.translate(0,i*128);
-  ctx.fillStyle=i===0?'#064ea5':'#133459';ctx.fillRect(0,0,1024,128);
-  ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#f6fbff';
-  ctx.font=i===0?'900 112px Arial, sans-serif':'bold 74px Arial, sans-serif';
+  if(i!==0&&i!==2)rect(0,0,1024,128,'#132f48');
   if(i===0){
-   // A simple custom compass star for the fictional district.
-   ctx.save();ctx.translate(116,64);ctx.beginPath();
+   // A fictional compass rose with a blue enamel centre.
+   ctx.fillStyle='#ffcf70';ctx.beginPath();
    for(let j=0;j<32;j++){
-    const a=j*Math.PI/16,r=j%2?34:j%8?48:57;ctx.lineTo(Math.cos(a)*r,Math.sin(a)*r);
+    const a=j*Math.PI/16,r=j%2?34:j%8?48:57;ctx.lineTo(115+Math.cos(a)*r,64+Math.sin(a)*r);
    }
-   ctx.fill();ctx.fillStyle='#0a3577';ctx.beginPath();ctx.arc(0,0,26,0,Math.PI*2);ctx.fill();
-   ctx.fillStyle='#ffcb59';ctx.font='bold 30px Arial, sans-serif';ctx.fillText('SL',0,2);ctx.restore();
-   [...title].forEach((letter,j)=>ctx.fillText(letter,266+105*j,68));
-  }else ctx.fillText(title,512,66,978);
+   ctx.fill();disk(115,64,32,'#fff5d5');disk(115,64,28,'#0b2d53');text('SL',115,65,28);
+   [...title].forEach((letter,j)=>text(letter,265+108*j,69,105));
+  }else if(i===2){
+   disk(224,64,45,'#123e69');text('i',224,67,78);text(title,578,66,100,'#143851');
+  }else{
+   rect(22,20,10,88,i===5?'#ffbf57':'#7fc5e4');
+   text(title,512,67,76);
+  }
   ctx.restore();
  }
- const texture=new THREE.CanvasTexture(canvas);texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=4;
+ // Blue district map. A single static graphic also serves the visitor
+ // information board and the two workstation displays.
+ ctx.save();ctx.translate(0,1280);
+ rect(0,0,1024,768,'#183b59');rect(0,0,1024,101,'#0f2a40');
+ text('REVIER    /    01',190,53,42);text('STADTGEBIET',812,53,36,'#94d4ed');
+ for(let i=0;i<12;i++)for(let j=0;j<8;j++){
+  const a=26+i*82,b=128+j*77;
+  rect(a,b,72,65,(i+2*j)%5?'#326183':'#427895');
+  if((i+j)%3)rect(a+43,b,4,65,'#204662');
+ }
+ for(const i of [2,6,9])rect(20+i*82,121,5,619,'#85c4d2');
+ for(const i of [2,5])rect(25,118+i*77,975,6,'#85c4d2');
+ for(let i=0;i<30;i++)rect(22+32*i,428+Math.sin(.19*i)*83,41,26,'#58abd5');
+ for(const [x,y] of [[188,270],[514,508],[759,268]]){
+  disk(x,y,24,'#0b2d53');disk(x,y,17,'#ffcb59');disk(x,y,8,'#fff7d6');
+ }
+ ctx.restore();
  const geometry=mergeGeometries(planes.map(([index,x,y,z,w,h,angle=0])=>{
   const g=new THREE.PlaneGeometry(w,h),uv=g.attributes.uv;
-  for(let i=0;i<uv.count;i++)uv.setY(i,1-(index+.98-.96*uv.getY(i))/titles.length);
+  for(let i=0;i<uv.count;i++){
+   const v=uv.getY(i);
+   uv.setY(i,index===10?.005+.365*v:1-(index+.96-.92*v)/16);
+  }
   return g.rotateY(angle).translate(x,y,z);
  }));
- return new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({map:texture,toneMapped:false}));
+ return new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({map:texture,alphaTest:.49,toneMapped:false}));
 }
 
 // The whole static station is instanced by finish. Interior surfaces use
 // baked directional shading, keeping the town's shader light count fixed.
 function architecture(root,station){
- const shell=[],inside=[],glass=[],lit=[],signs=[],doors=[],gates=[];
+ const shell=[],brick=[],inside=[],hedges=[],glass=[],lit=[],signs=[],doors=[],gates=[];
  const frame=(list,x,y,z,w,h,d,c)=>list.push([x,y,z,w,h,d,c]);
  const wall=(...args)=>frame(shell,...args),room=(...args)=>frame(inside,...args);
  const strip=(...args)=>frame(lit,...args),pane=(...args)=>frame(glass,...args);
+ const masonry=(...args)=>frame(brick,...args,0xffffff);
  const mullion=(x,y,z,w,h,d)=>room(x,y,z,w,h,d,metal);
  function grille(list,x,y,z,w,h,d){
   const gaps=Math.ceil(w/.135);
@@ -65,10 +165,13 @@ function architecture(root,station){
   for(const height of [0,.83,1.96,h-.06])frame(list,x,y+height,z,w,.06,d*.88,0x26374a);
  }
  function monitor(x,y,z){
-  room(x,y,z,.37,.025,.21,metal);room(x,y,z,.06,.22,.05,metal);
-  room(x,y+.13,z,.59,.35,.052,0x151f2a);room(x,y+.145,z-.027,.56,.317,.005,0x1b4776);
-  room(x,y+.012,z-.29,.46,.025,.15,0x263344);
-  for(let i=0;i<4;i++)room(x-.1,y+.22+.045*i,z-.032,.25+i*.03,.011,.003,0x5c99c5);
+  room(x,y,z,.29,.021,.19,metal);room(x,y+.021,z,.063,.20,.058,metal);
+  room(x,y+.13,z,.59,.35,.043,0x263344);
+  signs.push([10,x,y+.31,z-.022,.565,.32,Math.PI]);
+  // The visitor sees the enclosure and stand, not the operator's display.
+  room(x,y+.209,z+.026,.16,.069,.015,0x536372);
+  for(let i=0;i<3;i++)room(x,y+.38+.018*i,z+.023,.38,.008,.004,0x121f2b);
+  room(x,y+.005,z-.22,.43,.018,.128,0x344452);
  }
  let apronCount=0;
  for(const [role,x,y,z,w,h,d] of station.parts){
@@ -86,45 +189,100 @@ function architecture(root,station){
     for(let i=0;i<10;i++)wall(0,h+.008,5.15+i*1.12,2.88,.002,.013,0x667178);
     apronCount=shell.length;
     break;
-   case 'roof':case 'canopy':
-    wall(x,y,z,w,h,d,0xced5db);
+   case 'roof':
+    wall(x,y+.09,z,w,h-.09,d,0x56626a);
     wall(x,y+h-.04,z,w+.07,.08,d+.07,metal);
-    if(role==='canopy'){
-     strip(0,3.108,6.88,6.8,.014,.08,0xfff8d7);
-     for(const side of [-1,1])strip(side*2.85,3.108,5.97,.1,.014,1.58,white);
-    }
+    wall(x,y,z,w+.015,.09,d+.015,0x1d303d);
+    break;
+   case 'canopy':
+    // A projecting glass and steel canopy with a timber soffit over the door.
+    for(const side of [-1,1])wall(x+side*(w/2-.055),y,z,.11,h,d,metal);
+    pane(x,y+.06,z,w-.09,.14,d-.06,0x9dd8ea);
+    for(let i=-3;i<=3;i++)wall(i*1.14,y,z,.072,.235,d,metal);
+    for(let i=-12;i<=12;i++)wall(i*.117,y+.014,z,.097,.038,d-.1,oak);
+    for(const side of [-1,1])strip(side*1.62,3.126,6,.067,.028,1.9,0xfff2d6);
     break;
    case 'rear':case 'wall':case 'wing':case 'lintel':
-    wall(x,y,z,w,h,d,0xe0ded8);break;
-   case 'glass':
-    pane(x,y,z,w,h,d,0x71afc8);
-    for(let i=0;i<=4;i++)mullion(x-w/2+w*i/4,y,z,.084,h,.18);
-    for(const level of [.06,.43,2.36,2.75])mullion(x,level,z,w,.06,.18);
+    wall(x,y,z,w,h,d,0xdfdcd6);
+    if(role==='wall'){
+     const side=Math.sign(x);
+     masonry(side*9.04,y,0,.08,3.79,10.06);
+     room(side*8.752,y,0,.022,h,d,0xd3d7d2);
+     room(side*8.725,y,0,.045,.12,d,metal);
+    }else if(role==='wing')masonry(x,y,5.08,w+.12,h,.16);
+    else if(role==='rear'){
+     masonry(x,y,-5.04,w+.16,3.79,.08);
+     room(x,y,-4.755,w,.99*h,.012,0xcacfcf);
+    }
+    else masonry(0,2.8,5.08,18.16,1.05,.16);
+    break;
+   case 'glass':{
+    const side=Math.sign(x);
+    pane(x,y,z,w,h,d,0x6698af);
+    for(let i=0;i<=4;i++)wall(x-w/2+w*i/4,y,z,.079,h,.18,0x273b4a);
+    for(const level of [.06,.43,2.36,2.75])wall(x,level,z,w,.06,.18,metal);
     wall(x,.10,z,w,.33,.13,navy);
-    room(x,1.17,z+.053,w,.075,.007,0xb7d4e4);
+    // Graduated privacy bands break up reflections at seating height.
+    for(const [level,height] of [[.52,.42],[.99,.052],[1.09,.025]]){
+     room(x-side*1.6,level,z+.053,w/2,height,.007,0x98b4bd);
+    }
+    // Frost the outer bays facing the cells. Leave the central entry clear.
+    room(side*6,.52,z+.069,3.18,1.12,.014,0x97b1bc);
+    for(let i=0;i<5;i++)room(side*6,1.683+i*.063,z+.069,3.18,.047-i*.008,.012,0xabc7cf);
+    masonry(side*4.4,.06,5.055,.44,2.74,.19);
+    for(let i=0;i<3;i++)wall(side*(4.67+i*.13),.08,5.123,.059,2.67,.268,metal);
+    for(const edge of [2.83,6.03])wall(side*edge,.06,5,.078,2.74,.24,metal);
     break;
-   case 'counter':
-    piece(0x9e7756);
-    for(let i=-21;i<=21;i++)room(i*.1,y,z+d/2,.065,h,.034,oak);
-    room(x,y+h-.09,z,w+.1,.09,d+.09,white);
-    room(x,y,z+d/2+.011,w,.1,.032,metal);
-    room(x,.49,z+d/2+.02,2.45,.47,.045,navy);
-    signs.push([2,0,.725,z+d/2+.044,2.36,.41]);
-    for(const side of [-1,1])monitor(side*1.25,1.11,z);
-    break;
-   case 'office':
-    piece(navy);
-    signs.push([0,0,2.07,z+d/2+.004,3.54,.56]);
+   }
+   case 'counter':{
+    const front=z+d/2,top=y+h;
+    room(x,y,z,w-.17,.13,d-.1,metal);
+    room(x,y+.13,z,w,.736,d,0x162e46);
+    room(x,top-.184,z,w-.035,.095,d-.025,0x273443);
+    room(x,top-.089,z,w+.055,.089,d+.075,0xe6e1d8);
+    strip(x,top-.129,front+.008,w-.06,.021,.045,0xffd69a);
+    // Stone centre panel and recessed oak ends, all below the countertop.
+    room(x,.195,front+.012,2.38,.726,.034,0xe1e4e3);
+    signs.push([2,0,.57,front+.031,2.09,.29]);
     for(const side of [-1,1]){
-     room(side*4.5,2.46,.12,1.76,1.09,.12,navy);
-     signs.push([side<0?3:4,side*4.5,2.63,.19,1.57,.28]);
+     for(let i=0;i<12;i++)room(side*(1.243+i*.081),.2,front+.01,.065,.713,.053,
+      [0xc38f5b,0xbc8453,0xd19b63][i%3]);
+     monitor(side*1.31,top,z);
+    }
+    // Document tray, forms, pen block and a visitor-facing district map.
+    room(-.69,top,z+.17,.31,.026,.23,metal);
+    room(-.69,top+.026,z+.17,.285,.016,.205,white);
+    room(-.49,top,z+.18,.061,.084,.061,navy);
+    for(let i=0;i<3;i++)room(-.51+i*.018,top+.084,z+.18,.011,.078+i*.014,.011,i===1?white:blue);
+    room(.69,top,z+.12,.29,.024,.17,navy);
+    room(.69,top+.024,z+.12,.29,.225,.025,metal);
+    signs.push([10,.69,top+.136,z+.134,.269,.20]);
+    break;
+   }
+   case 'office':{
+    piece(0x513b30);
+    const front=z+d/2;
+    for(let i=-21;i<=21;i++)room(i*.1,y,front+.013,.083,h-.01,.047,[0xc89055,0xd19a62,oak][(i+21)%3]);
+    // Lift the insignia above the standing officer's head.
+    room(x,1.96,front+.052,3.82,.964,.067,0x122334);
+    strip(x,2.0,front+.095,3.74,.88,.036,0x103b68);
+    signs.push([0,0,2.44,front+.114,3.63,.515]);
+    strip(x,1.969,front+.09,3.7,.015,.006,0xffcd83);
+    for(const side of [-1,1]){
+     strip(side*2.087,.14,front+.042,.032,3.31,.014,0xffe6b7);
+     room(side*4.5,2.46,.12,1.61,1.07,.12,0xd2d4d0);
+     room(side*4.5,2.48,.19,1.606,.39,.027,navy);
+     signs.push([side<0?3:4,side*4.5,2.675,.205,1.57,.255]);
     }
     break;
+   }
    case 'screen':case 'partition':
     room(x,y,z,w,1.07,d,0xc0cfd6);
     pane(x,1.13,z,w,2.42,d,0x7bbdd2);
     for(let i=-1;i<=1;i++)mullion(x+i*(w-.075)/2,1.13,z+i*(d-.075)/2,.12,2.42,.12);
     room(x,1.13,z,w+.01,.055,d+.01,metal);
+    room(x,.06,z,w+.025,.117,d+.025,metal);
+    for(const level of [1.32,1.39])room(x,level,z,w+.005,.03,d+.005,0xa7c8ce);
     break;
    case 'cellWall':
     piece(0xd0d5d3);
@@ -199,11 +357,16 @@ function architecture(root,station){
     room(x,1.31,z-.188,.44,.62,.014,0x93afbb);
     break;
    case 'bench':
-    room(x,.46,z,w,.11,.58,metal);
-    for(const s of [-1,1])room(x+1.25*s,y,z,.09,.4,.52,metal);
+    room(x,.416,z,w,.08,.54,metal);
+    for(const s of [-1,1])room(x+1.25*s,y,z,.075,.36,.48,metal);
     for(let i=-2;i<=2;i++){
-     room(x+i*.65,.56,z,.61,.09,.59,0x226398);
-     room(x+i*.65,.59,z+.26,.61,.38,.09,0x226398);
+     room(x+i*.65,.495,z,.61,.082,.55,0x205c7e);
+     room(x+i*.65,.575,z+.245,.61,.38,.08,0x226283);
+     room(x+i*.65,.95,z+.245,.60,.031,.081,metal);
+    }
+    for(const offset of [-1.6,-.65,.65,1.6]){
+     room(x+offset,.496,z+.12,.039,.232,.053,metal);
+     room(x+offset,.728,z,.058,.033,.41,oak);
     }
     break;
    case 'desk':
@@ -231,49 +394,74 @@ function architecture(root,station){
     break;
    }
    case 'bollard':
-    wall(x,y,z,w,h,d,metal);strip(x,.77,z,w+.005,.05,d+.005,white);break;
-   case 'planter':
     wall(x,y,z,w,h,d,metal);
-    for(let i=-3;i<=3;i++)wall(x+i*.184,y+h,z,.23,.36+.17*Math.cos(i*2),.62,i%2?0x52754d:0x38603d);
+    for(const level of [.12,.76,.82])strip(x,level,z,w+.006,.036,d+.006,white);
+    break;
+   case 'planter':
+    wall(x,y,z,w,h,d,0x687683);wall(x,y+h-.064,z,w+.045,.064,d+.044,metal);
+    wall(x,y+h,z,w-.08,.012,d-.08,0x513f33);
+    // Low, irregular clumps remain inside the reserved planting beds.
+    for(let i=-4;i<=4;i++)for(let j=-2;j<=2;j++){
+     const a=i*53+j*19;
+     hedges.push([x+i*.157,y+h-.035,z+j*.133,.37,.45+.16*Math.sin(a),.349,
+      [0x385936,0x69874a,0x517735][(i+j+6)%3],a,.28*Math.cos(a)]);
+    }
     break;
   }
  }
- // Curtain wall, ventilated cladding, blue lightbox and parapet.
- wall(0,2.825,5.06,18.14,.42,.18,blue);
- wall(0,2.813,5.157,18.14,.035,.02,0xffc247);
- wall(0,3.24,5.075,18.14,.125,.14,navy);
- wall(0,3.285,6.93,7.04,1.15,.36,navy);
- signs.push([0,0,3.86,7.12,6.88,1.07]);
+ // Recessed entrance, zinc coping, tall masonry piers and a steel lightbox.
+
+ wall(0,2.753,5.083,18.1,.053,.27,metal);
+ wall(0,3.105,7.016,7.12,.84,.127,0x1a3249);
+ strip(0,3.158,7.093,6.96,.736,.033,0x103b68);
+ signs.push([0,0,3.53,7.112,5.31,.71]);
+ strip(0,3.104,7.085,7.03,.024,.036,0xffedd2);
  for(const side of [-1,1]){
-  wall(side*9.028,2.825,0,.069,.43,10.11,blue);
-  wall(side*9.028,2.81,0,.074,.042,10.11,0xffc247);
-  wall(side*9.027,1.53,1.89,.06,.92,4.7,navy);
-  signs.push([0,side*9.06,1.99,1.89,4.58,.82,side*Math.PI/2]);
-  for(let i=0;i<11;i++)wall(side*(7.68+i*.124),.06,5.024,.075,2.74,.139,metal);
-  room(side*.048+side*1.18,0,4.96,.11,2.8,.19,metal);
-  // Lit transom above the sliding panels.
+  wall(side*9.087,.06,0,.055,.21,10.13,metal);
+  wall(side*9.097,1.47,1.85,.075,.98,4.7,navy);
+  signs.push([0,side*9.137,1.96,1.85,4.58,.72,side*Math.PI/2]);
+  for(let i=0;i<4;i++)wall(side*9.106,.36,-1.92-i*.67,.11,3.25,.071,metal);
+  for(let i=0;i<6;i++)wall(side*(7.67+i*.097),.28,5.221,.056,2.4,.119,metal);
+  // Wall washers above the planting beds, address and the public call point.
+  wall(side*8.54,1.55,5.193,.226,.62,.086,metal);
+  strip(side*8.54,1.58,5.24,.152,.56,.018,0xffedd0);
+  wall(side*1.234,.06,5.023,.133,2.74,.20,metal);
+  wall(side*1.434,.06,5.084,.238,2.74,.124,navy);
+  strip(side*1.418,.2,5.15,.036,2.40,.015,white);
   room(side*.6,2.49,4.96,1.2,.31,.16,navy);
-  signs.push([side<0?1:5,side*.6,2.65,5.045,1.14,.22]);
+  signs.push([side<0?1:5,side*.6,2.65,5.045,1.14,.20]);
   const leaf=new THREE.Group(),slats=[],clear=[];
   for(const s of [-1,1])frame(slats,side*.6+s*.574,.06,5.028,.051,2.42,.065,metal);
   for(const level of [.06,1.09,2.42])frame(slats,side*.6,level,5.028,1.2,.057,.065,level===1.09?white:metal);
   frame(clear,side*.6,.06,5.028,1.2,2.42,.028,0x71afc8);
   doors.push({side,leaf,slats,clear});root.add(leaf);
  }
- room(0,.06,0,17.55,.006,9.72,0xbfc6c9);
- for(let i=-8;i<=8;i++)room(i,.066,0,.012,.002,9.72,0x98a3aa);
- for(let i=-4;i<=4;i++)room(0,.066,i,17.55,.002,.012,0x98a3aa);
- room(0,.069,4.07,2.25,.006,1.43,metal);
+ room(1.43,1.08,5.169,.197,.366,.069,metal);
+ for(let i=0;i<4;i++)room(1.43,1.297+.028*i,5.205,.129,.009,.006,navy);
+ strip(1.43,1.134,5.206,.072,.069,.01,0xffc465);
+ room(0,.069,4.09,2.26,.006,1.42,metal);
+ for(let i=-6;i<=6;i++)room(0,.075,4.09+i*.099,2.20,.002,.033,0x485864);
  room(0,3.53,0,17.56,.017,9.65,0xd3dce2);
- for(const x of [-6.4,-3.3,0,3.3,6.4])for(const z of [-2.4,2.3]){
-  room(x,3.5,z,1.95,.028,.48,metal);strip(x,3.492,z,1.86,.014,.39,0xfffde9);
+ // Oak ceiling raft and suspended luminaires over reception and the aisles.
+ room(0,3.46,1.16,5.09,.061,5.30,metal);
+ for(let i=-16;i<=16;i++)room(i*.152,3.402,1.16,.114,.065,5.27,i%3===0?0xc9976b:oak);
+ for(const [x,y,z] of POLICE_CEILING_LIGHTS){
+  const w=x===0?3.56:2.1;
+  for(const side of [-1,1])room(x+side*(w/2-.23),y+.08,z,.013,3.45-y,.013,metal);
+  room(x,y+.006,z,w,.074,.201,metal);
+  strip(x,y,z,w-.05,.027,.169,0xfff5df);
+ }
+ for(const x of [-6.4,-3.3,0,3.3,6.4]){
+  room(x,3.5,-2.8,1.95,.028,.48,metal);strip(x,3.492,-2.8,1.86,.014,.39,0xfffde9);
  }
  for(const side of [-1,1]){
-  room(side*8.74,1.39,2.5,.04,.62,2.76,navy);
-  signs.push([side<0?6:7,side*8.715,1.7,2.5,2.68,.56,-side*Math.PI/2]);
+  room(side*8.74,2.23,2.5,.04,.48,2.76,navy);
+  signs.push([side<0?6:7,side*8.715,2.47,2.5,2.68,.414,-side*Math.PI/2]);
+  room(side*8.725,1.02,2.5,.054,1.12,1.6,metal);
+  signs.push([10,side*8.695,1.58,2.5,1.46,1.02,-side*Math.PI/2]);
  }
  const solid=new THREE.MeshStandardMaterial({roughness:.72}),furniture=new THREE.MeshBasicMaterial({vertexColors:true});
- const lens=new THREE.MeshStandardMaterial({roughness:.18,transparent:true,opacity:.27,depthWrite:false});
+ const lens=new THREE.MeshStandardMaterial({roughness:.21,transparent:true,opacity:.31,depthWrite:false});
  const lamp=new THREE.MeshBasicMaterial({toneMapped:false});
  const cube=new THREE.BoxGeometry(),baked=cube.clone(),shades=[];
  for(let i=0;i<baked.attributes.normal.count;i++){
@@ -283,20 +471,24 @@ function architecture(root,station){
  baked.setAttribute('color',new THREE.Float32BufferAttribute(shades,3));
  const transform=new THREE.Object3D(),color=new THREE.Color();
  function batch(parent,list,material){
-  const mesh=new THREE.InstancedMesh(material===furniture?baked:cube,material,list.length);
-  for(const [i,[x,y,z,w,h,d,c]] of list.entries()){
+  const mesh=new THREE.InstancedMesh(list===hedges?new THREE.IcosahedronGeometry(.55):material===furniture?baked:cube,material,list.length);
+  for(const [i,[x,y,z,w,h,d,c,yaw=0,tilt=0]] of list.entries()){
+   transform.rotation.set(0,yaw,tilt);
    transform.position.set(x,y+h/2,z);transform.scale.set(w,h,d);transform.updateMatrix();
    mesh.setMatrixAt(i,transform.matrix);mesh.setColorAt(i,color.setHex(c));
   }
-  mesh.castShadow=mesh.receiveShadow=material===solid;
+  mesh.castShadow=mesh.receiveShadow=material===solid||list===brick;
   parent.add(mesh);return mesh;
  }
  const exterior=batch(root,shell,solid);batch(root,inside,furniture);batch(root,glass,lens);
+ const facade=brick.length?batch(root,brick,clinker()):null;
+ if(hedges.length)batch(root,hedges,solid);
+ root.add(lobbyFloor(station.parts,furniture));
  const lights=batch(root,lit,lamp);
  for(const {leaf,slats,clear} of doors){batch(leaf,slats,furniture);batch(leaf,clear,lens);}
  for(const {leaf,slats} of gates)batch(leaf,slats,furniture);
  root.add(signage(signs));
- return {exterior,apronCount,doors,furniture,gates,lights};
+ return {exterior,apronCount,doors,furniture,gates,lights,facade};
 }
 
 function nearDoor(p,x,z){
@@ -335,6 +527,7 @@ export class PoliceStationView{
   this.root.visible=dx*dx+dz*dz<(radius+18)**2;
   if(!this.root.visible||this.model.collapsed)return;
   this.model.furniture.color.setScalar(.96-.27*darkness);
+  if(this.model.facade)this.model.facade.material.emissiveIntensity=.9*darkness;
   const [x,,z]=this.station.entrance;
   let active=nearDoor(player,x,z);
   if(!active&&dx*dx+dz*dz<60*60&&actors)for(const a of actors.values()){
