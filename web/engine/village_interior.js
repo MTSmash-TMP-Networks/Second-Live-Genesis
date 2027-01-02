@@ -1,22 +1,48 @@
 import * as THREE from 'three';
-import {loadVerifiedModel} from './model_texture_loader.js';
+import {loadVerifiedModel,prepareImportedWorldModel} from './model_texture_loader.js';
+import {startupFetch} from './startup_assets.js';
 import {visibleModelBounds,hospitalModuleDoorRig,poseNativeDoors} from './model_fit.js';
 import {prepareHospitalStairs} from './hospital_shell.js';
 import {ServiceModelDamage,hospitalStructureDamageZones} from './service_model_damage.js';
 import {bakeFurnitureAmbient} from './baked_trim.js';
 
 const originalProps=new Map();
-let propManifest=null;
+const worldModels='/assets/polyhaven/world-models/';
+let propManifest=null,manifestJob=null;
+// Both hotel startup and the entry plan already read this directory. A
+// snapshot pins each original by name AND digest, even across a live update.
+function validDirectory(m){return m?.format==='world-models-v1'&&Array.isArray(m.files);}
+export function rememberInteriorManifest(manifest){
+ if(validDirectory(manifest))propManifest=manifest;
+}
+async function furnitureRecord(name,hash){
+ const find=m=>m?.files.find(f=>f?.file===name&&f.sha256===hash);
+ let manifest=propManifest,record=find(manifest);
+ if(!record){
+  if(!manifestJob){
+   const previous=propManifest;
+   manifestJob=startupFetch(worldModels+'manifest.json',async response=>{
+    const m=await response.json();
+    if(!validDirectory(m))throw Error('Ungültiges Modellverzeichnis');
+    return m;
+   },{label:'Möbel und Krankenhaus · Modellverzeichnis',attempts:3,timeoutMs:8000,maxBytes:2*1024*1024})
+    .then(m=>{if(propManifest===previous)propManifest=m;return m;})
+    .finally(()=>{manifestJob=null;});
+  }
+  manifest=await manifestJob;
+  if(find(propManifest))manifest=propManifest;
+  record=find(manifest);
+  if(!record)throw Error('Furniture profile mismatch: '+name);
+ }
+ return {record,variants:manifest.compressed_files};
+}
 async function originalProp(item){
  const name=item.asset+'-png.glb',key=name+':'+item.hash+(item.asset==='hospital-stairs'?':'+(item.terminal?'terminal':'continued'):'');
  if(!/^(?:prop-(?:shelf|checkout|chiller|fridge-row|workbench|wheelchair)|hospital-(?:ward|theatre|reception|corridor|corridor-doors|corridor-tee|stairs))-png\.glb$/.test(name)||!/^[a-f0-9]{64}$/.test(item.hash||''))throw Error('Invalid original furniture identity');
  if(!originalProps.has(key)){
   const promise=(async()=>{
-   propManifest??=fetch('/assets/polyhaven/world-models/manifest.json',{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('Furniture manifest '+r.status);return r.json();});
-   const manifest=await propManifest;
-   const record=manifest.files?.find(f=>f.file===name&&f.sha256===item.hash);
-   if(!record)throw Error('Furniture profile mismatch: '+name);
-   const gltf=await loadVerifiedModel('/assets/polyhaven/world-models/',record,manifest.compressed_files);
+   const {record,variants}=await furnitureRecord(name,item.hash);
+   const gltf=await loadVerifiedModel(worldModels,record,variants,{reliable:true});
    const model=gltf.scene,b=visibleModelBounds(model),c=b.getCenter(new THREE.Vector3());
    if(b.isEmpty())throw Error('Empty furniture model');
    const template=new THREE.Group(),offset=new THREE.Group();
@@ -26,16 +52,38 @@ async function originalProp(item){
    return template;
   })();
   originalProps.set(key,promise);
-  promise.catch(()=>{originalProps.delete(key);propManifest=null;});
+  promise.catch(()=>{originalProps.delete(key);});
  }
  return originalProps.get(key);
+}
+// A retained preview can outlive a failed request. Only an empty root can
+// be retried, once per preparation, never from a frame or snapshot update.
+function loadInterior(root,item,field,attach){
+ const u=root.userData,disposed=()=>u.hospitalDisposed||u.interiorDisposed;
+ function start(retry=false){
+  if(disposed())return;
+  delete root.retryInterior;delete u.modelError;
+  u[field]=originalProp(item).then(async template=>{
+   if(disposed())return;
+   attach(template);
+   if(retry)await prepareImportedWorldModel(root,root,()=>!disposed());
+   return root;
+  },error=>{
+   if(!disposed())root.retryInterior=()=>start(true);
+   throw error;
+  }).catch(error=>{
+   if(!disposed()){u.modelError=String(error.message||error);console.warn(root.name,error);}
+  });
+  return u[field];
+ }
+ start();
 }
 export function createOriginalInterior(item,origin=[0,0,0]){
  const root=new THREE.Group(),[b,s]=item.bounds;
  root.name='Original interior '+item.asset;root.userData.nativeInterior=true;
  root.position.set(b[0]+s[0]/2-origin[0],b[1]-origin[1],b[2]+s[2]/2-origin[2]);
  root.rotation.y=item.yaw||0;
- if(typeof window!=='undefined')root.userData.interiorReady=originalProp(item).then(template=>root.add(template.clone(true))).catch(e=>{root.userData.modelError=String(e.message||e);console.warn(root.name,e);});
+ if(typeof window!=='undefined')loadInterior(root,item,'interiorReady',template=>root.add(template.clone(true)));
  return root;
 }
 // Shared render batches are built once per original asset and reused by all
@@ -133,10 +181,8 @@ export function createHospitalModule(item,origin){
  root.userData.hospitalStructureParts=item.structureParts||[];
  root.userData.hospitalStructureMask=null;root.userData.hospitalStructureMeshes=[];root.userData.hospitalStructureKey=null;
  root.userData.hospitalDisposed=false;
- root.userData.hospitalReady=typeof window!=='undefined'?originalProp(item).then(template=>{
-  // The shared original can finish loading after the world is left. Do
-  // not attach another clone or create private GPU materials for that visit.
-  if(root.userData.hospitalDisposed)return;
+ if(typeof window==='undefined')root.userData.hospitalReady=Promise.resolve(root);
+ else loadInterior(root,item,'hospitalReady',template=>{
   // Construct articulation in an unparented normalized metre frame.
   const metric=new THREE.Group();metric.add(template.clone(true));
   const doors=hospitalModuleDoorRig(metric,item.doorNames||[]);
@@ -145,8 +191,7 @@ export function createHospitalModule(item,origin){
   applyHospitalObjectStates(root);
   batchHospitalMeshes(root,metric,template);
   applyHospitalStructureStates(root);
-  return root;
- }).catch(e=>{if(!root.userData.hospitalDisposed){root.userData.modelError=String(e.message||e);console.warn(root.name,e);}}):Promise.resolve(root);
+ });
  return root;
 }
 export function updateHospitalModule(root,item){
@@ -214,7 +259,7 @@ export function stepHospitalModule(root,dt){
 }
 export function disposeHospitalModule(root){
  const u=root.userData;if(u.hospitalDisposed)return;
- u.hospitalDisposed=true;
+ u.hospitalDisposed=true;delete root.retryInterior;
  u.hospitalStructureMask?.dispose();u.hospitalStructureMask=null;
  u.hospitalStructureMeshes=[];u.hospitalStructureParts=[];u.hospitalStructureKey=null;
  u.hospitalDoors=[];u.hospitalParts=[];u.hospitalObjects?.clear();
@@ -223,6 +268,7 @@ export function disposeHospitalModule(root){
  root.clear();root.removeFromParent();
 }
 function releaseInterior(root){
+ if(root.userData.interiorReady){root.userData.interiorDisposed=true;delete root.retryInterior;}
  if(root.houseTemplate){
   const {cache,key}=root.houseTemplate;
   root.removeFromParent();

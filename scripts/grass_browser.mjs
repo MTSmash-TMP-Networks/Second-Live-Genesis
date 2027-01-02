@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {GrassField,grassLawn,loadGrassField,grassPayload} from '../web/engine/grass_field.js';
+import {NatureSurface} from '../web/engine/free_nature.js';
 
 const check=(condition,message)=>{if(!condition)throw Error(message);};
 
@@ -25,12 +26,48 @@ async function fixture(){
  return new Blob([data,ground,blades]).arrayBuffer();
 }
 
+async function grassRecovery(raw,sha256){
+ const original=globalThis.fetch,reads=[];
+ const manifest={textures:{},grassField:{file:'grass-field.bin',bytes:raw.byteLength,sha256}};
+ const surface=()=>new NatureSurface(new THREE.Scene(),
+  new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshBasicMaterial({map:new THREE.Texture()})),{});
+ let directories=0;
+ try{
+  globalThis.fetch=async(url,{cache}={})=>{
+   if(url.includes('/vegetation/'))return Response.json({models:{}});
+   if(url.endsWith('/nature/manifest.json')){
+    directories++;
+    return directories<=3?new Response(null,{status:502}):Response.json({textures:{}});
+   }
+   check(url.endsWith('grass-field.bin?v='+sha256.slice(0,12)),'Unexpected grass URL');
+   reads.push(cache);
+   const bytes=raw.slice(0);
+   if(reads.length===1)new Uint8Array(bytes)[16]^=1;
+   return new Response(bytes);
+  };
+  const preview=surface();
+  const error=await preview.assetReady.then(()=>null,e=>e);
+  check(/502/.test(error?.message)&&directories===3,'Failed nature directory must not silently complete');
+  await preview.prepareAssets(manifest);
+  const field=preview.grassField;
+  check(field&&preview.groundMaterial.defines.SL_MEADOW&&reads.join(',')==='default,no-store','Retry corrupt grass with fresh bytes');
+  await preview.prepareAssets(manifest);
+  check(field===preview.grassField&&reads.length===2&&directories===3,'Reuse installed field after the preview recovers');
+  const late=surface();
+  await late.assetReady;
+  check(!late.grassField,'A valid installation without private grass still works');
+  await late.prepareAssets(manifest);
+  check(late.grassField&&directories===4&&reads.length===3,'Entry plan must restore grass missing in the preview');
+ }finally{globalThis.fetch=original;}
+}
+
 export async function grassBrowser(renderer){
  const raw=await fixture(),bad=raw.slice(0);new DataView(bad).setFloat32(16,NaN,true);
  let invalid=false;try{grassPayload(bad);}catch{invalid=true;}
  check(invalid,'invalid grass geometry');
  const hash=await crypto.subtle.digest('SHA-256',raw);
  const sha256=[...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,'0')).join('');
+ await grassRecovery(raw,sha256);
  const original=globalThis.fetch;let pack,requests=0;
  try{
   globalThis.fetch=async url=>{

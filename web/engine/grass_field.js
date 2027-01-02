@@ -68,12 +68,15 @@ export async function loadGrassField(record){
  if(record?.file!=='grass-field.bin'||!/^[a-f0-9]{64}$/.test(record.sha256)||
     !Number.isSafeInteger(record.bytes)||record.bytes<256||record.bytes>9*1024*1024)throw Error('Ungültiger Graseintrag');
  const url='/assets/polyhaven/nature/grass-field.bin?v='+record.sha256.slice(0,12);
- const buffer=await startupFetch(url,r=>r.arrayBuffer(),{firstCache:'default',maxBytes:record.bytes});
- if(buffer.byteLength!==record.bytes)throw Error('Graspaket unvollständig geladen');
- if(globalThis.crypto?.subtle){
-  const hash=await crypto.subtle.digest('SHA-256',buffer);
-  if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==record.sha256)throw Error('Prüfsumme des Graspakets stimmt nicht');
- }
+ const buffer=await startupFetch(url,async response=>{
+  const bytes=await response.arrayBuffer();
+  if(bytes.byteLength!==record.bytes)throw Error('Graspaket unvollständig geladen');
+  if(globalThis.crypto?.subtle){
+   const hash=await crypto.subtle.digest('SHA-256',bytes);
+   if(Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('')!==record.sha256)throw Error('Prüfsumme des Graspakets stimmt nicht');
+  }
+  return bytes;
+ },{label:'Graspaket',attempts:3,firstCache:'default',maxBytes:record.bytes});
  const {geometry,soil,blades}=grassPayload(buffer);
  const [ground,map]=await Promise.all([texture(soil),texture(blades)]);
  ground.repeat.set(2.5,2.5);map.wrapT=THREE.ClampToEdgeWrapping;

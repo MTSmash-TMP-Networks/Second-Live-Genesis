@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.33
+
+- Die Weltvorbereitung wiederholt Abrufe der Verzeichnisse und des Graspakets bei HTTP 502, 503 und 504 bis zu zweimal. Der Abbruch funktioniert auch während der Wartezeit.
+- Möbel und Krankenhausmodule verwenden passende Einträge aus dem Hotelstart oder der Weltvorbereitung. Dateiname und Prüfsumme müssen zum Original passen. Fehlgeschlagene Ladevorgänge lassen sich beim nächsten Versuch in derselben Szene wiederholen.
+- Hat die Hotelvorschau das installierte Gras verpasst, lädt der Welteintritt es nach. Bei einer fehlerhaften Paketlänge oder Prüfsumme fordert das Spiel frische Daten an. Eine Installation ohne privates Paket verwendet weiterhin den Standardboden.
+
 ## 0.17.32
 
 - Die Seen spiegeln das Ufer auch jenseits der bisherigen Umschaltgrenze von 40 bzw. 42 Metern und im Performance-Profil. Beide Seen behalten ihre eigene Ufergeometrie und teilen sich bei gleichem Wasserspiegel eine Spiegelung mit 256 × 256 Pixeln.

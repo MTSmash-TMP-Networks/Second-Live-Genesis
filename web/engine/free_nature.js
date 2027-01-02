@@ -7,6 +7,7 @@ import {streetMaterial,wetStreet,roadPaint,snowSurface} from './street_finish.js
 import {Reflector} from 'three/addons/objects/Reflector.js';
 import {VegetationView,vegetationClearance} from './free_vegetation.js';
 import {GrassField,grassLawn,loadGrassField,meadowTint} from './grass_field.js';
+import {startupFetch} from './startup_assets.js';
 import {terrainHeight,terrainGeometry,trailGeometry,lakeGeometry,decodeTerrainVisual,makeTrailMask} from './free_terrain.js';
 
 function random(seed){let n=seed>>>0;return ()=>{n=(Math.imul(n,1664525)+1013904223)>>>0;return n/4294967296;};}
@@ -375,7 +376,7 @@ export class RoadGrade{
 }
 
 export class NatureSurface{
- constructor(root,ground,forest,lawnMaterial){
+ constructor(root,ground,forest,lawnMaterial,natureManifest){
   this.lawnMaterial=lawnMaterial;
   this.root=root;this.ground=ground;this.forest=forest;this.flat=ground.geometry;this.flatMaterial=ground.material;
   this.details=new THREE.Group();this.details.name='Trails, lakes and country roads';root.add(this.details);
@@ -410,26 +411,42 @@ export class NatureSurface{
   snowSurface(this.roadMaterials.asphalt,this.snowCover,'street');
   for(const mat of [this.groundMaterial,this.pathMaterial,this.roadMaterials.shoulder,this.roadMaterials.paint])snowSurface(mat,this.snowCover);
   this.doc=null;
-  this.assetReady=typeof document!=='undefined'?this.loadAssets():Promise.resolve();
-  this.assetReady.catch(e=>console.warn('Optional nature textures:',e.message));
+  this.assetReady=typeof document!=='undefined'?this.loadAssets(natureManifest):Promise.resolve();
+  this.assetReady.catch(e=>console.warn('Gelände und Gras:',e.message));
  }
- async loadAssets(){
-  const response=await fetch('/assets/polyhaven/nature/manifest.json');if(!response.ok)return;
-  const manifest=await response.json(),loader=new THREE.TextureLoader();
+ // The hotel window may have started before the pack was available.
+ // Wait for that read, then restore only missing assets from the entry plan.
+ prepareAssets(manifest){
+  this.assetReady=this.assetReady.then(async()=>{
+   if(manifest?.grassField&&!this.grassField){
+    this.installGrass(await loadGrassField(manifest.grassField));
+   }
+  },()=>this.loadAssets(manifest));
+  this.assetReady.catch(e=>console.warn('Gelände und Gras:',e.message));
+  return this.assetReady;
+ }
+ installGrass(pack){
+  this.setGround(pack.ground);
+  this.grassField=new GrassField(this.vegetation.root,pack,this.vegetation.uniforms,this.snowCover);
+  this.groundMaterial.defines.SL_MEADOW=1;
+  grassLawn(this.lawnMaterial,pack.ground);
+  this.resetGrass();
+ }
+ setGround(grass){
+  grass.repeat.set(2.5,2.5);this.groundMaterial.map.dispose();this.groundMaterial.map=grass;this.groundMaterial.needsUpdate=true;
+ }
+ async loadAssets(manifest){
+  manifest??=await startupFetch('/assets/polyhaven/nature/manifest.json',r=>r.json(),
+   {label:'Naturverzeichnis',attempts:3,timeoutMs:8000,maxBytes:2*1024*1024});
+  const loader=new THREE.TextureLoader();
   const load=async(path,srgb=true)=>{
    if(typeof path!=='string'||!path.startsWith('/assets/polyhaven/nature/')||path.includes('..'))return null;
    try{const t=await loader.loadAsync(path);t.colorSpace=srgb?THREE.SRGBColorSpace:THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=4;return t;}catch{return null;}
   };
   const read=key=>load(manifest.textures?.[key]?.color);
   const [base,forest,rock,path,bark,barkNormal,leaf,pine]=await Promise.all([manifest.grassField?loadGrassField(manifest.grassField):read('grass'),read('forest'),read('rock'),read('path'),read('bark'),load(manifest.textures?.bark?.normal,false),load(manifest.foliage?.leaf),load(manifest.foliage?.pine)]);
-  const grass=manifest.grassField?base.ground:base;
-  if(manifest.grassField){
-   this.grassField=new GrassField(this.vegetation.root,base,this.vegetation.uniforms,this.snowCover);
-   this.groundMaterial.defines.SL_MEADOW=1;
-   grassLawn(this.lawnMaterial,grass);
-   this.resetGrass();
-  }
-  if(grass){grass.repeat.set(2.5,2.5);this.groundMaterial.map.dispose();this.groundMaterial.map=grass;this.groundMaterial.needsUpdate=true;}
+  if(manifest.grassField)this.installGrass(base);
+  else if(base)this.setGround(base);
   if(forest){this.uniforms.natureForest.value.dispose();this.uniforms.natureForest.value=forest;}
   if(rock){this.uniforms.natureRock.value.dispose();this.uniforms.natureRock.value=rock;}
   if(path){this.pathMaterial.map.dispose();this.pathMaterial.map=path;this.pathMaterial.needsUpdate=true;}
